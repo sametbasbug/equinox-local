@@ -692,6 +692,91 @@ catch { /* Default until Settings is available. */ }
 const assistantDrafts = new Map();
 const assistantUncertain = new Map();
 const assistantExternalDraftTabs = new Set();
+let assistantAttachmentReceiptView = null;
+const assistantAttachmentPresence = new Set();
+const assistantAttachmentPending = new Map();
+const assistantAttachmentAcknowledged = new Map();
+const assistantAttachmentTerminalSeen = new Map();
+function assistantAttachmentRoute(value) {
+    return typeof value === "string" && /^https:\/\/chatgpt\.com\/(?:|(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160})$/u.test(value);
+}
+function verifiedAssistantAttachment(value) {
+    if (!value || !assistantAttachmentRoute(value.route) || typeof value.token !== "string" || !value.token || value.token.length > 256 || /[\u0000-\u001f\u007f]/u.test(value.token) ||
+        !["pending", "ready", "uncertain", "sent", "removed"].includes(value.state) || !Array.isArray(value.files) || value.files.length > 20 ||
+        value.state === "ready" && !value.files.length)
+        return null;
+    const names = new Set();
+    let bytes = 0;
+    for (const file of value.files) {
+        if (!file || typeof file.name !== "string" || !file.name || file.name.length > 255 || /[\u0000-\u001f\u007f]/u.test(file.name) || file.name.includes("/") || file.name.includes("\\") ||
+            names.has(file.name) || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > 512 * 1024 * 1024)
+            return null;
+        names.add(file.name);
+        bytes += file.size;
+    }
+    if (bytes > 512 * 1024 * 1024)
+        return null;
+    return value;
+}
+function attachmentBlocksTab(tabId) {
+    return !!tabId && (assistantAttachmentPresence.has(tabId) || assistantAttachmentPending.has(tabId));
+}
+function currentAssistantAttachment(freshOnly = false) {
+    const current = assistantPresentationSnapshot;
+    if (current?.tabId === assistantSelectedTab) {
+        const attachment = verifiedAssistantAttachment(current.snapshot.attachment);
+        return attachment?.route === current.snapshot.route ? attachment : null;
+    }
+    if (!freshOnly && assistantAttachmentReceiptView?.tabId === assistantSelectedTab)
+        return assistantAttachmentReceiptView.attachment;
+    return null;
+}
+function exactAttachmentRemainder(pending, next) {
+    if (pending.operation !== "remove" || !pending.name || !pending.files || next.token === pending.token || next.route !== pending.route || next.state !== "ready")
+        return false;
+    const expected = pending.files.filter(file => file.name !== pending.name);
+    return expected.length === pending.files.length - 1 && next.files.length === expected.length && expected.every(file => next.files.some(other => other.name === file.name && other.size === file.size));
+}
+function reconcileAttachmentObservation(tabId, attachment, route, ready = false) {
+    const pending = assistantAttachmentPending.get(tabId);
+    if (!attachment) {
+        if (pending && pending.route === route && (pending.operation === "acknowledge" || pending.operation === "pick" && pending.recovered && ready)) {
+            assistantAttachmentPending.delete(tabId);
+            assistantAttachmentPresence.delete(tabId);
+        }
+        else if (!pending)
+            assistantAttachmentPresence.delete(tabId);
+        return;
+    }
+    assistantAttachmentPresence.add(tabId);
+    if (attachment.state === "ready" && pending?.operation === "pick" && pending.route === attachment.route && pending.token !== attachment.token ||
+        pending && exactAttachmentRemainder(pending, attachment))
+        assistantAttachmentPending.delete(tabId);
+    if (attachment.state !== "sent" && attachment.state !== "removed")
+        return;
+    const terminal = attachment.token + ":" + attachment.state;
+    if (pending && (pending.token !== attachment.token || pending.route !== attachment.route && !(pending.operation === "send" && pending.route === "https://chatgpt.com/" && /^https:\/\/chatgpt\.com\/c\//u.test(attachment.route)) ||
+        pending.operation !== "acknowledge" && (pending.operation !== "send" || attachment.state !== "sent") && (pending.operation !== "remove" || attachment.state !== "removed")))
+        return;
+    if (assistantAttachmentTerminalSeen.get(tabId) !== terminal) {
+        assistantAttachmentTerminalSeen.set(tabId, terminal);
+        if (attachment.state === "sent" && pending?.operation === "send" && pending.key && assistantDrafts.get(pending.key) === pending.text) {
+            assistantDrafts.delete(pending.key);
+            syncAssistantDraftPresence(tabId);
+            if (assistantVisibleDraftKey === pending.key) {
+                $("assistant-native-input").value = "";
+                resizeAssistantInput();
+            }
+        }
+        if (assistantSelectedTab === tabId)
+            assistantNativeNotice = attachment.state === "sent" ? "Message and files sent." : "Selected files removed.";
+    }
+    if (pending?.operation !== "acknowledge")
+        assistantAttachmentPending.delete(tabId);
+}
+function assistantAttachmentCanSend(attachment, text) {
+    return attachment?.state === "ready" && !assistantAttachmentPending.has(assistantSelectedTab ?? "") && !!text.trim() && text.length <= 12000 && !/[\u0000-\u0008\u000b-\u001f\u007f]/u.test(text);
+}
 const assistantDraftPresence = new Map();
 const assistantMessageBlocks = new WeakMap();
 const assistantMessageEvidence = new WeakMap();
@@ -848,8 +933,10 @@ function renderAssistantSidebar(snapshot) {
             button.setAttribute("aria-current", "page");
         else
             button.removeAttribute("aria-current");
-        button.disabled = !ready || !!assistantNativeAction || !!assistantMenuState || !!assistantUncertain.get(assistantSelectedTab ?? "") || !!currentAssistantDraft().trim() || item.active;
-        if (!item.active && currentAssistantDraft().trim())
+        button.disabled = !ready || !!assistantNativeAction || !!assistantMenuState || !!assistantUncertain.get(assistantSelectedTab ?? "") || !!currentAssistantDraft().trim() || attachmentBlocksTab(assistantSelectedTab) || item.active;
+        if (!item.active && attachmentBlocksTab(assistantSelectedTab))
+            button.title = localizeUiText("Finish this attachment batch before switching conversations.");
+        else if (!item.active && currentAssistantDraft().trim())
             button.title = localizeUiText("Finish this draft or start a new tab before switching chats.");
         if (host.children[position] !== button)
             host.insertBefore(button, host.children[position] ?? null);
@@ -1312,24 +1399,204 @@ function renderAssistantSavedDrafts() {
     $("assistant-native-saved-drafts").disabled = !!assistantNativeAction;
     return assistantProviderDraftKey ? assistantDrafts.get(assistantProviderDraftKey) ?? "" : "";
 }
+function isAssistantAttachmentOption(menu, item) {
+    return menu.kind === "files" && item.kind === "dialog" && typeof item.id === "string" && /^attach:[A-Za-z0-9_:.-]{1,200}$/u.test(item.id) && !item.disabled && !!window.equinoxShell?.assistantAttachment;
+}
+async function invokeAssistantAttachment(operation, name, pickMenu, pickId) {
+    const bridge = window.equinoxShell, current = assistantPresentationSnapshot;
+    const tabId = assistantSelectedTab;
+    if (!bridge?.assistantAttachment || !tabId || !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantReconcileBusy || assistantUncertain.has(tabId))
+        return false;
+    const observed = currentAssistantAttachment(true);
+    let request;
+    const key = currentAssistantDraftKey(), input = $("assistant-native-input");
+    if (operation === "pick") {
+        if (!pickMenu || !sameAssistantMenu(pickMenu) || pickMenu.busy || attachmentBlocksTab(tabId) || !pickMenu.menu?.token || !pickMenu.menu.items.some(item => item.id === pickId && isAssistantAttachmentOption(pickMenu, item)))
+            return false;
+        request = { tabId, route: pickMenu.route, operation, token: pickMenu.menu.token, id: pickId };
+    }
+    else {
+        if (assistantMenuState || !current || current.tabId !== tabId || !observed || observed.route !== current.snapshot.route)
+            return false;
+        const previous = assistantAttachmentPending.get(tabId);
+        if (operation === "acknowledge") {
+            if (observed.state !== "sent" && observed.state !== "removed" || previous && previous.operation !== "acknowledge")
+                return false;
+            request = { tabId, route: observed.route, operation, token: observed.token };
+        }
+        else {
+            if (observed.state !== "ready" || previous)
+                return false;
+            if (operation === "remove") {
+                if (!name || !observed.files.some(file => file.name === name))
+                    return false;
+                request = { tabId, route: observed.route, operation, token: observed.token, name };
+            }
+            else {
+                if (!assistantAttachmentCanSend(observed, input.value))
+                    return false;
+                request = { tabId, route: observed.route, operation, token: observed.token, text: input.value };
+            }
+        }
+    }
+    saveAssistantDraft();
+    const pending = { tabId, route: request.route, operation, token: request.token, key,
+        ...(operation === "send" && request.operation === "send" ? { text: request.text } : {}),
+        ...(operation === "remove" && request.operation === "remove" && observed ? { name: request.name, files: observed.files.map(file => ({ ...file })) } : {}) };
+    assistantAttachmentPending.set(tabId, pending);
+    assistantNativeAction = { tabId, key, kind: operation === "pick" ? "attachment-pick" : operation === "remove" ? "attachment-remove" : operation === "send" ? "attachment-send" : "attachment-acknowledge" };
+    assistantNativeNotice = "";
+    if (pickMenu) {
+        pickMenu.busy = true;
+        renderAssistantMenu();
+    }
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    renderAssistantPresentation();
+    let receipt = null;
+    try {
+        receipt = await bridge.assistantAttachment(request);
+    }
+    catch { /* An unknown provider operation is never replayed. */ }
+    finally {
+        const candidate = verifiedAssistantAttachment(receipt?.attachment);
+        const validRoute = candidate && (candidate.route === request.route || operation === "send" && request.route === "https://chatgpt.com/" && candidate.state === "sent" && /^https:\/\/chatgpt\.com\/c\//u.test(candidate.route));
+        const validToken = candidate && (operation === "pick" ? candidate.token !== request.token : operation === "remove" && candidate.state === "ready" ? exactAttachmentRemainder(pending, candidate) || candidate.token === request.token : candidate.token === request.token);
+        const attachment = validRoute && validToken ? candidate : null;
+        // Only a positively closed picker menu can be marked verified closed.
+        // An authoritative staged batch also proves the adapter closed its menu.
+        if (pickMenu && sameAssistantMenu(pickMenu)) {
+            pickMenu.busy = false;
+            forgetAssistantMenu(false, receipt?.menuClosed === true || !!attachment);
+        }
+        if (assistantAttachmentPending.get(tabId) === pending) {
+            if (receipt?.outcome === "cancelled" || receipt?.outcome === "refused") {
+                assistantAttachmentPending.delete(tabId);
+                if (!attachment && operation === "pick")
+                    assistantAttachmentPresence.delete(tabId);
+                if (assistantSelectedTab === tabId && receipt.outcome === "refused")
+                    assistantNativeNotice = "The attachment operation was not accepted. Check the current conversation.";
+            }
+            else if (receipt?.outcome === "confirmed" && operation === "acknowledge" && !attachment) {
+                assistantAttachmentPending.delete(tabId);
+                assistantAttachmentPresence.delete(tabId);
+            }
+            else if (receipt?.outcome === "confirmed" && attachment) {
+                if (operation === "pick" && attachment.state === "ready" && attachment.route === pending.route && attachment.token !== pending.token || operation === "remove" && exactAttachmentRemainder(pending, attachment)) {
+                    assistantAttachmentPending.delete(tabId);
+                }
+                else if (operation === "remove" && attachment.state === "ready" || operation === "send" && attachment.state === "ready")
+                    pending.uncertain = true;
+            }
+            else
+                pending.uncertain = true;
+            if (attachment) {
+                if (assistantSelectedTab === tabId)
+                    assistantAttachmentReceiptView = { tabId, attachment };
+                reconcileAttachmentObservation(tabId, attachment);
+            }
+            // A lost pick with no staged state remains blocked until explicit
+            // exact menu recovery and a fresh ready snapshot prove no attachment.
+            if (operation === "pick" && pending.uncertain && !attachment && assistantAttachmentPending.get(tabId) === pending && pickMenu) {
+                rememberAssistantMenuRecovery(pickMenu);
+            }
+        }
+        assistantNativeAction = null;
+        invalidateAssistantPresentation(assistantSelectedTab === tabId);
+        syncEmbeddedChatLayout();
+    }
+    return receipt?.outcome === "confirmed";
+}
+function sendAssistantComposer(event) {
+    if (!attachmentBlocksTab(assistantSelectedTab))
+        return actAssistantPresentation("send");
+    // A synthetic event can run during a real gesture elsewhere and inherit
+    // transient activation. Require the real event on the exact native Send
+    // button or composer Enter handler, never a form submission/requestSubmit.
+    const trustedEnter = event.isTrusted && event.type === "keydown" && event.currentTarget === $("assistant-native-input") && event instanceof KeyboardEvent && event.key === "Enter";
+    const trustedClick = event.isTrusted && event.type === "click" && event.currentTarget === $("assistant-native-send");
+    if (!trustedEnter && !trustedClick)
+        return Promise.resolve(false);
+    return invokeAssistantAttachment("send");
+}
+function renderAssistantAttachment() {
+    const tabId = assistantSelectedTab, attachment = currentAssistantAttachment(), fresh = currentAssistantAttachment(true), pending = tabId ? assistantAttachmentPending.get(tabId) : undefined;
+    const locked = attachmentBlocksTab(tabId), panel = $("assistant-native-attachment-panel"), chips = $("assistant-native-attachment-chips");
+    panel.hidden = !locked;
+    if (!locked) {
+        chips.replaceChildren();
+        return;
+    }
+    const terminal = !!attachment && (attachment.state === "sent" || attachment.state === "removed") && assistantAttachmentTerminalSeen.get(tabId ?? "") === attachment.token + ":" + attachment.state;
+    const busy = !!assistantNativeAction || !!assistantMenuState || assistantProviderOpen || !assistantPresentationActive;
+    const rows = [];
+    for (const file of attachment?.files ?? []) {
+        if (terminal)
+            break;
+        const chip = document.createElement("div");
+        chip.className = "assistant-native-attachment-chip";
+        const icon = document.createElement("span");
+        icon.className = "assistant-native-file-icon";
+        icon.setAttribute("aria-hidden", "true");
+        icon.textContent = "▤";
+        const content = document.createElement("span");
+        content.className = "assistant-native-attachment-content";
+        const name = document.createElement("strong");
+        name.textContent = file.name;
+        name.title = file.name;
+        const size = document.createElement("small");
+        size.textContent = file.size >= 1024 * 1024 ? (file.size / (1024 * 1024)).toFixed(1) + " MiB" : Math.ceil(file.size / 1024) + " KiB";
+        content.append(name, size);
+        chip.append(icon, content);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "assistant-native-icon assistant-native-attachment-remove";
+        remove.textContent = "×";
+        remove.title = localizeUiText("Remove attached file") + ": " + file.name;
+        remove.setAttribute("aria-label", remove.title);
+        remove.disabled = busy || fresh?.state !== "ready" || !!pending;
+        remove.addEventListener("click", event => { if (event.isTrusted)
+            void invokeAssistantAttachment("remove", file.name); });
+        chip.append(remove);
+        rows.push(chip);
+    }
+    chips.replaceChildren(...rows);
+    $("assistant-native-attachment-chips").hidden = !rows.length;
+    const status = terminal ? (attachment.state === "sent" ? "Message and files sent." : "Selected files removed.") :
+        attachment?.state === "uncertain" || pending?.uncertain || attachment?.state === "sent" || attachment?.state === "removed" || !attachment && !pending ? "Attachment operation could not be verified. No action was repeated." :
+            attachment?.state === "ready" ? "Files attached to ChatGPT. Add a message to send them." : "Preparing files for ChatGPT…";
+    setText("assistant-native-attachment-status", status);
+    $("assistant-native-attachment-check").hidden = !!terminal || (!pending?.uncertain && attachment?.state !== "uncertain" && !!attachment);
+    $("assistant-native-attachment-check").disabled = busy || assistantPresentationBusy;
+    $("assistant-native-attachment-ack").hidden = !terminal;
+    $("assistant-native-attachment-ack").disabled = busy || !fresh || fresh.state !== attachment?.state;
+    // Local terminal acknowledgement releases only the exact verified batch
+    // state, not a provider mutation. Attempt once after the DOM has displayed
+    // the proof; a lost acknowledgement has an explicit idempotent retry.
+    if (terminal && fresh && tabId && !busy && !pending && assistantAttachmentAcknowledged.get(tabId) !== fresh.token) {
+        assistantAttachmentAcknowledged.set(tabId, fresh.token);
+        requestAnimationFrame(() => { if (assistantSelectedTab === tabId && currentAssistantAttachment(true)?.token === fresh.token && !assistantNativeAction)
+            void invokeAssistantAttachment("acknowledge"); });
+    }
+}
 function renderAssistantPresentation() {
     if (!$("assistant-presentation"))
         return;
     const value = assistantPresentationSnapshot, snapshot = value?.snapshot;
     const display = assistantDisplaySnapshot?.tabId === assistantSelectedTab ? assistantDisplaySnapshot.snapshot : assistantDisplayableSnapshot(snapshot) ? snapshot : undefined;
     const uncertain = assistantSelectedTab ? assistantUncertain.get(assistantSelectedTab) : undefined;
-    const ready = assistantReadySnapshot(snapshot);
+    const ready = assistantReadySnapshot(snapshot), attachmentLocked = attachmentBlocksTab(assistantSelectedTab);
     // Keep the app-owned sidebar and tab strip even during a special,
     // explicitly identified provider security or draft interaction.
     const nativeMain = $("assistant-native-layout").querySelector(".assistant-native-main");
     nativeMain.hidden = assistantProviderOpen;
     $("assistant-provider-panel").hidden = !assistantProviderOpen;
     $("assistant-native-title").textContent = display?.title || snapshot?.title || localizeUiText("New chat");
-    const progress = assistantNativeAction ? (assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : "Opening conversation…") :
+    const progress = assistantNativeAction ? (assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : "Opening conversation…") :
         snapshot?.working ? "Agent is responding…" : assistantAwaitingRefresh;
     const unsupported = snapshot?.status === "provider" && !assistantProviderOpen;
     const signedOut = snapshot?.reason === "sign-in";
-    const stateLabel = ready || progress ? "" : signedOut ? "Sign in" : unsupported ? (assistantDisplayOnlySnapshot(display) ? "Limited conversation view" : "Conversation not available in Assistant") : chatLoadState === "failed" || chatLoadState === "offline" ? "ChatGPT connection unavailable" : "Connecting to ChatGPT…";
+    const stateLabel = ready || progress || attachmentLocked ? "" : signedOut ? "Sign in" : unsupported ? (assistantDisplayOnlySnapshot(display) ? "Limited conversation view" : "Conversation not available in Assistant") : chatLoadState === "failed" || chatLoadState === "offline" ? "ChatGPT connection unavailable" : "Connecting to ChatGPT…";
     updateAssistantSidebarToggle();
     $("assistant-native-status").title = localizeUiText(stateLabel);
     $("assistant-native-status").hidden = !stateLabel;
@@ -1362,7 +1629,7 @@ function renderAssistantPresentation() {
     const removeTool = $("assistant-native-remove-tool"), toolGroup = $("assistant-native-tool-group");
     const removable = !!tool && snapshot?.toolRemovable === true && (snapshot.toolMode === "web-search" || snapshot.toolMode === "image");
     removeTool.hidden = !removable;
-    removeTool.disabled = !removable || !assistantPresentationActive || !!assistantNativeAction || !!assistantMenuState || !!uncertain || assistantProviderOpen || snapshot?.working === true;
+    removeTool.disabled = attachmentLocked || !removable || !assistantPresentationActive || !!assistantNativeAction || !!assistantMenuState || !!uncertain || assistantProviderOpen || snapshot?.working === true;
     removeTool.title = localizeUiText("Remove selected tool") + (tool ? ": " + tool : "");
     removeTool.setAttribute("aria-label", removeTool.title);
     toolGroup.classList.toggle("has-removal", removable);
@@ -1370,14 +1637,19 @@ function renderAssistantPresentation() {
     if (key)
         setAssistantDraftKey(key);
     const input = $("assistant-native-input");
-    input.disabled = !assistantPresentationActive || !ready || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
+    const attachment = currentAssistantAttachment(true);
+    const attachmentReady = attachment?.state === "ready" && !assistantAttachmentPending.has(assistantSelectedTab ?? "");
+    input.disabled = !assistantPresentationActive || (!ready && !attachmentReady) || attachmentLocked && !attachmentReady || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
+    renderAssistantAttachment();
     const working = snapshot?.working === true || (!ready && display?.working === true);
     $("assistant-native-send").hidden = working;
     $("assistant-native-stop").hidden = !working;
-    $("assistant-native-send").disabled = input.disabled || !snapshot?.canSend || Boolean(snapshot.toolLabel && !snapshot.toolOwned) || !input.value.trim();
-    $("assistant-native-stop").disabled = !assistantPresentationActive || !ready || !snapshot?.canStop || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
+    $("assistant-native-send").disabled = input.disabled || (attachmentLocked ? !assistantAttachmentCanSend(attachment, input.value) : !snapshot?.canSend || Boolean(snapshot.toolLabel && !snapshot.toolOwned) || !input.value.trim());
+    $("assistant-native-stop").disabled = attachmentLocked || !assistantPresentationActive || !ready || !snapshot?.canStop || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
     $("assistant-native-new").disabled = !!assistantNativeAction || !!assistantMenuState?.busy;
-    const canOpenMenu = assistantPresentationActive && !!snapshot?.route && !assistantProviderOpen && !assistantNativeAction && !uncertain && !!window.equinoxShell?.assistantNativeMenu;
+    $("assistant-native-sign-in").disabled = attachmentLocked || assistantSignInBusy || !window.equinoxShell?.assistantSignIn;
+    $("assistant-native-retry").disabled = attachmentLocked;
+    const canOpenMenu = !attachmentLocked && assistantPresentationActive && !!snapshot?.route && !assistantProviderOpen && !assistantNativeAction && !uncertain && !!window.equinoxShell?.assistantNativeMenu;
     for (const [kind, id] of Object.entries(assistantMenuAnchors)) {
         const button = $(id);
         const providerDraftLocked = kind !== "account" && !!assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab);
@@ -1387,7 +1659,7 @@ function renderAssistantPresentation() {
         button.setAttribute("aria-expanded", String(assistantMenuState?.kind === kind));
     }
     renderAssistantSendShortcut(input);
-    const placeholder = localizeUiText("Message {name}…").replace("{name}", assistantAgentIdentity.name);
+    const placeholder = attachmentReady ? localizeUiText("Add a message to your files…") : localizeUiText("Message {name}…").replace("{name}", assistantAgentIdentity.name);
     input.placeholder = placeholder;
     if (assistantSelectedTab && assistantPresentationActive)
         syncAssistantDraftPresence(assistantSelectedTab);
@@ -1397,10 +1669,10 @@ function renderAssistantPresentation() {
     const diagnostic = assistantLastMenuDiagnostic;
     const diagnosticCode = diagnostic?.tabId === assistantSelectedTab && diagnostic.route === (snapshot?.route ?? display?.route) ? diagnostic.code : undefined;
     renderAssistantMenuDiagnostic("assistant-native-recovery-diagnostic", assistantMenuState ? undefined : diagnosticCode);
-    const externalDraft = !!assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab) && !assistantProviderOpen;
+    const externalDraft = !attachmentLocked && !!assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab) && !assistantProviderOpen;
     $("assistant-native-external-draft").hidden = !externalDraft;
     $("assistant-native-check-draft").disabled = !!assistantNativeAction || !!assistantMenuState || !!uncertain || assistantPresentationBusy;
-    const notice = assistantNativeNotice || (recovery && !ready ? "A menu needs recovery before conversation actions can continue." : externalDraft ? "The provider draft is preserved." : tool && !snapshot?.toolOwned ? "Confirm the selected tool in Files and tools before sending." : unsupported && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
+    const notice = assistantNativeNotice || (recovery && !ready ? "A menu needs recovery before conversation actions can continue." : externalDraft ? "The provider draft is preserved." : tool && !snapshot?.toolOwned ? "Confirm the selected tool in Files and tools before sending." : unsupported && !attachmentLocked && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
     $("assistant-native-notice").hidden = !notice;
     setText("assistant-native-notice", notice);
     const draft = renderAssistantSavedDrafts();
@@ -1791,13 +2063,19 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
             button.tabIndex = -1;
         }
         const accountText = account && isCustomInstructionsItem(option) && !!window.equinoxShell?.assistantAccountText;
-        button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText || option.control === "privacy-switch" && !privacySwitch;
+        const attachmentOption = isAssistantAttachmentOption(menu, option);
+        button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText && !attachmentOption || option.control === "privacy-switch" && !privacySwitch;
         const content = document.createElement("span");
         content.className = "assistant-native-menu-content";
         const label = document.createElement("strong");
-        label.textContent = localizeUiText(option.label);
+        label.textContent = localizeUiText(attachmentOption ? "Add files to ChatGPT" : option.label);
         content.append(label);
-        if (!accountText && (option.detail || option.kind === "dialog")) {
+        if (attachmentOption) {
+            const detail = document.createElement("small");
+            detail.textContent = localizeUiText("Choose local files to upload to ChatGPT.");
+            content.append(detail);
+        }
+        else if (!accountText && (option.detail || option.kind === "dialog")) {
             const detail = document.createElement("small");
             detail.textContent = option.detail ? localizeUiText(option.detail) : localizeUiText("Not available in Assistant yet.");
             content.append(detail);
@@ -1814,6 +2092,11 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         }
         button.append(content, mark);
         button.addEventListener("click", event => {
+            if (attachmentOption) {
+                if (event.isTrusted)
+                    void invokeAssistantAttachment("pick", undefined, menu, option.id);
+                return;
+            }
             if (privacySwitch) {
                 if (event.isTrusted)
                     void invokeAssistantAccountPrivacy(menu, "prepare");
@@ -1907,6 +2190,9 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, que
         return false;
     menu.busy = false;
     if (result.outcome === "confirmed" && !result.menu) {
+        const attachmentPending = assistantAttachmentPending.get(menu.tabId);
+        if (operation === "recover" && menu.kind === "files" && attachmentPending?.operation === "pick" && attachmentPending.uncertain && attachmentPending.route === menu.route)
+            attachmentPending.recovered = true;
         assistantNativeNotice = "";
         assistantLastMenuDiagnostic = null;
         forgetAssistantMenu(restoreFocus, true);
@@ -1998,7 +2284,7 @@ async function dismissAssistantMenu(restoreFocus = true) {
     return invokeAssistantMenu(menu, "close", undefined, restoreFocus);
 }
 async function openAssistantMenu(kind) {
-    if (assistantNativeAction || assistantProviderOpen || assistantRequiredReview || assistantUncertain.has(assistantSelectedTab ?? ""))
+    if (attachmentBlocksTab(assistantSelectedTab) || assistantNativeAction || assistantProviderOpen || assistantRequiredReview || assistantUncertain.has(assistantSelectedTab ?? ""))
         return;
     if (assistantMenuState?.kind === kind) {
         await dismissAssistantMenu();
@@ -2071,7 +2357,18 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
     const before = assistantPresentationSnapshot ?? assistantDisplaySnapshot;
     assistantPresentationSnapshot = result;
     const snap = result.snapshot, code = snap.eligibilityReason;
-    if (snap.reason === "provider-draft" || code === "provider-draft-text" || code === "provider-attachment")
+    if (assistantAttachmentReceiptView?.tabId === result.tabId)
+        assistantAttachmentReceiptView = null;
+    const attachment = verifiedAssistantAttachment(snap.attachment), ownedAttachment = attachment?.route === snap.route ? attachment : null;
+    if (snap.attachment && !ownedAttachment)
+        assistantAttachmentPresence.add(result.tabId);
+    else
+        reconcileAttachmentObservation(result.tabId, ownedAttachment, snap.route, assistantReadySnapshot(snap));
+    if (ownedAttachment) {
+        assistantExternalDraftTabs.delete(result.tabId);
+        assistantMenuRecoveryTargets.delete(result.tabId);
+    }
+    else if (snap.reason === "provider-draft" || code === "provider-draft-text" || code === "provider-attachment")
         assistantExternalDraftTabs.add(result.tabId);
     else if (assistantReadySnapshot(snap))
         assistantExternalDraftTabs.delete(result.tabId);
@@ -2095,7 +2392,8 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
     if (previousIdentity && providerIdentity && previousIdentity !== providerIdentity)
         assistantSendKeyPreference = null;
     const recovery = assistantMenuRecoveryTargets.get(result.tabId);
-    if (recovery && ((snap.route !== null && snap.route !== recovery.route) || assistantReadySnapshot(snap))) {
+    const pendingPick = assistantAttachmentPending.get(result.tabId);
+    if (recovery && !(pendingPick?.operation === "pick" && pendingPick.uncertain && !pendingPick.recovered) && ((snap.route !== null && snap.route !== recovery.route) || assistantReadySnapshot(snap))) {
         assistantMenuRecoveryTargets.delete(result.tabId);
         if (assistantNativeNotice === "A menu needs recovery before conversation actions can continue.")
             assistantNativeNotice = "";
@@ -2136,6 +2434,13 @@ function observeAssistantTabSelection(value) {
     for (const tabId of assistantExternalDraftTabs)
         if (!wanted.has(tabId))
             assistantExternalDraftTabs.delete(tabId);
+    for (const tabId of assistantAttachmentPresence)
+        if (!wanted.has(tabId))
+            assistantAttachmentPresence.delete(tabId);
+    for (const map of [assistantAttachmentPending, assistantAttachmentAcknowledged, assistantAttachmentTerminalSeen])
+        for (const tabId of map.keys())
+            if (!wanted.has(tabId))
+                map.delete(tabId);
     for (const tabId of assistantMenuRecoveryTargets.keys())
         if (!wanted.has(tabId))
             assistantMenuRecoveryTargets.delete(tabId);
@@ -2166,6 +2471,7 @@ function observeAssistantTabSelection(value) {
     if (!changed)
         return;
     assistantSelectedTab = value.activeId;
+    assistantAttachmentReceiptView = null;
     lastEmbeddedLayout = "";
     if (assistantMenuState)
         forgetAssistantMenu();
@@ -2242,7 +2548,7 @@ async function pollAssistantPresentation() {
         }
         const deferPane = snap.status === "provider" && deferInitialProviderPane(result);
         const uncertain = assistantUncertain.has(result.tabId), reason = snap.reason || "";
-        const mustReview = !uncertain && reason === "active-interactive" && snap.eligibilityReason === "provider-approval-button";
+        const mustReview = !uncertain && !attachmentBlocksTab(result.tabId) && reason === "active-interactive" && snap.eligibilityReason === "provider-approval-button";
         if (mustReview && !assistantProviderOpen && !deferPane) {
             // A genuine provider review is not a settings surface; nevertheless
             // remote user interaction there invalidates our signed-in preference.
@@ -2315,6 +2621,11 @@ function disposeAssistantPresentation() {
     assistantDrafts.clear();
     assistantUncertain.clear();
     assistantExternalDraftTabs.clear();
+    assistantAttachmentPresence.clear();
+    assistantAttachmentPending.clear();
+    assistantAttachmentAcknowledged.clear();
+    assistantAttachmentTerminalSeen.clear();
+    assistantAttachmentReceiptView = null;
     assistantMenuRecoveryTargets.clear();
     assistantLastMenuDiagnostic = null;
     // A destroyed renderer has no remaining local draft. Clear only the
@@ -2330,7 +2641,7 @@ function disposeAssistantPresentation() {
 }
 async function actAssistantPresentation(kind, id) {
     const bridge = window.equinoxShell, value = assistantPresentationSnapshot, snapshot = value?.snapshot;
-    if (!bridge?.assistantPresentationAct || !value || !assistantReadySnapshot(snapshot) || !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantMenuState || assistantUncertain.has(value.tabId))
+    if (attachmentBlocksTab(assistantSelectedTab) || !bridge?.assistantPresentationAct || !value || !assistantReadySnapshot(snapshot) || !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantMenuState || assistantUncertain.has(value.tabId))
         return;
     const token = snapshot.token;
     const key = currentAssistantDraftKey(), text = kind === "send" ? $("assistant-native-input").value : undefined;
@@ -2490,7 +2801,7 @@ function bindAssistantPresentation() {
         saveAssistantDraft();
         resizeAssistantInput();
         const snap = assistantPresentationSnapshot?.snapshot;
-        $("assistant-native-send").disabled = input.disabled || !snap?.canSend || Boolean(snap.toolLabel && !snap.toolOwned) || !input.value.trim();
+        $("assistant-native-send").disabled = input.disabled || (attachmentBlocksTab(assistantSelectedTab) ? !assistantAttachmentCanSend(currentAssistantAttachment(true), input.value) : !snap?.canSend || Boolean(snap.toolLabel && !snap.toolOwned) || !input.value.trim());
         const unownedTool = Boolean(snap?.toolLabel && !snap.toolOwned);
         $("assistant-native-notice").hidden = !unownedTool;
         if (unownedTool)
@@ -2502,17 +2813,32 @@ function bindAssistantPresentation() {
         if (assistantKeySends(event, currentAssistantSendKeyMode(), input.value, assistantMacShortcut())) {
             event.preventDefault();
             if (!event.repeat && !$("assistant-native-send").disabled && !$("assistant-native-send").hidden)
-                void actAssistantPresentation("send");
+                void sendAssistantComposer(event);
         }
     });
-    $("assistant-native-form").addEventListener("submit", event => { event.preventDefault(); void actAssistantPresentation("send"); });
+    $("assistant-native-send").addEventListener("click", event => {
+        if (!attachmentBlocksTab(assistantSelectedTab))
+            return;
+        event.preventDefault();
+        if (!event.isTrusted || $("assistant-native-send").disabled || $("assistant-native-send").hidden)
+            return;
+        void sendAssistantComposer(event);
+    });
+    $("assistant-native-form").addEventListener("submit", event => {
+        event.preventDefault();
+        if (!attachmentBlocksTab(assistantSelectedTab))
+            void sendAssistantComposer(event);
+    });
     $("assistant-native-stop").addEventListener("click", () => void actAssistantPresentation("stop"));
     $("assistant-native-remove-tool").addEventListener("click", () => void actAssistantPresentation("remove-tool"));
+    $("assistant-native-attachment-check").addEventListener("click", () => invalidateAssistantPresentation(true));
+    $("assistant-native-attachment-ack").addEventListener("click", event => { if (event.isTrusted)
+        void invokeAssistantAttachment("acknowledge"); });
     $("assistant-native-search").addEventListener("input", () => renderAssistantSidebar(assistantDisplaySnapshot?.snapshot ?? assistantPresentationSnapshot?.snapshot));
     $("assistant-native-new").addEventListener("click", () => $("assistant-tab-new").click());
     $("assistant-native-sign-in").addEventListener("click", async () => {
         const value = assistantPresentationSnapshot, bridge = window.equinoxShell;
-        if (assistantSignInBusy || !bridge?.assistantSignIn || value?.snapshot.reason !== "sign-in" || value.tabId !== assistantSelectedTab)
+        if (attachmentBlocksTab(assistantSelectedTab) || assistantSignInBusy || !bridge?.assistantSignIn || value?.snapshot.reason !== "sign-in" || value.tabId !== assistantSelectedTab)
             return;
         assistantSendKeyPreference = null;
         assistantSignInBusy = true;
@@ -2530,6 +2856,8 @@ function bindAssistantPresentation() {
         }
     });
     $("assistant-native-retry").addEventListener("click", () => {
+        if (attachmentBlocksTab(assistantSelectedTab))
+            return;
         if (chatLoadState === "offline" || chatLoadState === "failed")
             void window.equinoxShell?.retryEmbeddedChat().catch(() => renderChatLoadState("failed"));
         else
@@ -2750,6 +3078,8 @@ function bindAssistantTabs() {
         if (action === "close" && id && hasAssistantTabDraft(id) && !window.confirm(localizeUiText("Close this tab and discard its saved draft?")))
             return;
         if (action === "close" && id && assistantUncertain.has(id) && !window.confirm(localizeUiText("This tab has an unconfirmed action. Close it without verifying?")))
+            return;
+        if (action === "close" && id && attachmentBlocksTab(id) && !window.confirm(localizeUiText("Close this tab with attached files or an unverified attachment operation?")))
             return;
         if (action === "close" && id && assistantExternalDraftTabs.has(id) && !window.confirm(localizeUiText("This tab has a provider draft or attachment that may be lost when closed. Close it anyway?")))
             return;

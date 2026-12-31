@@ -1496,7 +1496,18 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-main.is-home .assistant-native-feed { flex:0 1 auto;padding-top:12px;padding-bottom:7px; }
 .assistant-native-main.is-home .assistant-native-empty { margin:0;padding:5px 8px 12px; }
 .assistant-native-main.is-home .assistant-native-compose { padding-top:3px;padding-bottom:12px; }
-.assistant-native-main.is-home .assistant-native-composer textarea { min-height:56px; }
+.assistant-native-main.is-home .assistant-native-attachment-panel { display:flex;flex-direction:column;gap:7px;padding:4px 4px 3px;min-width:0; }
+.assistant-native-attachment-panel[hidden],.assistant-native-attachment-chips[hidden] { display:none; }
+.assistant-native-attachment-chips { display:flex;flex-wrap:wrap;gap:6px;max-height:168px;overflow:auto; }
+.assistant-native-attachment-chip { display:flex;align-items:center;gap:8px;padding:7px 8px;min-width:110px;max-width:240px;min-height:42px;border:1px solid var(--line);border-radius:8px;background:var(--sidebar); }
+.assistant-native-file-icon { display:grid;place-items:center;width:26px;height:26px;flex:none;font-size:18px;color:var(--accent);background:var(--selection-surface);border-radius:5px; }
+.assistant-native-attachment-content { display:grid;gap:2px;min-width:0;flex:1; }
+.assistant-native-attachment-content strong { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:550; }
+.assistant-native-attachment-content small { color:var(--muted);font-size:10px; }
+.assistant-native-attachment-remove { flex:none;width:24px;height:24px;color:var(--muted);font-size:18px; }
+.assistant-native-attachment-panel p { margin:0;font-size:11px;line-height:1.4;color:var(--muted); }
+.assistant-native-attachment-actions { display:flex;gap:6px;justify-content:flex-start; }
+.assistant-native-composer textarea { min-height:56px; }
 .assistant-native-messages { flex:0 0 auto;width:100%;max-width:var(--assistant-content-width);display:flex;flex-direction:column;gap:22px; }
 .assistant-native-message { display:flex;gap:10px;align-items:start;min-width:0; }
 .assistant-native-message[data-role="user"] { justify-content:end;margin-bottom:-6px; }

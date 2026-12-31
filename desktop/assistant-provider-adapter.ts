@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { WebContents } from "electron";
+import type { AssistantAttachmentAdmission,AssistantAttachmentFile } from "./assistant-attachment-handoff.js";
 import {readNativeModelSelection} from "./native-worker-model.js";
 
 export type AssistantProviderBlock={kind:"paragraph"|"heading"|"code"|"quote"|"list"|"table"|"opaque";omissionReason?:string;text?:string;level?:number;ordered?:boolean;items?:string[];rows?:string[][];language?:string;runs?:Array<{text:string;format:"plain"|"strong"|"emphasis"|"code"|"link"}>};
@@ -44,17 +45,25 @@ type FeatureKind="model"|"effort"|"files"|"history";
 export type AssistantNativeMenuKind=FeatureKind|"account";
 export type AssistantNativeMenuItem={id:string;label:string;detail?:string;selected?:boolean;disabled?:boolean;kind?:"choice"|"submenu"|"dialog";control?:"switch"|"text"|"privacy-switch"};
 export type AssistantNativeMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;title:string;items:AssistantNativeMenuItem[]}};
-type NativeMenuProbe={status:"open"|"closed"|"refused"|"dispatched"|"waiting"|"reveal";reason?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];current?:number;target?:number;toolSelected?:boolean;toolAbsent?:boolean;removal?:boolean;destinations?:Record<string,string>};
-type NativeMenuInput={kind:AssistantNativeMenuKind;session:string;document?:string;operation:"trigger"|"retry-trigger"|"read"|"status"|"recover-status"|"reveal"|"select"|"close"|"query"|"remove";expected?:string;id?:string;query?:string};
+type NativeMenuProbe={status:"open"|"closed"|"refused"|"dispatched"|"waiting"|"reveal";reason?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];current?:number;target?:number;toolSelected?:boolean;toolAbsent?:boolean;removal?:boolean;attachment?:boolean;destinations?:Record<string,string>};
+type NativeMenuInput={kind:AssistantNativeMenuKind;session:string;document?:string;operation:"trigger"|"retry-trigger"|"read"|"status"|"recover-status"|"reveal"|"select"|"close"|"query"|"remove";expected?:string;id?:string;query?:string;allowAttachment?:boolean};
 type KnownHint={kind:"search"|"picture_v2";label:string;mode:"web-search"|"image";node:HTMLElement;composer:HTMLElement};
 type OwnedHint=KnownHint&{document:string;route:string;session:string};
 type HintObservation={document:string;route:string;node:HTMLElement;composer:HTMLElement;kind:KnownHint["kind"];label:string;nonce:string};
 type HintRemoval={document:string;route:string;node:HTMLElement;composer:HTMLElement;nonce:string};
 type HintInsertion={owner:OwnedHint;text:string;baselineVisible:string;baselinePlain:string};
-type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number;destination?:string;hrefIdentity?:string;newTabTarget?:boolean;removeMode?:string};
-type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerEvent?:"click"|"pointerdown";triggerForm?:Element;triggerComposer?:Element;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string;hint?:KnownHint}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyVerifiedQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string;hrefIdentity?:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
-type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput };
-type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string;removedToolNonce?:string;toolRemovalAbsent?:boolean; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe };
+type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number;destination?:string;hrefIdentity?:string;newTabTarget?:boolean;removeMode?:string;attachment?:boolean};
+type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerEvent?:"click"|"pointerdown";triggerForm?:Element;triggerComposer?:Element;attachmentInput?:HTMLInputElement;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string;hint?:KnownHint}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyVerifiedQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string;hrefIdentity?:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
+type NativeAttachmentInput={operation:"admit"|"check"|"confirm"|"own"|"remove"|"remove-proof"|"finish-remove"|"insert"|"click";document:string;composerIdentity:string;files?:readonly AssistantAttachmentFile[];proofIdentity?:string;completionIdentity?:string;name?:string;text?:string};
+type NativeAttachmentEvidence={nodes:Element[];identity:string;names:string[]};
+type NativeAttachmentOwned={files:AssistantAttachmentFile[];nodes:Element[];identity:string};
+type NativeAttachmentWorld={document:string;route:string;identity:string;form:HTMLFormElement;composer:HTMLElement;input:HTMLInputElement;
+  observed?:NativeAttachmentEvidence;owned?:NativeAttachmentOwned;
+  removing?:{name:string;remaining:AssistantAttachmentFile[];remainingNodes:Element[];removed:Element;nonce:string};
+  insertion?:{text:string;userIdentity:string|null;observationIdentity:string};clicked?:boolean};
+type NativeAttachmentProbe={status:"admitted"|"confirmed"|"waiting"|"refused"|"dispatched"|"inserted";identity?:string;userIdentity?:string|null};
+type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput;nativeAttachment?:NativeAttachmentInput;attachmentDelivery?:{files:readonly AssistantAttachmentFile[];text:string} };
+type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string;removedToolNonce?:string;toolRemovalAbsent?:boolean; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe;nativeAttachment?:NativeAttachmentProbe;attachmentDeliveredUser?:string };
 
 const WORLD = 1003;
 const WAIT_MS = 2500;
@@ -730,7 +739,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string}};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
   if(world.__equinoxAssistantAliasAdmission&&!world.__equinoxAssistantAliasAdmission.route&&Date.now()>=world.__equinoxAssistantAliasAdmission.expiresAt)delete world.__equinoxAssistantAliasAdmission;
@@ -838,6 +847,225 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const returnReady=!dirty&&!popup&&!approval&&Boolean(owner.scope)&&visible(composer)&&Boolean(stops&&stops.length<=1);
     return{observation:{...base("provider",reason,route),working,title:(document.title||"ChatGPT").trim().slice(0,200),returnReady,...(eligibilityReason?{eligibilityReason}:{})},documentNonce:docNonce,navigationProof};
   };
+  const validAttachmentFiles=(files:readonly AssistantAttachmentFile[],allowEmpty=false)=>Array.isArray(files)&&files.length<=(20)&&
+    (allowEmpty||files.length>0)&&files.every(file=>file&&typeof file.name==="string"&&Boolean(file.name)&&file.name.length<=255&&
+      !/[\u0000-\u001f\u007f]/u.test(file.name)&&Number.isSafeInteger(file.size)&&file.size>=0)&&
+    new Set(files.map(file=>file.name.normalize("NFC").toLowerCase())).size===files.length&&files.reduce((sum,file)=>sum+file.size,0)<=512*1024*1024;
+  const sameAttachmentFiles=(a:readonly AssistantAttachmentFile[],b:readonly AssistantAttachmentFile[])=>a.length===b.length&&
+    a.every((file,i)=>file.name===b[i]!.name&&file.size===b[i]!.size);
+  const validAttachmentText=(text:unknown):text is string=>typeof text==="string"&&Boolean(text.trim())&&text.length<=12000&&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(text);
+  const tidy=(value:string,limit=150)=>{const t=value.replace(/\s+/gu," ").trim();return t&&t.length<=limit&&!/[\u0000-\u001f\u007f@]/u.test(t)?t:"";};
+  const toolModeName=(value:string)=>{
+    const norm=value.replace(/\s+/gu," ").trim().toLowerCase();
+    if(/^(?:web search|search the web|search|web'de ara|web’de ara|web araması)$/iu.test(norm))return "web-search";
+    if(/^(?:deep research|derin araştırma)$/iu.test(norm))return "deep-research";
+    if(/^(?:create image|create an image|görsel oluştur)$/iu.test(norm))return "image";
+    if(/^(?:study and learn|çalış ve öğren)$/iu.test(norm))return "study";
+    return "";
+  };
+  const safeToolAction=(node:Element)=>!(node instanceof HTMLAnchorElement&&Boolean(node.getAttribute("href")))&&
+    !(node instanceof HTMLButtonElement&&(node.getAttribute("type")==="submit"||node.type==="submit"&&node.form!==null))&&
+    !Array.from(node.querySelectorAll('a[href]')).some(link=>Boolean(link.getAttribute("href")));
+  const modeEvidence=(mode:string):{selected:boolean;remove:HTMLElement|null}|null=>{
+    // A selected chip is distinct from a merely named tool option. Only
+    // an explicit accessible remove action or selected provider button
+    // within the exact signed-in composer is positive evidence.
+    const forms=shown(document,'form[data-chatgpt-composer]:not([data-logged-out])');
+    if(forms.length!==1||!mode)return null;
+    const hint=hintFromForm(forms[0]!);
+    const controls=boundedShown(forms[0]!,'button,[role="button"],[role="switch"]',128);
+    if(!controls)return null;
+    const matches=controls.map(node=>{
+      const title=tidy(label(node),120);
+      const prefix=title.match(/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+(.+)$/iu);
+      const suffix=title.match(/^(.+?)(?:\s+kaldır|\s+devre dışı bırak)$/iu);
+      const remove=Boolean(prefix&&toolModeName(prefix[1]!)===mode||suffix&&toolModeName(suffix[1]!)===mode);
+      const selected=remove||toolModeName(title)===mode&&(node.getAttribute("aria-pressed")==="true"||node.getAttribute("aria-checked")==="true"||node.getAttribute("aria-selected")==="true");
+      return{node,remove,selected};
+    }).filter(item=>item.selected);
+    const removals=matches.filter(item=>item.remove);
+    if(removals.length>1)return null;
+    const item=removals[0];
+    const remove=item?.node instanceof HTMLElement&&safeToolAction(item.node)&&!item.node.matches(":disabled")&&item.node.getAttribute("aria-disabled")!=="true"&&
+      !(item.node instanceof HTMLButtonElement&&item.node.disabled)?item.node:null;
+    return{selected:matches.length>0||Boolean(hint&&hint.mode===mode&&hintOnly(hint)),remove};
+  };
+  const modeInComposer=(mode:string)=>modeEvidence(mode)?.selected===true;
+  const knownToolModes=["web-search","deep-research","image","study"] as const;
+  const attachmentModesAbsent=(form:HTMLFormElement)=>!hintFromForm(form)&&knownToolModes.every(mode=>{
+    const evidence=modeEvidence(mode);
+    // Missing/ambiguous evidence is not proof of the absence of a mode.
+    return evidence!==null&&!evidence.selected;
+  });
+  const attachmentFormSafe=(form:HTMLFormElement)=>{
+    const method=form.getAttribute("method");
+    const baseTarget=document.querySelector('base[target]')?.getAttribute("target");
+    const selfTarget=(target:string|null)=>!target||target.toLowerCase()==="_self";
+    return form.isConnected&&routeOf(form.action)===originRoute&&selfTarget(form.getAttribute("target"))&&
+      selfTarget(baseTarget??null)&&(method===null||method.toLowerCase()==="post")&&!form.closest('a,area,[href],[role="link"]');
+  };
+  const attachmentButtonSafe=(node:Element|undefined|null,form:HTMLFormElement,type:"button"|"submit"):node is HTMLButtonElement=>
+    node instanceof HTMLButtonElement&&node.type===type&&node.form===form&&form.contains(node)&&node.isConnected&&
+    !node.closest('a,area,[href],[role="link"]')&&!node.hasAttribute("target")&&
+    !["form","formaction","formtarget","formmethod","formenctype","formnovalidate"].some(attribute=>node.hasAttribute(attribute))&&
+    !node.querySelector('a,area,[href],[role="link"],button,input,select,textarea,form,[contenteditable="true"],[role="button"]');
+  const attachmentRemoveLabel=(node:Element,name:string)=>{
+    const value=node.getAttribute("aria-label")??"";
+    return value.startsWith(name+" ")&&/^(?:Remove|Remove file|Remove attachment|Kaldır|Dosyayı kaldır|Eki kaldır)$/iu.test(value.slice(name.length+1));
+  };
+  const attachmentContext=(requireEmpty:boolean)=>{
+    if(document.readyState==="loading"||modalReason()||shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-state="open"][data-side],[data-state="open"][data-align],[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]').length)return null;
+    const forms=shown(document,'form[data-chatgpt-composer]'),sidebar=document.querySelector("#app-shell-sidebar");
+    if(forms.length!==1||!(forms[0] instanceof HTMLFormElement)||forms[0].hasAttribute("data-logged-out")||
+      !sidebar||!sidebar.querySelector('[data-sidebar-navigation-root],.sidebar-navigation'))return null;
+    const form=forms[0],editors=shown(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+    const inputs=all(form,'input[type="file"]');
+    if(editors.length!==1||!(editors[0] instanceof HTMLElement)||inputs.length!==1||!(inputs[0] instanceof HTMLInputElement))return null;
+    const composer=editors[0],fileInput=inputs[0];
+    if(!attachmentFormSafe(form)||!attachmentModesAbsent(form)||!form.contains(composer)||outsideEditor(form,composer)||(requireEmpty?!emptyEditor(composer):editorHasObjects(composer))||
+      stopButtons(form)?.length!==0||!fileInput.isConnected||fileInput.form!==form||!fileInput.multiple||fileInput.hasAttribute("accept")||
+      fileInput.matches(":disabled")||fileInput.files===null)return null;
+    const transcript=transcriptOwner(originRoute);
+    if(!transcript.scope||currentPairApproval(transcript.scope)||outerLayoutApproval(transcript.scope,form,sidebar))return null;
+    const cards=boundedShown(form,'span[class*="group/composer-attachment"],img[alt]',64),buttons=boundedShown(form,'button[aria-label]',128);
+    if(!cards||!buttons)return null;
+    const uploadBusy=form.matches('[aria-busy="true"],[data-testid*="upload-progress"]')||Boolean(form.querySelector('[aria-busy="true"],[data-testid*="upload-progress"]'));
+    return {form,composer,fileInput,cards,buttons,uploadBusy};
+  };
+  type AttachmentContext=NonNullable<ReturnType<typeof attachmentContext>>;
+  const attachmentEvidence=(context:AttachmentContext,files:readonly AssistantAttachmentFile[]):{status:"confirmed"|"waiting"|"refused";nodes?:Element[]}=>{
+    const {form,composer,fileInput,cards,buttons,uploadBusy}=context;
+    if(fileInput.files!.length&&(fileInput.files!.length!==files.length||files.some(expected=>Array.from(fileInput.files!).filter(file=>expected.name===file.name&&expected.size===file.size).length!==1)))
+      return {status:"refused"};
+    if(uploadBusy||cards.length!==files.length)return {status:"waiting"};
+    const attachmentMarkers=all(form,attachmentSelector);
+    if(attachmentMarkers.length>96||attachmentMarkers.some(marker=>!cards.some(card=>card===marker||card.contains(marker)||marker.contains(card))))return {status:"refused"};
+    const matched:Element[]=[];
+    for(const {name} of files){
+      const named=[...buttons.filter(node=>node.getAttribute("aria-label")===name),...cards.filter(node=>node instanceof HTMLImageElement&&node.alt===name)];
+      const removes=buttons.filter(node=>attachmentRemoveLabel(node,name));
+      if(named.length!==1||removes.length!==1)return {status:"waiting"};
+      const card=cards.filter(node=>node===named[0]||node.contains(named[0]!));
+      if(card.length!==1||matched.includes(card[0]!))return {status:"refused"};
+      let scope:Element|null=card[0]!,ownedRemove=false;
+      for(let depth=0;scope&&scope!==form&&depth<4;depth++,scope=scope.parentElement){
+        if(cards.some(other=>other!==card[0]&&scope!.contains(other))||scope.contains(composer))break;
+        if(scope.contains(removes[0]!)){ownedRemove=true;break;}
+      }
+      if(!ownedRemove||!attachmentButtonSafe(removes[0],form,"button")||!controlShown(removes[0])||!enabled(removes[0]))return {status:"refused"};
+      matched.push(card[0]!,named[0]!,removes[0]!);
+    }
+    return {status:"confirmed",nodes:matched};
+  };
+  const sameAttachmentNodes=(actual:readonly Element[],expected:readonly Element[])=>actual.length===expected.length&&actual.every((node,i)=>node===expected[i]);
+  if(input.nativeAttachment){
+    const request=input.nativeAttachment;
+    const result=(value:NativeAttachmentProbe):ProbeResult=>({observation:base("provider","native-attachment",originRoute),nativeAttachment:value,documentNonce:docNonce});
+    if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt||!request.composerIdentity)return result({status:"refused"});
+    const context=attachmentContext(request.operation!=="click");
+    if(!context)return result({status:"refused"});
+    const {form,composer,fileInput,uploadBusy}=context;
+    const empty=!form.querySelector(attachmentSelector+',img[alt]')&&fileInput.files!.length===0&&!uploadBusy;
+    const prior=world.__equinoxAssistantNativeAttachment;
+    if(request.operation==="admit"){
+      const menu=world.__equinoxAssistantNativeMenu;
+      if(!empty||!menu||menu.kind!=="files"||menu.route!==originRoute||menu.activeModes?.length!==0||menu.triggerForm!==form||menu.triggerComposer!==composer||menu.attachmentInput!==fileInput)return result({status:"refused"});
+      world.__equinoxAssistantNativeAttachment={document:docNonce,route:originRoute,identity:request.composerIdentity,form,composer,input:fileInput};
+      return result({status:"admitted",identity:request.composerIdentity});
+    }
+    const exactOwner=(current:AttachmentContext|null)=>Boolean(current&&prior&&prior.document===docNonce&&prior.route===originRoute&&prior.identity===request.composerIdentity&&
+      prior.form===current.form&&prior.composer===current.composer&&prior.input===current.fileInput);
+    if(!prior||!exactOwner(context))return result({status:"refused"});
+    if(request.operation==="check")return result(empty&&!prior.owned&&!prior.removing&&!prior.clicked?{status:"admitted",identity:prior.identity}:{status:"refused"});
+    const files=request.files,removalProof=request.operation==="remove-proof"||request.operation==="finish-remove";
+    if(!files||!validAttachmentFiles(files,removalProof))return result({status:"refused"});
+    const evidence=attachmentEvidence(context,files);
+    if(evidence.status!=="confirmed"||!evidence.nodes)return result({status:evidence.status});
+    const nodes=evidence.nodes,names=files.map(file=>file.name);
+    const observe=()=>{
+      if(!prior.observed||!sameAttachmentNodes(nodes,prior.observed.nodes)||names.length!==prior.observed.names.length||names.some((name,i)=>name!==prior.observed!.names[i]))
+        prior.observed={nodes,identity:input.nonce,names};
+      return prior.observed.identity;
+    };
+    if(request.operation==="confirm"||request.operation==="own"){
+      if(prior.owned||prior.removing||prior.clicked)return result({status:"refused"});
+      const identity=observe();
+      if(request.operation==="own"){
+        if(identity!==request.proofIdentity)return result({status:"refused"});
+        prior.owned={files:files.map(file=>({...file})),nodes:[...nodes],identity};
+      }
+      return result({status:"confirmed",identity});
+    }
+    const owned=prior.owned;
+    if(!owned||prior.clicked||request.proofIdentity!==owned.identity)return result({status:"refused"});
+    if(removalProof){
+      const removing=prior.removing;
+      if(!removing||!sameAttachmentFiles(files,removing.remaining)||!sameAttachmentNodes(nodes,removing.remainingNodes)||removing.removed.isConnected)return result({status:"refused"});
+      const identity=observe();
+      if(request.operation==="finish-remove"){
+        if(request.completionIdentity!==identity)return result({status:"refused"});
+        delete prior.removing;
+        if(files.length)prior.owned={files:files.map(file=>({...file})),nodes:[...nodes],identity};
+        else {delete prior.owned;delete world.__equinoxAssistantNativeAttachment;}
+      }
+      return result({status:"confirmed",identity});
+    }
+    if(prior.removing||!sameAttachmentFiles(files,owned.files)||!sameAttachmentNodes(nodes,owned.nodes))return result({status:"refused"});
+    if(request.operation==="remove"){
+      if(prior.insertion)return result({status:"refused"});
+      const index=owned.files.findIndex(file=>file.name===request.name);
+      if(index<0)return result({status:"refused"});
+      const remove=nodes[index*3+2];
+      // Revalidate the exact per-card label, physical button and local
+      // action at dispatch. Reset, form overrides and link wrappers never
+      // acquire click rights even inside an otherwise verified card.
+      if(!attachmentButtonSafe(remove,form,"button")||!attachmentRemoveLabel(remove,owned.files[index]!.name)||!enabled(remove)||!controlShown(remove)||
+        !attachmentFormSafe(form)||!attachmentModesAbsent(form)||Date.now()>=input.expiresAt||routeOf(location.href)!==originRoute)return result({status:"refused"});
+      prior.removing={name:owned.files[index]!.name,remaining:owned.files.filter((_,i)=>i!==index),
+        remainingNodes:owned.nodes.filter((_,i)=>Math.floor(i/3)!==index),removed:owned.nodes[index*3]!,nonce:input.nonce};
+      delete prior.observed;
+      remove.click(); // One exact, user-admitted named card removal.
+      return result({status:"dispatched"});
+    }
+    if(!validAttachmentText(request.text))return result({status:"refused"});
+    const text=request.text,check=inspect();
+    const observation=check.observation;
+    if(!observation.identity||observation.route!==originRoute||check.activeInteractive||observation.working||check.composer!==composer||!check.attachment)return result({status:"refused"});
+    if(request.operation==="insert"){
+      if(prior.insertion||!emptyEditor(composer)||!attachmentFormSafe(form)||check.send&&!attachmentButtonSafe(check.send,form,"submit"))return result({status:"refused"});
+      composer.focus();
+      const fresh=attachmentContext(true),next=fresh?attachmentEvidence(fresh,files):null;
+      const focused=inspect();
+      if(document.activeElement!==composer||!exactOwner(fresh)||next?.status!=="confirmed"||!next.nodes||!sameAttachmentNodes(next.nodes,owned.nodes)||
+        focused.observation.identity!==observation.identity||focused.activeInteractive||focused.observation.working||
+        !attachmentFormSafe(form)||focused.send&&!attachmentButtonSafe(focused.send,form,"submit")||Date.now()>=input.expiresAt)return result({status:"refused"});
+      prior.insertion={text,userIdentity:observation.lastUser,observationIdentity:observation.identity};
+      try{if(!document.execCommand("insertText",false,text))return result({status:"waiting"});}
+      catch{return result({status:"waiting"});}
+      const after=attachmentContext(false),proof=after?attachmentEvidence(after,files):null;
+      if(!exactOwner(after)||proof?.status!=="confirmed"||!proof.nodes||!sameAttachmentNodes(proof.nodes,owned.nodes)||exactText(composer)!==text)return result({status:"waiting"});
+      return result({status:"inserted",userIdentity:observation.lastUser});
+    }
+    const insertion=prior.insertion;
+    if(request.operation!=="click"||!insertion||insertion.text!==text||insertion.observationIdentity!==observation.identity||
+      insertion.userIdentity!==observation.lastUser||exactText(composer)!==text||document.activeElement!==composer)return result({status:"refused"});
+    const send=check.send;
+    if(!send)return result({status:"waiting"});
+    // The provider's actual submit may appear only after text insertion.
+    // A present but unsafe submit is a refusal, not a retryable wait.
+    if(!attachmentFormSafe(form)||!attachmentModesAbsent(form)||!attachmentButtonSafe(send,form,"submit"))return result({status:"refused"});
+    if(!enabled(send)||!controlShown(send))return result({status:"waiting"});
+    if(Date.now()>=input.expiresAt||routeOf(location.href)!==originRoute)return result({status:"refused"});
+    if(originRoute==="https://chatgpt.com/"&&observation.lastUser===null){
+      const roots=boundedShown(document,'[data-chatgpt-conversation-selection-target]',8);
+      const alias=roots?.length===1?roots[0]!.getAttribute("data-chatgpt-conversation-selection-target"):null;
+      world.__equinoxAssistantAliasAdmission={document:docNonce,expiresAt:Date.now()+15000,expectedText:text,...(alias?.startsWith("local-chatgpt:")?{alias}:{})};
+    }
+    prior.clicked=true;delete prior.insertion;
+    send.click(); // Never retry a dispatched or ambiguous click.
+    return result({status:"dispatched",userIdentity:observation.lastUser,identity:owned.identity});
+  }
   if(input.nativeMenu){
     const request=input.nativeMenu;
     const result=(value:NativeMenuProbe):ProbeResult=>({observation:base("provider","native-menu",originRoute),nativeMenu:value,documentNonce:docNonce});
@@ -846,45 +1074,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const active=(node:Element)=>node.isConnected&&!node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]');
     const menus=()=>shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').filter(active);
     const signedIn=shown(document,'form[data-chatgpt-composer]:not([data-logged-out])');
-    const tidy=(value:string,limit=150)=>{const t=value.replace(/\s+/gu," ").trim();return t&&t.length<=limit&&!/[\u0000-\u001f\u007f@]/u.test(t)?t:"";};
     const pickerSelector='[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]';
     const current=world.__equinoxAssistantNativeMenu;
-    const toolModeName=(value:string)=>{
-      const norm=value.replace(/\s+/gu," ").trim().toLowerCase();
-      if(/^(?:web search|search the web|search|web'de ara|web’de ara|web araması)$/iu.test(norm))return "web-search";
-      if(/^(?:deep research|derin araştırma)$/iu.test(norm))return "deep-research";
-      if(/^(?:create image|create an image|görsel oluştur)$/iu.test(norm))return "image";
-      if(/^(?:study and learn|çalış ve öğren)$/iu.test(norm))return "study";
-      return "";
-    };
-    const safeToolAction=(node:Element)=>!(node instanceof HTMLAnchorElement&&Boolean(node.getAttribute("href")))&&
-      !(node instanceof HTMLButtonElement&&(node.getAttribute("type")==="submit"||node.type==="submit"&&node.form!==null))&&
-      !Array.from(node.querySelectorAll('a[href]')).some(link=>Boolean(link.getAttribute("href")));
-    const modeEvidence=(mode:string):{selected:boolean;remove:HTMLElement|null}|null=>{
-      // A selected chip is distinct from a merely named tool option. Only
-      // an explicit accessible remove action or selected provider button
-      // within the exact signed-in composer is positive evidence.
-      const forms=shown(document,'form[data-chatgpt-composer]:not([data-logged-out])');
-      if(forms.length!==1||!mode)return null;
-      const hint=hintFromForm(forms[0]!);
-      const controls=boundedShown(forms[0]!,'button,[role="button"],[role="switch"]',128);
-      if(!controls)return null;
-      const matches=controls.map(node=>{
-        const title=tidy(label(node),120);
-        const prefix=title.match(/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+(.+)$/iu);
-        const suffix=title.match(/^(.+?)(?:\s+kaldır|\s+devre dışı bırak)$/iu);
-        const remove=Boolean(prefix&&toolModeName(prefix[1]!)===mode||suffix&&toolModeName(suffix[1]!)===mode);
-        const selected=remove||toolModeName(title)===mode&&(node.getAttribute("aria-pressed")==="true"||node.getAttribute("aria-checked")==="true"||node.getAttribute("aria-selected")==="true");
-        return{node,remove,selected};
-      }).filter(item=>item.selected);
-      const removals=matches.filter(item=>item.remove);
-      if(removals.length>1)return null;
-      const item=removals[0];
-      const remove=item?.node instanceof HTMLElement&&safeToolAction(item.node)&&!item.node.matches(":disabled")&&item.node.getAttribute("aria-disabled")!=="true"&&
-        !(item.node instanceof HTMLButtonElement&&item.node.disabled)?item.node:null;
-      return{selected:matches.length>0||Boolean(hint&&hint.mode===mode&&hintOnly(hint)),remove};
-    };
-    const modeInComposer=(mode:string)=>modeEvidence(mode)?.selected===true;
     const same=Boolean(current&&current.route===originRoute&&current.session===request.session&&current.kind===request.kind);
     const countClass=(n:number)=>Math.min(2,n);
     const searchName=(value:string)=>/^(?:Search chats|Search conversations|Search chat history|Search history|Sohbetlerde ara|Sohbetleri ara|Sohbet ara|Sohbet geçmişinde ara)(?:…|\.\.\.)?$/iu.test(value.trim());
@@ -1145,7 +1336,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         request.kind==="history"&&anchor instanceof HTMLAnchorElement&&Boolean(anchor.getAttribute("href"))&&anchor.getAttribute("href")!=="#"&&routeOf(anchor.href)!==originRoute)return result({status:"refused",reason:"native-menu-trigger-inactive"});
       // Preserve exact owner across the provider's Radix modal. The real
       // trigger opens on pointerdown, also in a hidden unfocused tab.
-      const modes=["web-search","deep-research","image","study"];
+      const modes=knownToolModes;
       const removals:NonNullable<NativeMenuWorld["removals"]>=request.kind==="files"?modes.flatMap(mode=>{
         const remove=modeEvidence(mode)?.remove;
         if(remove)return [{mode,node:remove,label:tidy(label(remove),120)}];
@@ -1160,8 +1351,15 @@ function providerOperation(input:ProbeInput):ProbeResult {
       // pointer event, or retry it after an uncertain click. Older genuine
       // Radix trigger variants retain the positively unchanged fallback.
       const clickTrigger=request.kind==="history"||request.kind==="files"&&anchor.matches('button[data-composer-navigation-target="add-context"]');
+      const activeModes=request.kind==="files"?modes.filter(modeInComposer):[];
+      // Attachment drafts do not project or own a previously selected tool
+      // chip. Require the user to remove any genuinely observed active mode
+      // first rather than silently combining it with the new upload.
+      const attachContext=request.kind==="files"&&request.allowAttachment&&activeModes.length===0?attachmentContext(true):null;
+      const attachmentInput=attachContext&&attachContext.form===form&&attachContext.composer===editors[0]&&!attachContext.uploadBusy&&
+        !form.querySelector(attachmentSelector+',img[alt]')&&attachContext.fileInput.files?.length===0?attachContext.fileInput:null;
       const state:NativeMenuWorld={route:originRoute,session:request.session,kind:request.kind,anchor,triggerIdentity:triggerIdentity(anchor),
-        triggerEvent:clickTrigger?"click":"pointerdown",...(request.kind==="files"?{triggerForm:form,triggerComposer:editors[0],activeModes:modes.filter(modeInComposer),removals}:{})};
+        triggerEvent:clickTrigger?"click":"pointerdown",...(request.kind==="files"?{triggerForm:form,triggerComposer:editors[0],...(attachmentInput?{attachmentInput}:{}),activeModes,removals}:{})};
       world.__equinoxAssistantNativeMenu=state;
       if(clickTrigger)anchor.click();
       else anchor.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,buttons:1,bubbles:true,cancelable:true}));
@@ -1489,7 +1687,14 @@ function providerOperation(input:ProbeInput):ProbeResult {
         if(!name)continue;
         const mode=request.kind==="files"?toolModeName(name):"";
         const modeSelected=Boolean(mode&&(current.activeModes?.includes(mode)||node.getAttribute("aria-checked")==="true"||node.getAttribute("aria-pressed")==="true"||node.getAttribute("aria-selected")==="true"));
-        rows.push({node,item:{id:(mode?"mode:":"dialog:")+rows.length,label:name,disabled:!mode||isDisabled(node),kind:mode?"choice":"dialog",...(mode?{selected:modeSelected}:{})}});
+        const input=current.attachmentInput,form=current.triggerForm;
+        const attachment=request.kind==="files"&&request.allowAttachment&&fileAdd.test(name)&&!isDisabled(node)&&Boolean(
+          input&&form instanceof HTMLFormElement&&form.isConnected&&current.triggerComposer?.isConnected&&input.isConnected&&input.form===form&&
+          all(form,'input[type="file"]').length===1&&all(form,'input[type="file"]')[0]===input&&input.multiple&&!input.hasAttribute("accept")&&
+          !input.matches(":disabled")&&input.files?.length===0&&!form.querySelector(attachmentSelector+',img[alt]'));
+        // The genuine menu row is available only after a current exact
+        // pre-popup form/input proof and main-owned platform capability.
+        rows.push({node,...(attachment?{attachment:true}:{}),item:{id:(mode?"mode:":attachment?"attach:":"dialog:")+rows.length,label:name,disabled:!(mode||attachment)||isDisabled(node),kind:mode?"choice":"dialog",...(mode?{selected:modeSelected}:{})}});
       }
       if(request.kind==="files")for(const remove of current.removals??[]){
         // The owned composer may be temporarily inert while its popup is
@@ -1502,7 +1707,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
           rows.push({node:remove.node,removeMode:remove.mode,item:{id:"remove-mode:"+remove.mode,label:remove.label,kind:"choice",disabled:false}});
       }
     }
-    const fingerprints=JSON.stringify([docNonce,originRoute,request.session,request.kind,rows.map(row=>[row.item.id,row.item.label,row.item.detail??"",row.item.disabled??false,row.item.selected??false,row.value??null,row.destination??null,row.newTabTarget??false,row.removeMode??null])]);
+    const fingerprints=JSON.stringify([docNonce,originRoute,request.session,request.kind,rows.map(row=>[row.item.id,row.item.label,row.item.detail??"",row.item.disabled??false,row.item.selected??false,row.value??null,row.destination??null,row.newTabTarget??false,row.removeMode??null,row.attachment??false])]);
     if(request.operation==="close"){
       // Close the exact owned popup; unrelated modals never receive Escape.
       delete current.last;
@@ -1539,9 +1744,16 @@ function providerOperation(input:ProbeInput):ProbeResult {
       target=rows.filter(row=>row.node===matches[0]&&row.destination===admitted.destination&&row.item.label===admitted.item.label&&
         row.newTabTarget===admitted.newTabTarget);
     }
-    if(target.length!==1||target[0]!.item.disabled||target[0]!.item.kind!=="choice")return result({status:"refused",reason:"native-menu-selection-choice"});
+    if(target.length!==1||!target[0]!.attachment&&(target[0]!.item.disabled||target[0]!.item.kind!=="choice"))return result({status:"refused",reason:"native-menu-selection-choice"});
     const row=target[0]!;
     delete current.last;
+    if(row.attachment){
+      if(request.kind!=="files"||!safeToolAction(row.node)||isDisabled(row.node)||!fileAdd.test(controlName(row.node,fileAdd)))return result({status:"refused"});
+      // Never click the detached provider chooser. Close only this exact
+      // menu and let trusted main own the native picker and fixed handoff.
+      const focus=document.activeElement;key(focus instanceof HTMLElement&&popup.contains(focus)?focus:popup,"Escape");
+      return result({status:"dispatched",attachment:true});
+    }
     if(row.item.selected){
       if(request.kind==="files"){const mode=toolModeName(row.item.label);if(mode)current.toolIntent=mode;}
       return result({status:"open",fingerprint:fingerprints,items:rows.map(x=>x.item),...(row.value!==undefined?{current:row.value,target:row.value}:{})});
@@ -1593,13 +1805,13 @@ function providerOperation(input:ProbeInput):ProbeResult {
     return result({status:"dispatched"});
   }
   if(input.readinessOnly)return readiness();
-  function inspect():{observation:Observation;composer:HTMLElement|null;send:HTMLButtonElement|null;stop:HTMLButtonElement|null;links:Map<string,HTMLAnchorElement>;attachment:boolean;draft:boolean;activeInteractive:boolean;latestText:string|null;knownHint:KnownHint|null;ownedHint:OwnedHint|null} {
+  function inspect():{observation:Observation;composer:HTMLElement|null;send:HTMLButtonElement|null;stop:HTMLButtonElement|null;links:Map<string,HTMLAnchorElement>;attachment:boolean;draft:boolean;activeInteractive:boolean;latestText:string|null;knownHint:KnownHint|null;ownedHint:OwnedHint|null;attachmentDeliveredUser:string|null} {
     // The provider can mutate between two inspect calls in one operation.
     // Cache only within this read, never across an actual send/stop click.
     paintedIslandMemo=new WeakMap();paintedUnsupportedMemo=new WeakMap();
     const route=routeOf(location.href);
     const result={observation:base("loading","provider-loading",route),composer:null as HTMLElement|null,send:null as HTMLButtonElement|null,
-      stop:null as HTMLButtonElement|null,links:new Map<string,HTMLAnchorElement>(),attachment:false,draft:false,activeInteractive:false,latestText:null as string|null,knownHint:null as KnownHint|null,ownedHint:null as OwnedHint|null};
+      stop:null as HTMLButtonElement|null,links:new Map<string,HTMLAnchorElement>(),attachment:false,draft:false,activeInteractive:false,latestText:null as string|null,knownHint:null as KnownHint|null,ownedHint:null as OwnedHint|null,attachmentDeliveredUser:null as string|null};
     const fallback=(reason:string,detail=reason)=>{
       const transient=transientReasons.has(reason)&&(Date.now()-hydration.since<6000||Date.now()-hydration.lastWorking<2000);
       result.observation={...base(transient?"loading":"provider",transient?"provider-hydrating":reason,route),eligibilityReason:detail};return result;
@@ -1690,6 +1902,28 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const push=(role:"user"|"assistant",id:string|null,unit:Element,bodies:Element[],turnId?:string,extraProviderIsland=false,opaqueUserIsland?:string)=>{
       if(!id||!bodies.length||seen.has(id+":"+role)){ambiguous=true;historyDetail=!id?"message-id-unavailable":!bodies.length?role==="user"?"user-body-unavailable":"assistant-body-unavailable":"message-id-duplicate";return;}
       const messageId=id+":"+role;seen.add(messageId);
+      if(role==="user"){
+        result.attachmentDeliveredUser=null;
+        const expected=input.attachmentDelivery;
+        if(expected&&validAttachmentFiles(expected.files)&&validAttachmentText(expected.text)&&bodies.length===1&&exactText(bodies[0]!)===expected.text){
+          const body=bodies[0]!;
+          const docs=boundedShown(unit,'button[aria-label][class*="resource-card"]',32);
+          const images=boundedShown(unit,'button[aria-haspopup="dialog"] > img[alt]',32);
+          const markers=boundedShown(unit,unsupportedTurn,128);
+          const proof=projectBlocks(body,false,false);
+          if(docs&&images&&markers&&proof.plainSafe&&!proof.reason&&!proof.providerControls&&docs.length+images.length===expected.files.length){
+            const objects=[...docs,...images];
+            const names=[...docs.map(node=>node.getAttribute("aria-label")??""),...images.map(node=>node.getAttribute("alt")??"")];
+            const exactNames=expected.files.every(file=>names.filter(name=>name===file.name).length===1);
+            const knownMarkers=markers.filter(paintedIsland).every(marker=>!marker.matches(activityIsland)&&
+              objects.some(node=>node===marker||node.contains(marker)||marker.contains(node)));
+            const outsideText=objects.every(node=>!body.contains(node)&&!node.contains(body));
+            const otherResources=boundedShown(unit,'a[href],img,video,audio,iframe,canvas,math,[role="img"]',128);
+            const knownResources=Boolean(otherResources&&otherResources.every(node=>body.contains(node)||objects.some(object=>object===node||object.contains(node))));
+            if(exactNames&&knownMarkers&&outsideText&&knownResources)result.attachmentDeliveredUser=turnId?"turn:"+turnId:"message:"+id;
+          }
+        }
+      }
       const unsupported=unit.querySelectorAll(unsupportedTurn);
       if(unsupported.length>128){bounded=true;return;}
       const painted=Array.from(unsupported).filter(paintedIsland);
@@ -2109,7 +2343,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     // Preserve recognized content for passive review when an active
     // control blocks action. An unresolved outer boundary must never
     // establish a send/delivery identity from that observation.
-    if(layoutApproval)result.latestText=null;
+    if(layoutApproval){result.latestText=null;result.attachmentDeliveredUser=null;}
     result.observation={status,route,identity:layoutApproval?null:identity,lastUser:layoutApproval?null:lastUser,title:(document.title||"ChatGPT").trim().slice(0,200),working,
       canSend:status==="ready"&&!working&&(!result.knownHint||Boolean(result.ownedHint))&&Boolean(result.send||buttons.filter(button=>button.matches('[data-composer-body] button.bg-composer-primary')&&voiceLabel.test(label(button))).length===1),canStop:status==="ready"&&Boolean(result.stop)&&Boolean(lastUser),
       messages,conversations:availableConversations,...(eligibilityReason?{eligibilityReason}:{}),...(modelLabel?{modelLabel}:{}),...(effortLabel?{effortLabel}:{}),...(result.knownHint?{toolLabel:result.knownHint.label,toolMode:result.knownHint.mode,toolOwned:Boolean(result.ownedHint),...(status==="ready"&&!working&&hintOnly(result.knownHint)&&toolRemovalPopupAbsent()?{toolRemovable:true}:{})}:{}),...(userName?{userName}:{}),...(userAvatar!==undefined?{userAvatar}:{}),...(activeInteractive?{reason:"active-interactive"}:dirty?{reason:"provider-draft"}:complex?{reason:"rich-content"}:{})};
@@ -2121,7 +2355,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
       !removal.node.isConnected&&state.observation.route===originRoute&&state.observation.status==="ready"&&!state.observation.working&&
       !state.draft&&!state.attachment&&!state.activeInteractive&&!state.knownHint&&emptyEditor(removal.composer)&&toolRemovalPopupAbsent();
     return{observation:state.observation,latestText:state.latestText,draft:state.draft||state.attachment,documentNonce:docNonce,
-      ...(absent?{removedToolNonce:removal.nonce,toolRemovalAbsent:true}:{})};
+      ...(absent?{removedToolNonce:removal.nonce,toolRemovalAbsent:true}:{}),
+      ...(state.attachmentDeliveredUser&&state.attachmentDeliveredUser===state.observation.lastUser?{attachmentDeliveredUser:state.attachmentDeliveredUser}:{})};
   };
   const receipt=(outcome:AssistantProviderReceipt["outcome"],reason?:string):ProbeResult=>
     ({...project(inspect()),receipt:{outcome,...(reason?{reason}:{})}});
@@ -2252,7 +2487,9 @@ function signInRoute(value:string):boolean{
 export function createAssistantProviderAdapter(contents:WebContents) {
   let disposed=false,busy=false,epoch=0,projectionRevision=0,hydratingSince=Date.now();
   let modelCache:{route:string;at:number;label:string|null}|null=null;
-  let nativeSession:{kind:AssistantNativeMenuKind;route:string;id:string;epoch:number;token:string|null;document?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];destinations?:Record<string,string>}|null=null;
+  let attachmentAdmission:{expected:AssistantAttachmentAdmission;epoch:number}|null=null;
+  let ownedAttachment:{expected:AssistantAttachmentAdmission;epoch:number;files:AssistantAttachmentFile[];proofIdentity:string;operation?:"remove"|"send"}|null=null;
+  let nativeSession:{kind:AssistantNativeMenuKind;route:string;id:string;epoch:number;token:string|null;document?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];destinations?:Record<string,string>;allowAttachment?:boolean}|null=null;
   let admitted:{token:string;identity:string;route:string;documentNonce:string;lastUser:string|null;canSend:boolean;canStop:boolean;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean;conversationIds:Set<string>}|null=null;
   let cached:{epoch:number;at:number;value:AssistantProviderSnapshot}|null=null;
   let capture:{epoch:number;revision:number;promise:Promise<AssistantProviderSnapshot>}|null=null;
@@ -2263,7 +2500,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   const installScript="(()=>{const key="+JSON.stringify(runnerKey)+",owner="+JSON.stringify(owner)+
     ";const old=globalThis[key];if(old?.owner===owner&&typeof old.run==='function')return owner;Object.defineProperty(globalThis,key,{configurable:true,value:Object.freeze({owner,run:("+providerOperation.toString()+")})});return owner})()";
   let installed=false,runnerGeneration=0,installing:{generation:number;promise:Promise<boolean>}|null=null;
-  const invalidate=()=>{epoch++;projectionRevision++;nativeSession=null;admitted=null;modelCache=null;cached=null;capture=null;hydratingSince=Date.now();};
+  const invalidate=()=>{epoch++;projectionRevision++;nativeSession=null;attachmentAdmission=null;ownedAttachment=null;admitted=null;modelCache=null;cached=null;capture=null;hydratingSince=Date.now();};
   const resetRunner=()=>{runnerGeneration++;installed=false;installing=null;};
   const onNavigation=(details:{isMainFrame:boolean;isSameDocument?:boolean})=>{
     if(!details.isMainFrame)return;
@@ -2308,7 +2545,8 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const generation=runnerGeneration;
     // Never install a replacement world to perform an already admitted
     // mutation. A missing old document/runner is an uncertain/refused action.
-    const nativeMutation=Boolean(input.nativeMenu&&["trigger","retry-trigger","reveal","select","close","query","remove"].includes(input.nativeMenu.operation));
+    const nativeMutation=Boolean(input.nativeMenu&&["trigger","retry-trigger","reveal","select","close","query","remove"].includes(input.nativeMenu.operation)||
+      input.nativeAttachment&&["remove","insert","click"].includes(input.nativeAttachment.operation));
     if((input.action||nativeMutation)&&!installed)return null;
     if(!await ensureRunner(deadline)||!stableDocument()||Date.now()>=deadline||generation!==runnerGeneration)return null;
     const invoke="(()=>{const runner=globalThis["+JSON.stringify(runnerKey)+"],owner="+JSON.stringify(owner)+
@@ -2368,6 +2606,8 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     return value;
   }
   async function snapshot(options:{readinessOnly?:boolean}={}):Promise<AssistantProviderSnapshot>{
+    if(attachmentAdmission)return {...unavailable("loading","native-attachment-pending"),route:attachmentAdmission.expected.route};
+    if(ownedAttachment?.operation)return {...unavailable("loading","native-attachment-pending"),route:ownedAttachment.expected.route};
     if(nativeSession&&!busy&&stableDocument()){
       // Never silently dismiss a menu while polling. A positive closed
       // observation only releases stale admission after user/provider close.
@@ -2394,7 +2634,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   }
   async function act(action:AssistantProviderAction,stillSelected:()=>boolean=()=>true):Promise<AssistantProviderReceipt>{
     const compatible=()=>stableDocument()&&stillSelected();
-    if(!compatible()||busy||nativeSession||!action||typeof action!=="object"||!admitted||action.token!==admitted.token)
+    if(!compatible()||busy||nativeSession||attachmentAdmission||ownedAttachment||!action||typeof action!=="object"||!admitted||action.token!==admitted.token)
       return{outcome:"refused",reason:"stale-or-busy"};
     const previous=admitted;
     let request:Action;
@@ -2477,18 +2717,18 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return{outcome:"uncertain",reason:request.kind==="send"?"send-unconfirmed":request.kind==="stop"?"stop-unconfirmed":request.kind==="remove-tool"?"tool-remove-unconfirmed":"navigation-unconfirmed"};
     }finally{busy=false;admitted=null;cached=null;}
   }
-  async function nativeMenu(kind:AssistantNativeMenuKind,route:string,operation:"open"|"select"|"close"|"query"|"recover",token:string|undefined,id:string|undefined,stillSelected:()=>boolean,query?:string):Promise<AssistantNativeMenuReceipt>{
+  async function nativeMenu(kind:AssistantNativeMenuKind,route:string,operation:"open"|"select"|"close"|"query"|"recover",token:string|undefined,id:string|undefined,stillSelected:()=>boolean,query?:string,attachmentTabId?:string,allowAttachment=false):Promise<AssistantNativeMenuReceipt>{
     const refused=(reason:string):AssistantNativeMenuReceipt=>({outcome:"refused",reason});
     const uncertain=(reason:string):AssistantNativeMenuReceipt=>({outcome:"uncertain",reason});
     if(!["model","effort","files","account","history"].includes(kind)||!["open","select","close","query","recover"].includes(operation)||
-      operation==="query"&&(kind!=="history"||typeof query!=="string"||query.length>160||/[\u0000-\u001f\u007f]/u.test(query))||!stableDocument()||!stillSelected()||canonicalRoute(contents.getURL())!==route||busy)
+      operation==="query"&&(kind!=="history"||typeof query!=="string"||query.length>160||/[\u0000-\u001f\u007f]/u.test(query))||!stableDocument()||!stillSelected()||canonicalRoute(contents.getURL())!==route||busy||attachmentAdmission||ownedAttachment||attachmentTabId&&(kind!=="files"||operation!=="select"||!id?.startsWith("attach:")))
       return refused("native-menu-unavailable");
     const start=epoch;
     const compatible=()=>stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===route;
     if(nativeSession&&(nativeSession.route!==route||nativeSession.epoch!==start||operation!=="open"&&nativeSession.kind!==kind))return refused("native-menu-active");
     if(operation!=="open"&&operation!=="recover"&&(!nativeSession||!token||nativeSession.token!==token))return refused("native-menu-stale");
     if(operation==="recover"&&token&&nativeSession?.token!==token)return refused("native-menu-stale");
-    if(operation==="select"&&(!id||!nativeSession?.items?.some(item=>item.id===id&&!item.disabled&&item.kind==="choice")))return refused("native-menu-choice");
+    if(operation==="select"&&(!id||!nativeSession?.items?.some(item=>item.id===id&&(!item.disabled&&item.kind==="choice"||Boolean(attachmentTabId&&nativeSession?.allowAttachment&&!item.disabled&&item.id.startsWith("attach:")&&item.kind==="dialog")))))return refused("native-menu-choice");
     const prior=nativeSession;
     if(prior)prior.token=null; // One admitted operation, no duplicate dispatch.
     busy=true;projectionRevision++;admitted=null;cached=null;capture=null;modelCache=null;
@@ -2497,7 +2737,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const probe=async(session:NonNullable<typeof nativeSession>,step:NativeMenuInput["operation"],expected?:string,choice?:string,search?:string):Promise<NativeMenuProbe|null>=>{
       if(!compatible()||Date.now()>=deadline)return null;
       const value=await evaluate({nonce:randomUUID(),expectedRoute:route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),nativeMenu:{
-        kind:session.kind,session:session.id,operation:step,...(session.document?{document:session.document}:{}),...(expected?{expected}:{}),...(choice?{id:choice}:{}),...(search!==undefined?{query:search}:{})}});
+        kind:session.kind,session:session.id,operation:step,...(session.document?{document:session.document}:{}),...(expected?{expected}:{}),...(choice?{id:choice}:{}),...(search!==undefined?{query:search}:{}),...(session.allowAttachment?{allowAttachment:true}:{})}});
       if(!compatible()||!value?.documentNonce)return null;
       if(session.document!==undefined&&value.documentNonce!==session.document)return null;
       if(!session.document&&step==="status")session.document=value.documentNonce;
@@ -2558,7 +2798,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
           else if(view?.status!=="reveal")return uncertain("native-menu-unconfirmed");
         }
         if(!session){
-          session={kind,route,id:randomUUID(),epoch:start,token:null};
+          session={kind,route,id:randomUUID(),epoch:start,token:null,...(kind==="files"&&allowAttachment?{allowAttachment:true}:{})};
           nativeSession=session;
           // Observe the actual isolated document nonce before admitting the
           // first menu mutation. Reload at the same route is still stale.
@@ -2634,6 +2874,18 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       }
       if(step.status==="open"&&selected.selected)return await close(session)?{outcome:"confirmed"}:uncertain("native-menu-close");
       if(step.status!=="dispatched")return uncertain("native-menu-selection");
+      if(step.attachment){
+        if(!attachmentTabId||!session.document)return refused("native-attachment-admission");
+        const closed=await readUntil(session,value=>value.status==="closed",1500);
+        if(!closed||!compatible())return uncertain("native-attachment-menu-close");
+        const expected:AssistantAttachmentAdmission={tabId:attachmentTabId,route,documentNonce:session.document,composerIdentity:randomUUID()};
+        const proof=await evaluate({nonce:randomUUID(),expectedRoute:route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),
+          nativeAttachment:{operation:"admit",document:expected.documentNonce,composerIdentity:expected.composerIdentity}});
+        if(!compatible()||proof?.documentNonce!==expected.documentNonce||proof.nativeAttachment?.status!=="admitted"||
+          proof.nativeAttachment.identity!==expected.composerIdentity)return refused("native-attachment-admission");
+        nativeSession=null;attachmentAdmission={expected,epoch:start};
+        return{outcome:"confirmed"};
+      }
       if(step.removal){
         const closed=await readUntil(session,value=>value.status==="closed",1500);
         if(!closed)return uncertain("native-menu-close");
@@ -2687,7 +2939,136 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return uncertain("native-menu-selection-unconfirmed");
     }finally{busy=false;admitted=null;cached=null;}
   }
+  const sameAttachmentAdmission=(expected:AssistantAttachmentAdmission,stillSelected:()=>boolean)=>
+    Boolean(attachmentAdmission&&attachmentAdmission.epoch===epoch&&stableDocument()&&stillSelected()&&canonicalRoute(contents.getURL())===expected.route&&
+      attachmentAdmission.expected.tabId===expected.tabId&&attachmentAdmission.expected.route===expected.route&&
+      attachmentAdmission.expected.documentNonce===expected.documentNonce&&attachmentAdmission.expected.composerIdentity===expected.composerIdentity);
+  async function prepareAttachment(tabId:string,route:string,menuToken:string,id:string,stillSelected:()=>boolean):Promise<AssistantAttachmentAdmission|null>{
+    if(!tabId||tabId.length>256||!id.startsWith("attach:"))return null;
+    const receipt=await nativeMenu("files",route,"select",menuToken,id,stillSelected,undefined,tabId);
+    return receipt.outcome==="confirmed"&&attachmentAdmission?{...attachmentAdmission.expected}:null;
+  }
+  async function checkAttachmentAdmission(expected:AssistantAttachmentAdmission,stillSelected:()=>boolean):Promise<boolean>{
+    if(!sameAttachmentAdmission(expected,stillSelected))return false;
+    const proof=await evaluate({nonce:randomUUID(),expectedRoute:expected.route,expiresAt:Date.now()+WAIT_MS,
+      nativeAttachment:{operation:"check",document:expected.documentNonce,composerIdentity:expected.composerIdentity}});
+    return sameAttachmentAdmission(expected,stillSelected)&&proof?.documentNonce===expected.documentNonce&&
+      proof.nativeAttachment?.status==="admitted"&&proof.nativeAttachment.identity===expected.composerIdentity;
+  }
+  async function confirmAttachment(expected:AssistantAttachmentAdmission,files:readonly AssistantAttachmentFile[],stillSelected:()=>boolean):Promise<boolean>{
+    if(!sameAttachmentAdmission(expected,stillSelected)||files.length<1||files.length>20||
+      files.some(file=>typeof file.name!=="string"||!file.name||file.name.length>255||/[\u0000-\u001f\u007f]/u.test(file.name)||!Number.isSafeInteger(file.size)||file.size<0)||
+      new Set(files.map(file=>file.name.normalize("NFC").toLowerCase())).size!==files.length||files.reduce((sum,file)=>sum+file.size,0)>512*1024*1024)return false;
+    const deadline=Date.now()+18000,known=files.map(file=>({name:file.name,size:file.size}));
+    let identity:string|undefined,stable=0;
+    while(sameAttachmentAdmission(expected,stillSelected)&&Date.now()<deadline){
+      const proof=await evaluate({nonce:randomUUID(),expectedRoute:expected.route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),
+        nativeAttachment:{operation:"confirm",document:expected.documentNonce,composerIdentity:expected.composerIdentity,files:known}});
+      if(!sameAttachmentAdmission(expected,stillSelected)||proof?.documentNonce!==expected.documentNonce||proof.nativeAttachment?.status==="refused")return false;
+      const next=proof.nativeAttachment?.status==="confirmed"?proof.nativeAttachment.identity:undefined;
+      stable=next?next===identity?stable+1:1:0;identity=next;
+      if(stable>=4&&identity){
+        // Seal only the same independently stable physical cards. A
+        // fresh read must still prove the exact input/form/editor and nodes.
+        const sealed=await evaluate({nonce:randomUUID(),expectedRoute:expected.route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),
+          nativeAttachment:{operation:"own",document:expected.documentNonce,composerIdentity:expected.composerIdentity,files:known,proofIdentity:identity}});
+        if(!sameAttachmentAdmission(expected,stillSelected)||sealed?.documentNonce!==expected.documentNonce||sealed.nativeAttachment?.status!=="confirmed"||sealed.nativeAttachment.identity!==identity||!identity)return false;
+        ownedAttachment={expected:{...expected},epoch,files:known,proofIdentity:identity};
+        attachmentAdmission=null;admitted=null;cached=null;capture=null;projectionRevision++;
+        return true;
+      }
+      await delay(180);
+    }
+    // Uncertain upload remains fenced. No automatic clearing or replay.
+    return false;
+  }
+  function cancelAttachment(expected:AssistantAttachmentAdmission,_stillSelected:()=>boolean):boolean{
+    // Trusted caller invokes only before dispatch (picker cancelled or
+    // positively refused). Never clear an uncertain upload admission.
+    // Selection may have changed while the native picker was open; a
+    // trusted positive cancellation can retire only the matching internal
+    // admission without touching any provider state.
+    const prior=attachmentAdmission;
+    if(!prior||prior.epoch!==epoch||prior.expected.tabId!==expected.tabId||prior.expected.route!==expected.route||
+      prior.expected.documentNonce!==expected.documentNonce||prior.expected.composerIdentity!==expected.composerIdentity)return false;
+    attachmentAdmission=null;admitted=null;cached=null;capture=null;projectionRevision++;return true;
+  }
+  const ownedAttachmentMatches=(expected:AssistantAttachmentAdmission,stillSelected:()=>boolean)=>Boolean(ownedAttachment&&ownedAttachment.epoch===epoch&&stableDocument()&&stillSelected()&&
+    canonicalRoute(contents.getURL())===expected.route&&ownedAttachment.expected.tabId===expected.tabId&&ownedAttachment.expected.route===expected.route&&
+    ownedAttachment.expected.documentNonce===expected.documentNonce&&ownedAttachment.expected.composerIdentity===expected.composerIdentity);
+  async function removeOwnedAttachment(expected:AssistantAttachmentAdmission,name:string,stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
+    const record=ownedAttachment;
+    if(!record||record.operation||busy||!ownedAttachmentMatches(expected,stillSelected)||!record.files.some(file=>file.name===name))return{outcome:"refused",reason:"attachment-remove-unavailable"};
+    const remaining=record.files.filter(file=>file.name!==name),deadline=Date.now()+10000;
+    const read=(operation:NativeAttachmentInput["operation"],files:readonly AssistantAttachmentFile[],completionIdentity?:string)=>ownedAttachmentMatches(expected,stillSelected)?
+      evaluate({nonce:randomUUID(),expectedRoute:expected.route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),
+        nativeAttachment:{operation,document:expected.documentNonce,composerIdentity:expected.composerIdentity,files,proofIdentity:record.proofIdentity,name,...(completionIdentity?{completionIdentity}:{})}}):Promise.resolve(null);
+    busy=true;record.operation="remove";projectionRevision++;admitted=null;cached=null;capture=null;
+    try{
+      const dispatch=await read("remove",record.files);
+      if(dispatch?.nativeAttachment?.status==="refused"){delete record.operation;return{outcome:"refused",reason:"attachment-remove-stale"};}
+      if(dispatch?.nativeAttachment?.status!=="dispatched")return{outcome:"uncertain",reason:"attachment-remove-unconfirmed"};
+      let identity:string|undefined,stable=0;
+      while(ownedAttachmentMatches(expected,stillSelected)&&Date.now()<deadline){
+        const current=await read("remove-proof",remaining);
+        if(current?.documentNonce!==expected.documentNonce||current.nativeAttachment?.status==="refused")return{outcome:"uncertain",reason:"attachment-remove-unconfirmed"};
+        const next=current.nativeAttachment?.status==="confirmed"?current.nativeAttachment.identity:undefined;
+        stable=next?identity===next?stable+1:1:0;identity=next;
+        if(stable>=4&&identity){
+          const sealed=await read("finish-remove",remaining,identity);
+          if(!ownedAttachmentMatches(expected,stillSelected)||sealed?.nativeAttachment?.status!=="confirmed"||sealed.nativeAttachment.identity!==identity)return{outcome:"uncertain",reason:"attachment-remove-unconfirmed"};
+          if(remaining.length){record.files=remaining;record.proofIdentity=identity;delete record.operation;}else ownedAttachment=null;
+          return{outcome:"confirmed"};
+        }
+        await delay(180);
+      }
+      return{outcome:"uncertain",reason:"attachment-remove-unconfirmed"};
+    }finally{busy=false;admitted=null;cached=null;}
+  }
+  async function sendOwnedAttachment(expected:AssistantAttachmentAdmission,text:string,stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
+    const record=ownedAttachment;
+    if(!record||record.operation||busy||!ownedAttachmentMatches(expected,stillSelected)||typeof text!=="string"||!text.trim()||text.length>12000||
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(text))return{outcome:"refused",reason:"attachment-send-unavailable"};
+    const deadline=Date.now()+10000;
+    const read=(operation:"insert"|"click")=>ownedAttachmentMatches(expected,stillSelected)?
+      evaluate({nonce:randomUUID(),expectedRoute:expected.route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),
+        nativeAttachment:{operation,document:expected.documentNonce,composerIdentity:expected.composerIdentity,files:record.files,proofIdentity:record.proofIdentity,text}}):Promise.resolve(null);
+    busy=true;record.operation="send";projectionRevision++;admitted=null;cached=null;capture=null;
+    try{
+      const inserted=await read("insert");
+      if(inserted?.nativeAttachment?.status==="refused"){delete record.operation;return{outcome:"refused",reason:"attachment-send-stale"};}
+      if(inserted?.nativeAttachment?.status!=="inserted")return{outcome:"uncertain",reason:"attachment-insertion-unconfirmed"};
+      const previous=inserted.nativeAttachment.userIdentity;
+      if(previous!==null&&typeof previous!=="string")return{outcome:"uncertain",reason:"attachment-insertion-unconfirmed"};
+      let clicked=false;
+      const clickDeadline=Math.min(deadline,Date.now()+3500);
+      while(ownedAttachmentMatches(expected,stillSelected)&&Date.now()<clickDeadline){
+        const dispatch=await read("click");
+        if(dispatch?.nativeAttachment?.status==="dispatched"&&dispatch.nativeAttachment.userIdentity===previous&&dispatch.nativeAttachment.identity===record.proofIdentity){clicked=true;break;}
+        if(dispatch?.nativeAttachment?.status!=="waiting")return{outcome:"uncertain",reason:"attachment-send-unconfirmed"};
+        await delay(60);
+      }
+      if(!clicked)return{outcome:"uncertain",reason:"attachment-send-unconfirmed"};
+      // Exact visible user card identity and exact text are required after
+      // dispatch. A provider that only exposes an anonymous image count can
+      // never establish named attachment delivery, even if it did send.
+      while(alive()&&stillSelected()&&Date.now()<deadline){
+        const current=canonicalRoute(contents.getURL());
+        const routeOk=expected.route==="https://chatgpt.com/"?Boolean(current&&/^https:\/\/chatgpt\.com\/c\//u.test(current)):current===expected.route;
+        if(current!==expected.route&&!routeOk)return{outcome:"uncertain",reason:"attachment-send-route-changed"};
+        const observed=await evaluate({nonce:randomUUID(),attachmentDelivery:{files:record.files,text},expiresAt:Math.min(deadline,Date.now()+WAIT_MS)});
+        const next=observed?.observation;
+        if(routeOk&&next&&next.route===current&&next.lastUser&&next.lastUser!==previous&&
+          (previous===null||next.lastUser.startsWith("turn:")===previous.startsWith("turn:"))&&
+          observed?.attachmentDeliveredUser===next.lastUser&&observed.draft===false){
+          ownedAttachment=null;return{outcome:"confirmed"};
+        }
+        await delay(80);
+      }
+      return{outcome:"uncertain",reason:"attachment-send-unconfirmed"};
+    }finally{busy=false;admitted=null;cached=null;capture=null;projectionRevision++;}
+  }
   function dispose(){if(disposed)return;disposed=true;invalidate();resetRunner();
     contents.removeListener("did-start-navigation",onNavigation);contents.removeListener("render-process-gone",onGone);}
-  return{snapshot,act,nativeMenu,dispose};
+  return{snapshot,act,nativeMenu,prepareAttachment,checkAttachmentAdmission,confirmAttachment,cancelAttachment,removeOwnedAttachment,sendOwnedAttachment,dispose};
 }
