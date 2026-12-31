@@ -1405,7 +1405,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-feature", async (event, val
         id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && view?.isProviderPresented());
     if (Object.keys(input).length !== 3 || input.tabId !== id || !tab || tab.worker || !view || tab.actionUncertain ||
         typeof route !== "string" || restorableAssistantUrl(route) !== route ||
-        (kind !== "model" && kind !== "files" && kind !== "history") || !compatible() || assistantHumanActionId !== null)
+        (kind !== "model" && kind !== "effort" && kind !== "files" && kind !== "history") || !compatible() || assistantHumanActionId !== null)
         return refuse("selection_changed");
     assistantHumanActionId = id;
     try {
