@@ -776,7 +776,7 @@ function assistantTabSnapshot(){
 function selectAssistantTab(id:string){
   const tab=assistantTabs.get(id);
   if(!tab||!window||window.isDestroyed())return false;
-  if(selectedAssistantTab!==id&&(assistantHumanActionId===selectedAssistantTab&&assistantHumanActionId!==null||Boolean(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.transcriptSession||assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen()))))return false;
+  if(selectedAssistantTab!==id&&(assistantHumanActionId===selectedAssistantTab&&assistantHumanActionId!==null||Boolean(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.transcriptSession||assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen()||assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu()))))return false;
   if(selectedAssistantTab!==id){
     closeAccountSettingsView("tab-switch");
     embeddedChat?.setProjectedPresentation(false);
@@ -1466,7 +1466,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action",async(event,value:unknow
     operation==="act"&&bounded(token,256)?(action==="pin"||action==="unpin"||action==="move-project"||action==="copy-link")&&Object.keys(input).length===6&&text===undefined||action==="rename"&&Object.keys(input).length===7&&bounded(text,200)&&text.trim()===text:false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
-    !tab.worker&&!tab.actionUncertain&&!tab.transcriptSession&&!tab.attachmentSession?.hasState()&&!tab.projectSources?.isOpen()&&assistantBounds===null&&!view.isProviderPresented()&&
+    !tab.worker&&!tab.actionUncertain&&!tab.transcriptSession&&!tab.attachmentSession?.hasState()&&!tab.projectSources?.isOpen()&&!view.assistantProvider.hasProjectMenu()&&assistantBounds===null&&!view.isProviderPresented()&&
     typeof route==="string"&&restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route);
   if(!shape||!id||!tab||!view||typeof route!=="string"||typeof rowId!=="string"||!/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId)||!compatible()||assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("sidebar-selection-changed");
   if(operation==="open"){
@@ -1997,7 +1997,7 @@ ipcMain.handle("equinox-shell:assistant-tabs", (event,value:unknown)=>{
   const input=value as {action?:string;id?:string};
   if(input.action==="list")return assistantTabSnapshot();
   if(input.action==="new"){
-    if(assistantHumanActionId===selectedAssistantTab&&assistantHumanActionId!==null||Boolean(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.transcriptSession||assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen())))return assistantTabSnapshot();
+    if(assistantHumanActionId===selectedAssistantTab&&assistantHumanActionId!==null||Boolean(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.transcriptSession||assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen()||assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu())))return assistantTabSnapshot();
     const id=randomUUID();if(createAssistantTab(id))selectAssistantTab(id);
   }else if(input.action==="select"&&typeof input.id==="string")selectAssistantTab(input.id);
   else if(input.action==="close"&&typeof input.id==="string"){
@@ -2052,7 +2052,7 @@ async function getBrainReview(input:BrainReviewInput) {
   return {records,contextMode:context.contextMode==="off"?"off":context.contextMode==="session"?"session":"turn"};
 }
 ipcMain.handle("equinox-shell:brain-review-prepare",async(event,value:unknown)=>{
-  if(!trustedSender(event)||quitting||!embeddedChat||brainReviewBusy||assistantDraftBusy||assistantDraftContext||Boolean(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.transcriptSession||assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen())))throw new Error("Assistant memory review is unavailable.");
+  if(!trustedSender(event)||quitting||!embeddedChat||brainReviewBusy||assistantDraftBusy||assistantDraftContext||Boolean(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.transcriptSession||assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen()||assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu())))throw new Error("Assistant memory review is unavailable.");
   if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).some(k=>!["query","project"].includes(k)))throw new Error("Invalid memory topic.");
   const {query,project}=value as Record<string,unknown>;
   if(typeof query!=="string"||!query.trim()||query.length>2000||(project!==undefined&&(typeof project!=="string"||!project.trim()||project.length>160)))throw new Error("Invalid memory topic.");
@@ -2150,7 +2150,7 @@ async function getAssistantDraftSkills(projectId:string|null):Promise<AssistantD
 }
 ipcMain.handle("equinox-shell:assistant-draft-prepare",async (event,projectId:unknown=null)=>{
   if(projectId!==null&&(typeof projectId!=="string"||!draftProjectId.test(projectId)))throw new Error("Invalid project selection.");
-  if(!trustedSender(event)||quitting||!embeddedChat||brainReviewBusy||brainReview||assistantDraftBusy||Boolean(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.transcriptSession||assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen())))
+  if(!trustedSender(event)||quitting||!embeddedChat||brainReviewBusy||brainReview||assistantDraftBusy||Boolean(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.transcriptSession||assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen()||assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu())))
     throw new Error("Assistant draft context is unavailable.");
   cancelAssistantDraftContext();
   const view=embeddedChat,identity=view.currentTaskIdentity(),id=randomUUID(),epoch=assistantDraftEpoch;
