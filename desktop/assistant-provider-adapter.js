@@ -258,6 +258,8 @@ function providerOperation(input) {
             const approval = approvalReason(layout, unowned);
             if (approval)
                 return approval;
+            if (layout.matches(hardActivityIsland) && unowned(layout) && paintedIsland(layout))
+                return "provider-unowned-activity";
             const islands = layout.querySelectorAll(hardActivityIsland);
             if (islands.length > 128)
                 return "provider-layout-bounded";
