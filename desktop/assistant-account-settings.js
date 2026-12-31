@@ -134,22 +134,78 @@ function pageSettings(input) {
         const groups = shown(main, "fieldset");
         const radios = groups.length === 1 ? Array.from(groups[0].querySelectorAll('input[type="radio"]')) : [];
         const options = [
-            { label: "Always ask", names: ["Her zaman sor", "Always ask"] },
-            { label: "Allow read-only tools", names: ["Salt okunur araçlara izin ver", "Allow read-only tools"] },
-            { label: "Allow low-risk tools (Default)", names: ["Düşük riskli araçlara izin ver (Varsayılan)", "Allow low-risk tools (Default)"] },
-            { label: "Allow all tools (High risk)", names: ["Tüm araçlara izin ver (Yüksek risk)", "Allow all tools (High risk)"] },
+            { rank: 0, label: "Always ask", names: ["Her zaman sor", "Always ask"], primary: ["Her zaman sor", "Always ask"] },
+            { rank: 1, label: "Allow read-only tools", names: ["Salt okunur araçlara izin ver", "Allow read-only tools"], primary: ["Yalnızca okuma yapan araçlara izin ver", "Allow read-only tools"] },
+            { rank: 2, label: "Allow low-risk tools (Default)", names: ["Düşük riskli araçlara izin ver (Varsayılan)", "Allow low-risk tools (Default)"], primary: ["Düşük riskli araçlara izin ver Varsayılan", "Allow low-risk tools Default", "Allow low-risk tools (Default)"] },
+            { rank: 3, label: "Allow all tools (High risk)", names: ["Tüm araçlara izin ver (Yüksek risk)", "Allow all tools (High risk)"], primary: ["Tüm araçlara izin ver Yüksek risk", "Allow all tools High risk", "Allow all tools (High risk)"] },
         ];
         const exact = radios.length === 4 && main.querySelectorAll('input[type="radio"]').length === 4 && radios.every(n => n.name && n.name === radios[0].name && !n.form && n.labels?.length === 1 && groups[0].contains(n.labels[0]) &&
             options.some(option => option.names.includes(n.getAttribute("aria-label") || ""))) && new Set(radios.map(n => n.getAttribute("aria-label"))).size === 4 && radios.filter(n => n.checked).length === 1 &&
             options.every(option => radios.filter(n => option.names.includes(n.getAttribute("aria-label") || "")).length === 1);
         if (!exact)
             return waiting("plugin-permission-options-unverified");
-        // Provider radio selection may apply immediately and can materially
-        // reduce approval prompts. Until its own final confirmation semantics
-        // are verified, expose the exact current options but do not dispatch.
-        const rows = [{ node: null, action: "plugin-permissions-back", item: { id: "plugin-permissions-back", label: "Back to connected app", kind: "submenu" } }, ...options.map((option, i) => ({ node: null, action: "unavailable", item: { id: `plugin-permission:${i}`, label: option.label, selected: radios.find(n => option.names.includes(n.getAttribute("aria-label") || "")).checked, disabled: true, kind: "choice" } }))];
+        const group = groups[0];
+        const evidence = options.map(option => {
+            const node = radios.find(n => option.names.includes(n.getAttribute("aria-label") || "")), row = node.parentElement, label = node.labels[0], aria = node.getAttribute("aria-label"), text = row?.children[2];
+            // The real provider's row independently renders the exact policy
+            // title, with an actual LABEL and native radio carrying the same
+            // accessible name. Reject aliases, hidden or competing actions.
+            const mutable = Boolean(group instanceof HTMLFieldSetElement && row instanceof HTMLDivElement && row.children.length === 3 && row.children[0] === label && row.children[1] === node &&
+                label instanceof HTMLLabelElement && label.control === node && label.getAttribute("aria-label") === aria && label.children.length === 0 && visible(label) &&
+                text instanceof HTMLSpanElement && text.children.length === 2 && visible(text.children[0]) && option.primary.includes(display(text.children[0])) &&
+                !text.querySelector('button,a,input,select,textarea,[role="button"],[role="link"],[contenteditable]') && visible(node) && node.id && document.querySelectorAll('#' + CSS.escape(node.id)).length === 1 &&
+                !node.disabled && !node.hasAttribute("data-disabled") && node.getAttribute("aria-disabled") !== "true" && !node.hasAttribute("aria-labelledby") && !node.hasAttribute("title") && !node.hasAttribute("role") && localAction(node) &&
+                (!node.hasAttribute("aria-checked") || node.getAttribute("aria-checked") === String(node.checked)) &&
+                !row.closest('[aria-busy="true"],[aria-disabled="true"],[disabled],[inert]'));
+            return { ...option, node, mutable };
+        });
+        const from = evidence.find(option => option.node.checked);
+        // Only provably narrower transitions: all→any narrower policy, or
+        // any non-ask→always ask. Low-risk and read-only categories are not
+        // presumed comparable, since one can include writes and the other
+        // can include sensitive reads.
+        const narrower = (a, b) => a > 0 && b === 0 || a === 3 && b < 3;
+        const rows = [{ node: null, action: "plugin-permissions-back", item: { id: "plugin-permissions-back", label: "Back to connected app", kind: "submenu" } }, ...evidence.map((option) => {
+                const allowed = from.mutable && option.mutable && narrower(from.rank, option.rank);
+                return { node: allowed ? option.node : null, action: allowed ? "plugin-permission-prepare" : "unavailable", item: { id: `plugin-permission:${option.rank}`, label: option.label, selected: option.node.checked, disabled: !allowed, kind: "choice", ...(allowed ? { control: "plugin-permission-choice" } : {}) } };
+            })];
+        rows.push({ node: null, action: "unavailable", item: { id: "plugin-permission-note", label: "Only more restrictive permission changes are available here.", disabled: true, kind: "dialog" } });
         const fingerprint = JSON.stringify([state.document, route, target.label, rows.map(r => r.item)]);
-        const view = { route, document: state.document, category: "Plugins", title: target.label + " · Permissions", fingerprint, items: rows.map(r => r.item), popup: false, partial: true, popupPage: null, popupDiagnostic: "plugin-permission-readonly", pluginPermissionsOpen: true, navigation: [] };
+        const view = { route, document: state.document, category: "Plugins", title: target.label + " · Permissions", fingerprint, items: rows.map(r => r.item), popup: false, partial: true, popupPage: null, popupDiagnostic: "plugin-permission", pluginPermissionsOpen: true, navigation: [] };
+        if (input.operation.startsWith("plugin-tool-")) {
+            if (!input.pluginTool)
+                return refuse("plugin-permission-unverified");
+            const grant = state.pluginPermission;
+            if (input.operation === "plugin-tool-cancel") {
+                if (grant?.token !== input.pluginTool)
+                    return refuse("plugin-permission-stale");
+                delete state.pluginPermission;
+                return { status: "plugin-tool-confirmed" };
+            }
+            if (input.operation === "plugin-tool-prepare") {
+                const prior = state.last, row = prior?.rows.find(r => r.item.id === input.id), choice = evidence.find(x => `plugin-permission:${x.rank}` === input.id);
+                if (!prior || prior.fingerprint !== input.fingerprint || fingerprint !== input.fingerprint || prior.route !== route || prior.category !== "Plugins" || row?.action !== "plugin-permission-prepare" || !choice?.mutable || !from.mutable || row.node !== choice.node || !(group instanceof HTMLFieldSetElement) || !narrower(from.rank, choice.rank))
+                    return refuse("plugin-permission-stale");
+                delete state.last;
+                state.pluginPermission = { token: input.pluginTool, route, document: state.document, heading: head, app: target.label, group, node: choice.node, fromNode: from.node, from: from.rank, to: choice.rank, expires: Date.now() + 60_000, dispatched: false };
+                const lease = input.pluginTool;
+                setTimeout(() => { if (state.pluginPermission?.token === lease)
+                    delete state.pluginPermission; }, 60_000);
+                return { status: "plugin-permission-prepared", app: target.label, from: from.rank, to: choice.rank };
+            }
+            if (!grant || grant.token !== input.pluginTool || grant.route !== route || grant.document !== state.document || grant.app !== target.label || Date.now() >= grant.expires)
+                return refuse("plugin-permission-stale");
+            const choice = evidence.find(x => x.rank === grant.to);
+            if (input.operation === "plugin-tool-verify")
+                return grant.dispatched && from.rank === grant.to && choice?.mutable ? { status: "plugin-tool-confirmed" } : waiting("plugin-permission-value-unconfirmed");
+            if (input.operation !== "plugin-tool-confirm" || grant.dispatched || grant.heading !== head || grant.group !== group || grant.fromNode !== from.node || from.rank !== grant.from || !from.mutable || !choice?.mutable || choice.node !== grant.node || !narrower(from.rank, choice.rank))
+                return refuse("plugin-permission-stale");
+            grant.dispatched = true;
+            // Exactly one human-confirmed native radio action. Never accept a
+            // subsequent provider approval dialog or retry this operation.
+            choice.node.click();
+            return { status: "plugin-tool-dispatched" };
+        }
         if (input.operation === "read") {
             state.last = { fingerprint, rows, mode: input.mode, route, category: "Plugins" };
             return { status: "ready", view };
@@ -3814,7 +3870,7 @@ export function createAssistantAccountSettings(contents, petContext) {
             return refuse("settings-unavailable");
         if (operation !== "open" && (!current || current.token !== token))
             return refuse("settings-stale");
-        if (operation === "select" && (!id || !current?.view.items.some(item => item.id === id && !item.disabled && item.control !== "text" && item.control !== "privacy-switch" && item.control !== "shortcut" && item.control !== "plugin-tool-switch")))
+        if (operation === "select" && (!id || !current?.view.items.some(item => item.id === id && !item.disabled && item.control !== "text" && item.control !== "privacy-switch" && item.control !== "shortcut" && item.control !== "plugin-tool-switch" && item.control !== "plugin-permission-choice")))
             return refuse("settings-choice");
         if (operation === "open" && (token !== undefined || id !== undefined) || operation === "close" && id !== undefined)
             return refuse("settings-request");
@@ -4598,7 +4654,7 @@ export function createAssistantAccountSettings(contents, petContext) {
         if (pluginToolGrant && Date.now() >= pluginToolGrant.expires)
             pluginToolGrant = null;
         if (operation === "prepare") {
-            if (pluginToolGrant || !current || current.token !== token || !id || !current.view.pluginDetailOpen || !current.view.items.some(item => item.id === id && !item.disabled && item.control === "plugin-tool-switch"))
+            if (pluginToolGrant || !current || current.token !== token || !id || !(current.view.pluginDetailOpen || current.view.pluginPermissionsOpen) || !current.view.items.some(item => item.id === id && !item.disabled && (item.control === "plugin-tool-switch" || item.control === "plugin-permission-choice")))
                 return refuse("plugin-tool-stale");
         }
         else if (!pluginToolGrant || pluginToolGrant.token !== token || id !== undefined)
@@ -4608,7 +4664,7 @@ export function createAssistantAccountSettings(contents, petContext) {
         pluginToolGrant = null;
         busy = true;
         const deadline = Date.now() + 5000, route = prior?.view.route ?? grant?.route, document = prior?.view.document ?? grant?.document;
-        const compatible = () => Boolean(route && document && detailTarget?.route === route && alive() && stillSelected() && Date.now() < deadline && canonicalSettingsRoute(contents.getURL()) === route && !contents.isLoadingMainFrame());
+        const compatible = () => Boolean(route && document && (detailTarget?.route === route || detailTarget?.permissionOpen && detailTarget.route + "/permissions" === route) && alive() && stillSelected() && Date.now() < deadline && canonicalSettingsRoute(contents.getURL()) === route && !contents.isLoadingMainFrame());
         async function call(request) {
             if (!compatible())
                 return null;
@@ -4629,7 +4685,7 @@ export function createAssistantAccountSettings(contents, petContext) {
         }
         async function menu(outcome, reason) {
             const r = await call({ operation: "read" });
-            if (r?.status !== "ready" || !r.view.pluginDetailOpen || r.view.title !== detailTarget?.label || r.view.popup)
+            if (r?.status !== "ready" || !(r.view.pluginDetailOpen && r.view.title === detailTarget?.label || r.view.pluginPermissionsOpen && r.view.title === detailTarget?.label + " · Permissions") || r.view.popup)
                 return { outcome, ...(reason ? { reason } : {}) };
             const next = randomUUID();
             current = { token: next, view: r.view, mode: "section" };
@@ -4639,6 +4695,15 @@ export function createAssistantAccountSettings(contents, petContext) {
             if (operation === "prepare" && prior) {
                 const next = randomUUID(), r = await call({ operation: "plugin-tool-prepare", pluginTool: next, id: id, fingerprint: prior.view.fingerprint });
                 const item = prior.view.items.find(x => x.id === id);
+                if (prior.view.pluginPermissionsOpen && r?.status === "plugin-permission-prepared" && r.app === detailTarget?.label && item?.control === "plugin-permission-choice" &&
+                    item.id === `plugin-permission:${r.to}` && prior.view.items.filter(x => x.id === `plugin-permission:${r.from}` && x.selected === true).length === 1 &&
+                    (r.from > 0 && r.to === 0 || r.from === 3 && r.to < 3)) {
+                    const confirmation = { kind: "permission", token: next, app: r.app, tool: "Permissions", from: r.from, to: r.to };
+                    pluginToolGrant = { ...confirmation, route: prior.view.route, document: prior.view.document, expires: Date.now() + 60_000 };
+                    setTimeout(() => { if (pluginToolGrant?.token === next)
+                        pluginToolGrant = null; }, 60_000);
+                    return { outcome: "confirmed", confirmation };
+                }
                 if (r?.status !== "plugin-tool-prepared" || r.app !== prior.view.title || r.tool !== item?.label || typeof r.from !== "boolean" || r.from !== item.selected || r.to !== !r.from)
                     return menu("refused", "plugin-tool-unverified");
                 pluginToolGrant = { token: next, route: prior.view.route, document: prior.view.document, app: r.app, tool: r.tool, from: r.from, to: r.to, expires: Date.now() + 60_000 };
@@ -4660,7 +4725,7 @@ export function createAssistantAccountSettings(contents, petContext) {
             let stable = 0, observations = 0;
             while (compatible()) {
                 const checked = await call({ operation: "plugin-tool-verify", pluginTool: grant.token });
-                if (checked?.status === "refused" && checked.reason === "plugin-detail-owner-unverified")
+                if (checked?.status === "refused" && (checked.reason === "plugin-detail-owner-unverified" || checked.reason === "plugin-permission-owner-unverified"))
                     return uncertain("plugin-tool-provider-confirmation-unverified");
                 if (checked?.status === "plugin-tool-confirmed") {
                     if (!stable)

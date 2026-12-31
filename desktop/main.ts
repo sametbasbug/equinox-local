@@ -97,8 +97,12 @@ type AccountPrivacyConfirmation={token:string;label:"Improve the model for every
 type AccountPrivacyReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;confirmation?:AccountPrivacyConfirmation;menu?:NonNullable<AssistantNativeMenuReceipt["menu"]>};
 type AccountTextAdapter=ReturnType<typeof createAssistantAccountSettings>&{actText?:(operation:"open"|"save"|"cancel",token:string,id:string|undefined,text:string|InstructionValues|undefined,stillSelected:()=>boolean)=>Promise<AccountTextReceipt>;actPrivacy?:(operation:"prepare"|"confirm"|"cancel",token:string,id:string|undefined,stillSelected:()=>boolean)=>Promise<AccountPrivacyReceipt>};
 type AccountSettingsCloseCause="replaced"|"route-query"|"route-nested"|"route-other"|"render-gone"|"load-failed"|"projection"|"tab-switch"|"conversation-route"|"tab-removed"|"dispose"|"recover"|"menu-receipt"|"other-menu"|"sidebar"|"editor-receipt"|"explicit";
-type PluginToolConfirmation={token:string;app:string;tool:string;from:boolean;to:boolean};
-type AccountSettingsView={closeCause?:AccountSettingsCloseCause;tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number;fields?:Record<InstructionFieldId,number>};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation;shortcutTarget?:{token:string;rows:Array<{id:string;label:string}>};shortcutEditor?:{token:string;label:string};pluginToolTarget?:{token:string;app:string;rows:Array<{id:string;tool:string;from:boolean}>};pluginToolConfirmation?:PluginToolConfirmation};
+type PermissionLevel=0|1|2|3;
+type PluginToolConfirmation={kind?:never;token:string;app:string;tool:string;from:boolean;to:boolean}|{kind:"permission";token:string;app:string;tool:"Permissions";from:PermissionLevel;to:PermissionLevel};
+type PluginToolTargetRow={id:string;tool:string;from:boolean;to?:never}|{id:string;tool:"Permissions";from:PermissionLevel;to:PermissionLevel};
+const permissionLevel=(id:string):PermissionLevel|null=>/^plugin-permission:[0-3]$/u.test(id)?Number(id.slice(-1)) as PermissionLevel:null;
+const narrowerPermission=(from:PermissionLevel,to:PermissionLevel)=>from>0&&to===0||from===3&&to<3;
+type AccountSettingsView={closeCause?:AccountSettingsCloseCause;tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number;fields?:Record<InstructionFieldId,number>};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation;shortcutTarget?:{token:string;rows:Array<{id:string;label:string}>};shortcutEditor?:{token:string;label:string};pluginToolTarget?:{token:string;app:string;rows:PluginToolTargetRow[]};pluginToolConfirmation?:PluginToolConfirmation};
 let accountSettingsView:AccountSettingsView|null=null;
 function accountSettingTargets(settings:AccountSettingsView,receipt:AssistantNativeMenuReceipt){
   delete settings.textTarget;delete settings.privacyTarget;delete settings.shortcutTarget;delete settings.pluginToolTarget;
@@ -113,6 +117,15 @@ function accountSettingTargets(settings:AccountSettingsView,receipt:AssistantNat
   const tools=receipt.menu.items.filter(item=>/^plugin-tool:\d+$/u.test(item.id)&&item.kind==="choice"&&item.control==="plugin-tool-switch"&&typeof item.selected==="boolean"&&!item.disabled);
   if(tools.length&&tools.length<=80&&new Set(tools.map(item=>item.id)).size===tools.length&&settings.adapter.allowsPluginRoute(settings.view.webContents.getURL()))
     settings.pluginToolTarget={token:receipt.menu.token,app:receipt.menu.title,rows:tools.map(item=>({id:item.id,tool:item.label,from:item.selected!}))};
+  const permissionRows=receipt.menu.items.filter(item=>permissionLevel(item.id)!==null&&item.kind==="choice"&&typeof item.selected==="boolean");
+  const chosen=permissionRows.filter(item=>item.selected===true),from=chosen.length===1?permissionLevel(chosen[0]!.id):null;
+  if(from!==null&&permissionRows.length===4&&new Set(permissionRows.map(item=>item.id)).size===4&&receipt.menu.title.endsWith(" · Permissions")&&settings.adapter.allowsPluginRoute(settings.view.webContents.getURL())&&settings.view.webContents.getURL().endsWith("/permissions")){
+    const targets:PluginToolTargetRow[]=permissionRows.flatMap(item=>{
+      const to=permissionLevel(item.id)!;
+      return !item.disabled&&item.control==="plugin-permission-choice"&&item.selected===false&&narrowerPermission(from,to)?[{id:item.id,tool:"Permissions" as const,from,to}]:[];
+    });
+    if(targets.length)settings.pluginToolTarget={token:receipt.menu.token,app:receipt.menu.title.slice(0,-" · Permissions".length),rows:targets};
+  }
 }
 function accountSettingsRoute(value:string){
   try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80}|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname);}catch{return false;}
@@ -1439,7 +1452,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
     if(!compatible())return refuse("selection_changed");
     if((accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)&&!(kind==="account"&&operation==="recover"))return refuse("account-setting-confirmation-active");
     if(kind==="account"){
-      if(operation==="query"||operation==="select"&&(optionId==="custom-instructions"||optionId==="model-improvement"||typeof optionId==="string"&&/^(?:(?:keyboard-catalog|plugin-tool):\d+|voice-dictation-shortcut)$/u.test(optionId)))return refuse("account-settings-unavailable");
+      if(operation==="query"||operation==="select"&&(optionId==="custom-instructions"||optionId==="model-improvement"||typeof optionId==="string"&&/^(?:(?:keyboard-catalog|plugin-tool):\d+|voice-dictation-shortcut|plugin-permission:[0-3])$/u.test(optionId)))return refuse("account-settings-unavailable");
       if(operation==="recover"){if(accountSettingsView?.tabId===id&&accountSettingsView.route===route)closeAccountSettingsView("recover");return {outcome:"confirmed"} as AssistantNativeMenuReceipt;}
       const settings=operation==="open"?await openAccountSettingsView(id!,view,route):accountSettingsView;
       if(!settings||settings.tabId!==id||settings.route!==route||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
@@ -1824,14 +1837,14 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut",async(event,value:unkn
 });
 // Human confirmation for one exact tool availability setting in an
 // already verified connected-app detail. No generic agent action or
-// provider permission/disconnect is accepted on this channel.
+// broadening or disconnect is accepted on this channel.
 ipcMain.handle("equinox-shell:assistant-account-plugin-tool",async(event,value:unknown):Promise<AssistantAccountPluginToolReceipt>=>{
   const refuse=(reason:string):AssistantAccountPluginToolReceipt=>({outcome:"refused",reason});
   if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value))return refuse("account-plugin-tool-unavailable");
   const input=value as Record<string,unknown>,{tabId,route,operation,token,id:fieldId}=input;
   const tabIdNow=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=tabIdNow?assistantTabs.get(tabIdNow):null,settings=accountSettingsView;
   const bounded=(v:unknown,limit:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=limit&&!/[\u0000-\u001f\u007f]/u.test(v);
-  const shape=operation==="prepare"?Object.keys(input).length===5&&typeof fieldId==="string"&&/^plugin-tool:\d+$/u.test(fieldId):
+  const shape=operation==="prepare"?Object.keys(input).length===5&&typeof fieldId==="string"&&/^(?:plugin-tool:\d+|plugin-permission:[0-3])$/u.test(fieldId):
     operation==="confirm"||operation==="cancel"?Object.keys(input).length===4&&fieldId===undefined:false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     tabIdNow&&tabId===tabIdNow&&selectedAssistantTab===tabIdNow&&epoch===assistantSelectionEpoch&&embeddedChat===view&&assistantTabs.get(tabIdNow)===tab&&
@@ -1848,14 +1861,19 @@ ipcMain.handle("equinox-shell:assistant-account-plugin-tool",async(event,value:u
     delete settings.textTarget;delete settings.privacyTarget;delete settings.shortcutTarget;delete settings.pluginToolTarget;delete settings.pluginToolConfirmation;
     const result=await settings.adapter.actPluginTool(operation as "prepare"|"confirm"|"cancel",token,typeof fieldId==="string"?fieldId:undefined,compatible).catch(():AssistantAccountPluginToolReceipt=>({outcome:"uncertain",reason:"account-plugin-tool-unavailable"}));
     if(!compatible()){if(accountSettingsView===settings)closeAccountSettingsView();return{outcome:"uncertain",reason:"account-plugin-tool-selection-changed"} as AssistantAccountPluginToolReceipt;}
-    if(result.outcome==="confirmed"&&operation==="prepare"&&target&&row&&result.confirmation&&bounded(result.confirmation.token,256)&&result.confirmation.token!==token&&
-      result.confirmation.app===target.app&&result.confirmation.tool===row.tool&&result.confirmation.from===row.from&&result.confirmation.to===!row.from){
-      const next:PluginToolConfirmation={token:result.confirmation.token,app:target.app,tool:row.tool,from:row.from,to:!row.from};
-      settings.pluginToolConfirmation=next;return{outcome:"confirmed",confirmation:next} as AssistantAccountPluginToolReceipt;
+    if(result.outcome==="confirmed"&&operation==="prepare"&&target&&row&&result.confirmation&&bounded(result.confirmation.token,256)&&result.confirmation.token!==token&&result.confirmation.app===target.app&&result.confirmation.tool===row.tool){
+      const observed=result.confirmation;
+      let next:PluginToolConfirmation|null=null;
+      if(typeof row.from==="number"&&typeof row.to==="number"&&observed.kind==="permission"&&observed.from===row.from&&observed.to===row.to&&narrowerPermission(row.from,row.to))
+        next={kind:"permission",token:observed.token,app:target.app,tool:"Permissions",from:row.from,to:row.to};
+      else if(typeof row.from==="boolean"&&observed.kind===undefined&&observed.from===row.from&&observed.to===!row.from)
+        next={token:observed.token,app:target.app,tool:row.tool,from:row.from,to:!row.from};
+      if(next){settings.pluginToolConfirmation=next;return{outcome:"confirmed",confirmation:next} as AssistantAccountPluginToolReceipt;}
     }
     if(result.outcome==="confirmed"&&operation!=="prepare"&&!result.confirmation){
-      const rows=result.menu?.items.filter(item=>/^plugin-tool:\d+$/u.test(item.id)&&item.label===confirmation?.tool&&item.kind==="choice"&&typeof item.selected==="boolean");
-      const verified=operation==="cancel"||confirmation&&result.menu&&result.menu.title===confirmation.app&&result.menu.token!==token&&rows?.length===1&&rows[0]!.selected===confirmation.to;
+      const rows=result.menu?.items.filter(item=>confirmation?.kind==="permission"?item.id===`plugin-permission:${confirmation.to}`&&item.kind==="choice"&&item.selected===true:
+        /^plugin-tool:\d+$/u.test(item.id)&&item.label===confirmation?.tool&&item.kind==="choice"&&typeof item.selected==="boolean");
+      const verified=operation==="cancel"||confirmation&&result.menu&&result.menu.title===(confirmation.kind==="permission"?confirmation.app+" · Permissions":confirmation.app)&&result.menu.token!==token&&rows?.length===1&&rows[0]!.selected===(confirmation.kind==="permission"?true:confirmation.to);
       if(verified){if(result.menu)accountSettingTargets(settings,result);else closeAccountSettingsView();return{outcome:"confirmed",...(result.menu?{menu:result.menu}:{})} as AssistantAccountPluginToolReceipt;}
     }
     closeAccountSettingsView();return{outcome:result.outcome==="refused"?"refused":"uncertain",reason:"account-plugin-tool-unverified"} as AssistantAccountPluginToolReceipt;
