@@ -163,14 +163,18 @@ function pageSettings(input) {
             Appearance: /^(?:Theme|Color theme|Color scheme|Accent color|Text size|Font size|Display density|Color mode|High contrast mode|(?:Light|Dark) (?:code theme|accent color|background color|foreground color)|Tema|Renk teması|Renk düzeni|Vurgu rengi|Metin boyutu|Yazı tipi boyutu|Görüntü yoğunluğu)$/iu,
             Notifications: /^(?:Responses|Task notifications|Tasks|Recommendations|Email notifications|Push notifications|Desktop notifications|Codex|dots|Group chats|Health|Library|Marketing|Personalized tips|Projects|Usage|Yanıtlar|Görev bildirimleri|Görevler|Öneriler|E-posta bildirimleri|Anlık bildirimler|Masaüstü bildirimleri)$/iu,
             Keyboard: /^(?:Enter to send|Send with Enter|Keyboard shortcuts|Enter ile gönder|Klavye kısayolları)$/iu,
-            Personalization: /^(?:Base style and tone|Style and tone|Characteristics|Warm|Enthusiastic|Headers & Lists|Emoji|Temel stil ve ton|Stil ve ton|Özellikler|Samimi|Coşkulu|Başlıklar ve listeler|Emoji)$/iu,
-            Voice: /^(?:Voice|Voice selection|Ses|Ses seçimi)$/iu,
+            Personalization: /^(?:Base style and tone|Style and tone|Characteristics|Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers|Temel stil ve ton|Stil ve ton|Özellikler|Samimi|Coşkulu|Başlıklar ve listeler|Emoji)$/iu,
+            Voice: /^(?:Voice|Voice selection|Language|Intelligence|Background conversations|Start with Voice|Ses|Ses seçimi)$/iu,
             "Data controls": /^(?:Improve the model for everyone|Allow Work network access|Global Privacy Control \(GPC\))$/iu,
         };
         return Boolean(map[section]?.test(value));
     };
-    const mutableLabel = (section, value) => section !== "Data controls" && safeLabel(section, value);
+    const mutableLabel = (section, value) => section !== "Data controls" && safeLabel(section, value) && !(section === "Voice" && /^(?:Background conversations|Start with Voice)$/iu.test(value));
     const safeOption = (text) => Boolean(text && text.length <= 100 && !/(?:delete|remove account|reset account|close account|manage account|log.?out|sign.?out|erase|clear history|permission|allow access|purchase|subscribe|upgrade|billing|payment|password|security key|authorize|disable security|\bsil\b|hesabı kaldır|oturumu kapat|izin ver|satın al|abone ol|yükselt|ödeme|parola|yetkilendir)/iu.test(text));
+    // Voice settings are preference selectors, not a way to start playback,
+    // a conversation, recording or microphone access. No inferred voice names.
+    const safeVoiceOption = (text) => category !== "Voice" || !/(?:\b(?:start|preview|play|call|record|listen|speak|test|microphone|enable mic|voice chat|conversation)\b|başlat|önizle|oynat|ara(?:ma)?\b|kaydet|dinle|konuş|mikrofon)/iu.test(text);
+    const safeChoice = (text) => safeOption(text) && safeVoiceOption(text);
     const popupSelector = '[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"],button[aria-haspopup="dialog"],button[aria-haspopup="true"],[role="button"][aria-haspopup="listbox"],[role="button"][aria-haspopup="menu"],[role="button"][aria-haspopup="dialog"],[role="button"][aria-haspopup="true"],button[aria-controls][aria-expanded],[role="button"][aria-controls][aria-expanded],a[href][aria-haspopup="listbox"][aria-controls],a[href][aria-haspopup="menu"][aria-controls],a[href][aria-haspopup="dialog"][aria-controls]';
     const controlSelector = 'select,input[type="checkbox"],input[type="color"],[role="switch"],[role="checkbox"],' + popupSelector;
     const popupControl = (node) => node.matches(popupSelector) && (!(node instanceof HTMLAnchorElement) || node.getAttribute('role') === 'button' && (!node.getAttribute('href') || node.getAttribute('href') === '#' || node.href === location.href));
@@ -287,6 +291,13 @@ function pageSettings(input) {
             scopeRaw = best.raw;
         }
     }
+    const popupOptionState = (node, popup, name, currentValue) => {
+        const role = node.getAttribute("role");
+        const check = role === "menuitemcheckbox" || popup.getAttribute("aria-multiselectable") === "true" && role === "option";
+        const status = role === "option" ? node.getAttribute("aria-selected") : node.getAttribute("aria-checked") ?? node.getAttribute("aria-selected");
+        const selected = status === "true" || status === null && Boolean(currentValue) && equal(name, currentValue);
+        return { role, check, status, selected };
+    };
     const rows = [];
     let title = "Settings", partial = false, popupPage = null, popupDiagnostic = popupOwnerDiagnostic;
     const appendCategories = () => {
@@ -301,44 +312,70 @@ function pageSettings(input) {
     if (popup && drop) {
         title = drop.label;
         rows.push({ item: { id: "back", label: "Back to settings", kind: "submenu" }, node: drop.node, action: "back" });
-        // For these two benign provider fields, a genuine owned menuitem is
+        // For these explicitly admitted benign fields, a genuine owned menuitem is
         // itself a selectable semantic row. Its label comes from the actual
         // rendered menu, never a guessed list. Unknown commands, links, nested
         // controls and submenu entries are not interpreted as setting choices.
-        const leafField = /^(?:App language|Language|Display language|Uygulama dili|Dil|Görüntüleme dili|Send message)$/iu.test(drop.label);
+        const leafField = (category === "General" && /^(?:App language|Language|Display language|Uygulama dili|Dil|Görüntüleme dili|Send message)$/iu.test(drop.label)) ||
+            (category === "Personalization" && /^(?:Base style and tone|Style and tone|Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers|Temel stil ve ton|Stil ve ton|Samimi|Coşkulu|Başlıklar ve listeler)$/iu.test(drop.label)) ||
+            (category === "Voice" && /^(?:Voice|Voice selection|Language|Intelligence|Ses|Ses seçimi)$/iu.test(drop.label));
         const standardSelector = '[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="radio"]';
         const genericSelector = '[role="menuitem"],button[aria-selected],button[aria-checked],[role="button"][aria-selected],[role="button"][aria-checked]';
         const candidates = shown(popup, standardSelector + ',' + genericSelector).filter(n => n instanceof HTMLElement);
         const leaf = (node) => !node.closest('a[href]') && (!node.getAttribute("aria-haspopup") || node.getAttribute("aria-haspopup") === "false") &&
             !node.hasAttribute("aria-expanded") && !node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"]');
         const admitted = [];
-        let generic = 0, standard = 0, skipped = 0;
+        let generic = 0, standard = 0, skipped = 0, nested = 0, actionRejected = 0, leafRejected = 0, labelRejected = 0, stateRejected = 0, optionRole = 0, radioRole = 0, checkRole = 0, unsafeLink = 0, unsafeForm = 0, unsafeChild = 0, unsafeAncestor = 0;
         const currentValue = controlValue(drop.node, drop.label);
         if (candidates.length <= 350)
             for (const node of candidates) {
-                if (candidates.some(other => other !== node && other.contains(node)))
+                if (candidates.some(other => other !== node && other.contains(node))) {
+                    nested++;
+                    skipped++;
                     continue;
+                }
                 const extra = !node.matches(standardSelector);
                 if (extra)
                     generic++;
                 else
                     standard++;
-                if (!localAction(node) || extra && (!leafField || !leaf(node))) {
+                if (!localAction(node)) {
+                    actionRejected++;
+                    skipped++;
+                    if (node.closest('a,area,[href],[target],[role="link"]'))
+                        unsafeLink++;
+                    if (node.closest('form,[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]') || (node instanceof HTMLButtonElement || node instanceof HTMLInputElement || node instanceof HTMLSelectElement) && node.form)
+                        unsafeForm++;
+                    const actionable = 'button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
+                    if (node.querySelector(actionable + ',[tabindex]:not([tabindex="-1"])'))
+                        unsafeChild++;
+                    if (node.parentElement?.closest(actionable))
+                        unsafeAncestor++;
+                    continue;
+                }
+                if (extra && (!leafField || !leaf(node))) {
+                    leafRejected++;
                     skipped++;
                     continue;
                 }
                 const name = label(node);
-                if (!safeOption(name)) {
+                if (!safeChoice(name)) {
+                    labelRejected++;
                     skipped++;
                     continue;
                 }
-                const role = node.getAttribute("role"), check = role === "menuitemcheckbox" || popup.getAttribute("aria-multiselectable") === "true" && role === "option";
-                const status = role === "option" ? node.getAttribute("aria-selected") : node.getAttribute("aria-checked") ?? node.getAttribute("aria-selected");
-                if ((check || role === "radio") && status !== "true" && status !== "false") {
+                const { role, check, status, selected } = popupOptionState(node, popup, name, currentValue);
+                if (role === "option")
+                    optionRole++;
+                else if (role === "radio" || role === "menuitemradio")
+                    radioRole++;
+                else if (role === "menuitemcheckbox")
+                    checkRole++;
+                if ((check || role === "radio" || category === "Voice" && /^(?:Voice|Voice selection|Ses|Ses seçimi)$/iu.test(drop.label)) && status !== "true" && status !== "false") {
+                    stateRejected++;
                     skipped++;
                     continue;
                 }
-                const selected = status === "true" || status === null && Boolean(currentValue) && equal(name, currentValue);
                 admitted.push({ node, name, generic: extra, check, selected, disabled: disabled(node) });
             }
         const limit = 160, pageSize = 80, available = admitted.slice(0, limit);
@@ -347,7 +384,7 @@ function pageSettings(input) {
         popupPage = drop.page;
         const start = drop.page * pageSize, end = Math.min(start + pageSize, available.length);
         const enabled = available.filter(x => !x.disabled && admitted.filter(y => equal(x.name, y.name)).length === 1).length;
-        popupDiagnostic = `popup-options: raw=${Math.min(candidates.length, 999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};page=${drop.page + 1}/${maxPage + 1}`;
+        popupDiagnostic = `popup-options: raw=${Math.min(candidates.length, 999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page + 1}/${maxPage + 1}`;
         partial = skipped > 0 || candidates.length > 350 || admitted.length > limit || enabled === 0;
         if (drop.page > 0)
             rows.push({ node: drop.node, action: "page", value: String(drop.page - 1), item: { id: "page:previous", label: "Previous options", kind: "submenu" } });
@@ -422,7 +459,7 @@ function pageSettings(input) {
                         }
                         const selectable = Array.from(node.options).filter(o => !o.hidden && !o.closest('[hidden]')).map(option => ({ option, name: bounded(option.label) }));
                         for (const entry of selectable) {
-                            if (!safeOption(entry.name)) {
+                            if (!safeChoice(entry.name)) {
                                 partial = true;
                                 continue;
                             }
@@ -531,7 +568,7 @@ function pageSettings(input) {
     }
     if (row.action === "option" && node instanceof HTMLSelectElement && !popup) {
         const index = Number(row.value), option = node.options[index];
-        if (!option || option.disabled || option.hidden || !safeOption(bounded(option.label)))
+        if (!option || option.disabled || option.hidden || !safeChoice(bounded(option.label)))
             return refuse();
         const before = controlValue(node), expected = bounded(option.label);
         if (!option.selected) {
@@ -541,18 +578,30 @@ function pageSettings(input) {
         }
         return { status: "dispatched", action: "option", label: row.item.label, before, expected };
     }
-    if (row.action === "check-option" && popup && drop && popup.contains(node) && localAction(node) && mutableLabel(category, drop.label) && safeOption(row.item.label)) {
-        const before = String(row.item.selected === true);
+    const focusOption = (node, popup, field, fieldName, row) => {
+        const beforeLabel = label(node), beforeValue = controlValue(field, fieldName), before = popupOptionState(node, popup, beforeLabel, beforeValue);
+        if (beforeLabel !== row.item.label || !safeChoice(beforeLabel) || before.selected !== row.item.selected || before.check !== (row.action === "check-option"))
+            return false;
+        const beforeSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
         node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || disabled(node) || popupFor(drop.node) !== popup || !popup.contains(node))
+        if (!localAction(node) || !visible(node) || disabled(node) || popupFor(field) !== popup || !popup.contains(node))
+            return false;
+        const afterLabel = label(node), afterValue = controlValue(field, fieldName), after = popupOptionState(node, popup, afterLabel, afterValue);
+        const afterSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
+        return afterLabel === row.item.label && safeChoice(afterLabel) && beforeValue === afterValue &&
+            before.role === after.role && before.check === after.check && before.status === after.status && before.selected === after.selected &&
+            beforeSemantics.every((value, i) => value === afterSemantics[i]);
+    };
+    if (row.action === "check-option" && popup && drop && popup.contains(node) && localAction(node) && mutableLabel(category, drop.label) && safeChoice(row.item.label)) {
+        const before = String(row.item.selected === true);
+        if (!focusOption(node, popup, drop.node, drop.label, row))
             return refuse("control-unavailable");
         node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
         return { status: "dispatched", action: "check-option", label: row.item.label, before, expected: row.value };
     }
-    if (row.action === "option" && popup && drop && popup.contains(node) && localAction(node) && mutableLabel(category, drop.label) && safeOption(row.item.label)) {
+    if (row.action === "option" && popup && drop && popup.contains(node) && localAction(node) && mutableLabel(category, drop.label) && safeChoice(row.item.label)) {
         const before = controlValue(drop.node, drop.label);
-        node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || disabled(node) || popupFor(drop.node) !== popup || !popup.contains(node))
+        if (!focusOption(node, popup, drop.node, drop.label, row))
             return refuse("control-unavailable");
         if (node.getAttribute("role") === "radio" || node instanceof HTMLButtonElement && !node.hasAttribute("data-radix-collection-item") && !node.hasAttribute("data-state") && !node.matches('[role="option"],[role="menuitemradio"]'))
             node.click();
