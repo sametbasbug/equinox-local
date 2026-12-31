@@ -852,7 +852,7 @@ function assistantDisplayOnlySnapshot(snapshot) {
     // rows while action eligibility is withheld. They never acquire a token
     // or become a source of delivery/navigation authority in the renderer.
     return snapshot?.status === "provider" && snapshot.route !== null && snapshot.token === null && snapshot.reason !== "sign-in" &&
-        Array.isArray(snapshot.messages) && Array.isArray(snapshot.conversations) && (snapshot.messages.length > 0 || snapshot.conversations.length > 0);
+        Array.isArray(snapshot.messages) && Array.isArray(snapshot.conversations) && (snapshot.messages.length > 0 || snapshot.conversations.length > 0 || !!snapshot.sidebar?.groups.length);
 }
 function assistantDisplayableSnapshot(snapshot) {
     return assistantReadySnapshot(snapshot) || assistantDisplayOnlySnapshot(snapshot);
@@ -894,65 +894,161 @@ function applyAssistantAvatar(element, identity, fallback) {
     if (element.style.backgroundImage !== background)
         element.style.backgroundImage = background;
 }
+// The legacy flat conversation projection remains compatible. It never
+// establishes project membership or pin status; only the provider's
+// explicitly structured sidebar can supply those semantics.
+const assistantSidebarCollapsed = new Set();
+function assistantSidebarGroups(snapshot) {
+    if (snapshot?.sidebar && Array.isArray(snapshot.sidebar.groups))
+        return snapshot.sidebar.groups;
+    const groups = [];
+    for (const row of snapshot?.conversations ?? []) {
+        const label = typeof row.group === "string" && row.group.trim() ? row.group.trim() : localizeUiText("Displayed chats");
+        let group = groups.at(-1);
+        if (!group || group.label !== label) {
+            group = { id: "legacy:" + label + ":" + groups.length, kind: "other", label, items: [] };
+            groups.push(group);
+        }
+        group.items.push({ id: row.id, title: row.title, kind: "chat", active: row.active });
+    }
+    return groups;
+}
 function renderAssistantSidebar(snapshot) {
     const host = $("assistant-native-conversations"), search = ($("assistant-native-search").value || "").trim().toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US");
-    const conversations = (snapshot?.conversations ?? []).filter(item => !search || item.title.toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US").includes(search));
+    const ready = assistantReadySnapshot(assistantPresentationSnapshot?.snapshot), groups = assistantSidebarGroups(snapshot);
     const old = new Map([...host.children].map(node => [node.dataset.listKey, node]));
     const wanted = new Set();
-    let position = 0, lastGroup;
-    const ready = assistantReadySnapshot(assistantPresentationSnapshot?.snapshot);
-    for (const item of conversations) {
-        const group = (typeof item.group === "string" ? item.group.trim() : "") || localizeUiText("Recent chats");
-        if (group !== lastGroup) {
-            const key = "group:" + item.id;
-            const heading = old.get(key) ?? document.createElement("p");
-            heading.dataset.listKey = key;
-            heading.className = "assistant-native-conversation-group";
-            if (heading.textContent !== group)
-                heading.textContent = group;
-            if (host.children[position] !== heading)
-                host.insertBefore(heading, host.children[position] ?? null);
-            wanted.add(key);
-            ++position;
-        }
-        lastGroup = group;
-        const key = "chat:" + item.id;
+    let position = 0, shownRows = 0;
+    const locked = !ready || !!assistantNativeAction || !!assistantMenuState || !!assistantUncertain.get(assistantSelectedTab ?? "") || !!currentAssistantDraft().trim() || attachmentBlocksTab(assistantSelectedTab);
+    const visibleChat = (item) => !search || item.title.toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US").includes(search);
+    function place(node, key) { if (host.children[position] !== node)
+        host.insertBefore(node, host.children[position] ?? null); wanted.add(key); ++position; }
+    function rowButton(item, key, level, project = false) {
         let button = old.get(key);
         if (!button) {
             button = document.createElement("button");
             button.type = "button";
-            button.className = "assistant-native-conversation";
             button.dataset.listKey = key;
-            button.dataset.conversationId = item.id;
             button.append(document.createElement("span"));
-            button.addEventListener("click", () => void actAssistantPresentation("open", item.id));
+            button.addEventListener("click", () => { const id = button.dataset.conversationId; if (id)
+                void actAssistantPresentation("open", id); });
         }
+        button.className = "assistant-native-conversation" + (project ? " is-project" : "");
+        button.style.setProperty("--sidebar-depth", String(level));
+        button.dataset.conversationId = item.id;
         const label = button.querySelector("span");
         if (label.textContent !== item.title)
             label.textContent = item.title;
         button.title = item.title;
+        button.setAttribute("aria-label", item.title);
         if (item.active)
             button.setAttribute("aria-current", "page");
         else
             button.removeAttribute("aria-current");
-        button.disabled = !ready || !!assistantNativeAction || !!assistantMenuState || !!assistantUncertain.get(assistantSelectedTab ?? "") || !!currentAssistantDraft().trim() || attachmentBlocksTab(assistantSelectedTab) || item.active;
+        const admitted = assistantPresentationSnapshot?.snapshot.conversations.some(row => row.id === item.id && !row.active);
+        button.disabled = locked || item.active || !admitted;
         if (!item.active && attachmentBlocksTab(assistantSelectedTab))
             button.title = localizeUiText("Finish this attachment batch before switching conversations.");
         else if (!item.active && currentAssistantDraft().trim())
             button.title = localizeUiText("Finish this draft or start a new tab before switching chats.");
-        if (host.children[position] !== button)
-            host.insertBefore(button, host.children[position] ?? null);
-        wanted.add(key);
-        ++position;
+        place(button, key);
+        shownRows++;
+    }
+    for (const group of groups) {
+        if (!group || typeof group.id !== "string" || typeof group.label !== "string" || !Array.isArray(group.items))
+            continue;
+        const available = group.items.filter(item => item && typeof item.title === "string" && typeof item.id === "string" &&
+            (visibleChat(item) || item.kind === "project" && item.children?.some(visibleChat)));
+        if (!available.length)
+            continue;
+        const groupKey = "section:" + group.id;
+        let heading = old.get(groupKey);
+        if (!heading) {
+            heading = document.createElement("button");
+            heading.type = "button";
+            heading.dataset.listKey = groupKey;
+            heading.className = "assistant-native-conversation-group";
+            const caption = document.createElement("span"), chevron = document.createElement("span");
+            chevron.className = "assistant-native-group-chevron";
+            chevron.setAttribute("aria-hidden", "true");
+            heading.append(caption, chevron);
+            heading.addEventListener("click", () => { if (assistantSidebarCollapsed.has(groupKey))
+                assistantSidebarCollapsed.delete(groupKey);
+            else
+                assistantSidebarCollapsed.add(groupKey); renderAssistantSidebar(assistantDisplaySnapshot?.snapshot ?? assistantPresentationSnapshot?.snapshot); });
+        }
+        const expanded = !!search || !assistantSidebarCollapsed.has(groupKey);
+        heading.className = "assistant-native-conversation-group is-" + group.kind;
+        heading.setAttribute("aria-expanded", String(expanded));
+        heading.disabled = !!search;
+        heading.firstElementChild.textContent = group.label;
+        heading.lastElementChild.textContent = expanded ? "⌄" : "›";
+        place(heading, groupKey);
+        if (!expanded)
+            continue;
+        for (const item of available) {
+            if (item.kind === "project") {
+                const projectKey = groupKey + ":project:" + item.id, children = (item.children ?? []).filter(visibleChat);
+                // Projects with no admitted destination remain a read-only heading;
+                // a local disclosure never claims to fetch hidden provider content.
+                // Keep project navigation and local collapse separate. A project
+                // link is an admitted destination, not a pretend fetch of children.
+                let wrapper = old.get(projectKey);
+                if (!wrapper) {
+                    wrapper = document.createElement("div");
+                    wrapper.dataset.listKey = projectKey;
+                    wrapper.className = "assistant-native-project-row";
+                    const toggle = document.createElement("button");
+                    toggle.type = "button";
+                    toggle.className = "assistant-native-project-toggle";
+                    const link = document.createElement("button");
+                    link.type = "button";
+                    link.className = "assistant-native-conversation is-project";
+                    const folder = document.createElement("span");
+                    folder.className = "assistant-native-project-icon";
+                    folder.setAttribute("aria-hidden", "true");
+                    folder.textContent = "▱";
+                    link.append(folder, document.createElement("span"));
+                    wrapper.append(toggle, link);
+                    toggle.addEventListener("click", () => { if (assistantSidebarCollapsed.has(projectKey))
+                        assistantSidebarCollapsed.delete(projectKey);
+                    else
+                        assistantSidebarCollapsed.add(projectKey); renderAssistantSidebar(assistantDisplaySnapshot?.snapshot ?? assistantPresentationSnapshot?.snapshot); });
+                    link.addEventListener("click", () => { const id = link.dataset.conversationId; if (id)
+                        void actAssistantPresentation("open", id); });
+                }
+                const toggle = wrapper.querySelector(".assistant-native-project-toggle"), link = wrapper.querySelector(".assistant-native-conversation");
+                const projectOpen = !!search || !assistantSidebarCollapsed.has(projectKey);
+                toggle.hidden = !children.length;
+                toggle.disabled = !!search;
+                toggle.setAttribute("aria-expanded", String(projectOpen));
+                toggle.setAttribute("aria-label", localizeUiText(projectOpen ? "Collapse project chats" : "Expand displayed project chats") + ": " + item.title);
+                toggle.textContent = projectOpen ? "⌄" : "›";
+                link.dataset.conversationId = item.id;
+                link.lastElementChild.textContent = item.title;
+                link.title = item.title;
+                if (item.active)
+                    link.setAttribute("aria-current", "page");
+                else
+                    link.removeAttribute("aria-current");
+                link.disabled = locked || item.active || !assistantPresentationSnapshot?.snapshot.conversations.some(row => row.id === item.id && !row.active);
+                place(wrapper, projectKey);
+                shownRows++;
+                if (projectOpen)
+                    for (const child of children)
+                        rowButton(child, projectKey + ":chat:" + child.id, 1);
+            }
+            else if (item.kind === "chat")
+                rowButton(item, groupKey + ":chat:" + item.id, 0);
+        }
     }
     for (const [key, node] of old)
         if (!key || !wanted.has(key))
             node.remove();
-    $("assistant-native-history-note").hidden = !!conversations.length;
-    setText("assistant-native-history-note", search ? "No matching recent chats." : snapshot ? "No chats available in this view." : "");
+    const note = !snapshot ? "Loading conversations…" : search && !shownRows && !position ? "No matching displayed chats." : snapshot.sidebar?.partial ? "Only the sidebar content currently available from ChatGPT is displayed." : !position ? "No chats available in this view." : "";
+    $("assistant-native-history-note").hidden = !note;
+    setText("assistant-native-history-note", note);
     const user = observedAssistantUser(snapshot);
-    // Account identity is provider-observed only. A generic account action
-    // is useful when that identity is not exposed; do not invent a profile.
     $("assistant-native-account").hidden = !snapshot && !assistantPresentationSnapshot?.snapshot.route;
     $("assistant-native-account").disabled = !!assistantNativeAction || !!assistantMenuState?.busy;
     $("assistant-native-account-name").textContent = user.known ? user.name : localizeUiText("ChatGPT account");
@@ -1356,17 +1452,22 @@ function renderAssistantMessages(snapshot) {
         main.classList.toggle("is-home", home);
         resizeAssistantInput();
     }
+    const projectPage = snapshot?.sidebar?.projectPage;
     const portrait = $("assistant-native-home-avatar");
-    portrait.hidden = assistantHomeComposition === "type";
+    portrait.hidden = !!projectPage || assistantHomeComposition === "type";
     applyAssistantAvatar(portrait, assistantAgentIdentity, "E");
-    $("assistant-native-home-name").textContent = assistantAgentIdentity.name;
+    $("assistant-native-home-name").textContent = projectPage ? localizeUiText("Project") : assistantAgentIdentity.name;
     const unavailable = !snapshot && (chatLoadState === "offline" || chatLoadState === "failed");
     const displayReady = assistantReadySnapshot(snapshot), unsupported = assistantPresentationSnapshot?.snapshot.status === "provider" && !assistantProviderOpen;
     const signedOut = assistantPresentationSnapshot?.snapshot.reason === "sign-in";
     setText("assistant-native-welcome", displayReady ? "What can we work on?" : signedOut ? "Sign in" : unsupported ? "Conversation not available in Assistant" : unavailable ? "ChatGPT connection unavailable" : "Connecting to ChatGPT…");
-    $("assistant-native-empty-note").hidden = displayReady;
+    if (projectPage)
+        $("assistant-native-welcome").textContent = projectPage.title;
+    $("assistant-native-empty-note").hidden = displayReady && !projectPage;
     setText("assistant-native-empty-note", signedOut ? "Sign in securely to continue." : unsupported ? "This conversation cannot be verified for display in Assistant. Your draft is preserved." : unavailable ? "ChatGPT could not be opened. Try reconnecting." : "Connecting to your ChatGPT session.");
-    $("assistant-native-retry").hidden = signedOut || !unavailable && !unsupported;
+    if (projectPage)
+        setText("assistant-native-empty-note", "Choose a displayed conversation in this project. Starting a project chat is not yet available in Assistant.");
+    $("assistant-native-retry").hidden = !!projectPage || signedOut || !unavailable && !unsupported;
     $("assistant-native-sign-in").hidden = !signedOut;
     $("assistant-native-sign-in").disabled = assistantSignInBusy || !window.equinoxShell?.assistantSignIn;
     if (changed && nearBottom && !assistantProviderOpen)
@@ -1641,7 +1742,8 @@ function renderAssistantPresentation() {
     const input = $("assistant-native-input");
     const attachment = currentAssistantAttachment(true);
     const attachmentReady = attachment?.state === "ready" && !assistantAttachmentPending.has(assistantSelectedTab ?? "");
-    input.disabled = !assistantPresentationActive || (!ready && !attachmentReady) || attachmentLocked && !attachmentReady || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
+    const projectPage = !!snapshot?.sidebar?.projectPage;
+    input.disabled = projectPage || !assistantPresentationActive || (!ready && !attachmentReady) || attachmentLocked && !attachmentReady || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
     renderAssistantAttachment();
     const working = snapshot?.working === true || (!ready && display?.working === true);
     $("assistant-native-send").hidden = working;
@@ -1655,7 +1757,7 @@ function renderAssistantPresentation() {
     for (const [kind, id] of Object.entries(assistantMenuAnchors)) {
         const button = $(id);
         const providerDraftLocked = kind !== "account" && !!assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab);
-        button.disabled = (!canOpenMenu || providerDraftLocked) && assistantMenuState?.kind !== kind || !!assistantMenuState?.busy;
+        button.disabled = (projectPage && (kind === "model" || kind === "effort" || kind === "files") || !canOpenMenu || providerDraftLocked) && assistantMenuState?.kind !== kind || !!assistantMenuState?.busy;
         button.setAttribute("aria-haspopup", kind === "account" ? "dialog" : "menu");
         button.setAttribute("aria-controls", kind === "account" ? "assistant-native-menu" : "assistant-native-menu-items");
         button.setAttribute("aria-expanded", String(assistantMenuState?.kind === kind));
@@ -2342,6 +2444,8 @@ async function openAssistantMenu(kind) {
     const value = assistantPresentationSnapshot ?? assistantDisplaySnapshot;
     if (!value?.snapshot.route || value.tabId !== assistantSelectedTab || !window.equinoxShell?.assistantNativeMenu)
         return;
+    if (value.snapshot.sidebar?.projectPage && (kind === "model" || kind === "effort" || kind === "files"))
+        return;
     if (kind !== "account" && assistantExternalDraftTabs.has(value.tabId))
         return;
     if (kind === "history" && hasAssistantTabDraft(value.tabId)) {
@@ -2694,7 +2798,7 @@ async function actAssistantPresentation(kind, id) {
     const key = currentAssistantDraftKey(), text = kind === "send" ? $("assistant-native-input").value : undefined;
     let action;
     if (kind === "send") {
-        if (!snapshot.canSend || snapshot.toolLabel && !snapshot.toolOwned || snapshot.working || !text?.trim() || text.length > 12000)
+        if (snapshot.sidebar?.projectPage || !snapshot.canSend || snapshot.toolLabel && !snapshot.toolOwned || snapshot.working || !text?.trim() || text.length > 12000)
             return;
         action = { kind, token, text };
     }
