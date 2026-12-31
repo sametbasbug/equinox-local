@@ -10,6 +10,19 @@ export function localeForLanguage(language:unknown):"tr-TR"|"en-US" {
 }
 
 const TR_UI = Object.freeze({
+  "Catalog": "Katalog",
+  "Manage Brain": "Brain’i yönet",
+  "Connected plugins": "Bağlı eklentiler",
+  "General": "Genel",
+  "Privacy & data": "Gizlilik ve veriler",
+  "Show navigation": "Gezinmeyi göster",
+  "Hide navigation": "Gezinmeyi gizle",
+  "Theme": "Tema",
+  "Choose the desktop companion character.": "Masaüstü yoldaşının karakterini seç.",
+  "Language used throughout Equinox Local.": "Equinox Local genelinde kullanılan dil.",
+  "Match your system or choose a fixed theme.": "Sistem temasını kullan veya sabit bir tema seç.",
+  "Applied throughout Equinox Local.": "Equinox Local genelinde uygulanır.",
+  "Show your agent portrait or a text-only welcome.": "Ajan portresini veya yalnızca metin içeren karşılama ekranını göster.",
   "Open ChatGPT account controls": "ChatGPT hesap kontrollerini aç",
   "Open account controls": "Hesap kontrollerini aç",
   "Manage your account using ChatGPT’s own controls.": "Hesabını ChatGPT’nin kendi kontrollerinden yönet.",

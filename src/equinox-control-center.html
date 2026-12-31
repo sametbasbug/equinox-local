@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#eff2f8">
+  <meta name="theme-color" content="#f5f5f5">
   <title>Equinox Local Control Center</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/assets/control-center.css">
@@ -28,7 +28,7 @@
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M10 9v11"/></svg>
           <span>Control Center</span>
         </button>
-        <button class="nav-item workspace-tab" type="button" data-section="plugins" aria-label="Plugins" title="Plugins">
+        <button id="workspace-plugins" class="nav-item workspace-tab" type="button" data-section="plugins" aria-label="Plugins" title="Plugins">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3h6l3 3v6h-4a2 2 0 1 0 0 4h4v5h-6v-3a3 3 0 0 0-6 0v3H3v-6h3a3 3 0 0 0 0-6H3V3h5v3a2 2 0 1 0 4 0V3Z"/></svg><span>Plugins</span>
         </button>
       </nav>
@@ -72,11 +72,13 @@
     </header>
 
     <nav id="control-center-nav" class="local-navigation" aria-label="Control Center sections">
+      <h2 class="workspace-sidebar-heading">Control Center</h2>
       <button class="nav-item is-active" type="button" data-section="dashboard" aria-current="page" aria-label="Overview" title="Overview">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
         <span>Overview</span>
         <kbd class="nav-hotkey" aria-hidden="true">1</kbd>
       </button>
+      <p class="workspace-sidebar-group">Workspace</p>
       <button class="nav-item" type="button" data-section="projects" aria-label="Projects" title="Projects">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8V6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
         <span>Projects</span>
@@ -92,6 +94,7 @@
         <span>Browser</span>
         <kbd class="nav-hotkey" aria-hidden="true">4</kbd>
       </button>
+      <p class="workspace-sidebar-group">System</p>
       <button class="nav-item" type="button" data-section="activity" aria-label="Activity" title="Activity">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
         <span>Activity</span>
@@ -107,8 +110,14 @@
         <span>Services</span>
         <kbd class="nav-hotkey" aria-hidden="true">7</kbd>
       </button>
+    </nav>
+    <nav id="plugins-navigation" class="local-navigation" aria-label="Plugins" hidden>
+      <h2 class="workspace-sidebar-heading">Plugins</h2>
+      <button class="nav-item" type="button" data-section="plugins" aria-label="Catalog" title="Catalog">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11"/></svg><span>Catalog</span>
+      </button>
       <div id="plugin-navigation" class="plugin-navigation" hidden>
-        <p>Plugins</p>
+        <p class="workspace-sidebar-group">Connected plugins</p>
         <button class="nav-item" type="button" data-section="brain" aria-label="Equinox Brain" title="Equinox Brain">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 18V5a3 3 0 0 0-5.8-1A4 4 0 0 0 3 10a4 4 0 0 0 1 7 4 4 0 0 0 8 1Zm0 0V5a3 3 0 0 1 5.8-1A4 4 0 0 1 21 10a4 4 0 0 1-1 7 4 4 0 0 1-8 1ZM7 8h2m6 0h2M7 15h2m6 0h2"/></svg><span>Equinox Brain</span>
         </button>
@@ -124,10 +133,37 @@
         </div>
       </header>
       <div class="settings-body">
-        <section class="sidebar-preferences settings-preferences" aria-labelledby="settings-preferences-heading">
-          <h3 id="settings-preferences-heading">Preferences</h3>
+        <nav id="settings-nav" class="settings-nav" role="tablist" aria-label="Settings" aria-orientation="vertical">
+          <button id="settings-tab-general" class="settings-nav-item is-active" type="button" role="tab" aria-selected="true" aria-controls="settings-pane-general" tabindex="0" data-settings-section="general"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14M9 5v4m6 1v4m-5 1v4"/></svg><span>General</span></button>
+          <button id="settings-tab-appearance" class="settings-nav-item" type="button" role="tab" aria-selected="false" aria-controls="settings-pane-appearance" tabindex="-1" data-settings-section="appearance"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4a8 8 0 1 0 8 8c-2 1-4-1-4-3 0-1 1-3-1-4"/></svg><span>Appearance</span></button>
+          <button id="settings-tab-identity" class="settings-nav-item" type="button" role="tab" aria-selected="false" aria-controls="settings-pane-identity" tabindex="-1" data-settings-section="identity"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8m-7 7v-1c0-3 3-5 7-5s7 2 7 5v1"/></svg><span>Chat identity</span></button>
+          <button id="settings-tab-privacy" class="settings-nav-item" type="button" role="tab" aria-selected="false" aria-controls="settings-pane-privacy" tabindex="-1" data-settings-section="privacy"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6Z"/></svg><span>Privacy &amp; data</span></button>
+          <button id="settings-tab-runtime" class="settings-nav-item" type="button" role="tab" aria-selected="false" aria-controls="settings-pane-runtime" tabindex="-1" data-settings-section="runtime"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v12H4zM7 9l3 3-3 3m6 0h4"/></svg><span>Runtime controls</span></button>
+        </nav>
+        <div class="settings-content">
+          <section id="settings-pane-general" class="settings-pane" role="tabpanel" aria-labelledby="settings-tab-general" tabindex="0">
+            <h3 id="settings-preferences-heading">General</h3>
+          <label class="preference-row language-control">
+            <span class="settings-row-copy"><strong>Companion</strong><small>Choose the desktop companion character.</small></span>
+            <select id="companion-select" aria-label="Desktop companion character">
+              <option value="nyx">Nyx</option>
+              <option value="hemera">Hemera</option>
+              <option value="asteria">Asteria</option>
+              <option value="selene" selected>Selene</option>
+            </select>
+          </label>
+          <label class="preference-row language-control">
+            <span class="settings-row-copy"><strong>Language</strong><small>Language used throughout Equinox Local.</small></span>
+            <select id="language-select" aria-label="Control Center language">
+              <option value="en">English</option>
+              <option value="tr">Türkçe</option>
+            </select>
+          </label>
+          </section>
+          <section id="settings-pane-appearance" class="settings-pane" role="tabpanel" aria-labelledby="settings-tab-appearance" hidden tabindex="0">
+            <h3>Appearance</h3>
           <div class="preference-row">
-            <span>Appearance</span>
+            <span class="settings-row-copy"><strong>Theme</strong><small>Match your system or choose a fixed theme.</small></span>
             <div class="theme-switch" role="group" aria-label="Appearance">
               <button type="button" data-theme-value="system" class="theme-option is-active">System</button>
               <button type="button" data-theme-value="light" class="theme-option">Light</button>
@@ -135,7 +171,7 @@
             </div>
           </div>
           <div class="preference-row accent-preference">
-            <span id="accent-preference-label">Accent color</span>
+            <span id="accent-preference-label" class="settings-row-copy"><strong>Accent color</strong><small>Applied throughout Equinox Local.</small></span>
             <div class="accent-picker" role="group" aria-labelledby="accent-preference-label">
               <button type="button" class="accent-swatch" data-chat-accent="#8B6CF0" aria-label="Violet" title="Violet"></button>
               <button type="button" class="accent-swatch" data-chat-accent="#D956B5" aria-label="Fuchsia" title="Fuchsia"></button>
@@ -148,36 +184,16 @@
             </div>
           </div>
           <div class="preference-row">
-            <span>Assistant home</span>
+            <span class="settings-row-copy"><strong>Assistant home</strong><small>Show your agent portrait or a text-only welcome.</small></span>
             <div class="theme-switch assistant-home-switch" role="group" aria-label="Assistant home">
               <button type="button" data-assistant-home="portrait" class="theme-option is-active" aria-pressed="true">Portrait</button>
               <button type="button" data-assistant-home="type" class="theme-option" aria-pressed="false">Typography</button>
             </div>
           </div>
-          <div class="command-history-preference">
-            <label><input id="command-history-enabled" type="checkbox"> <span>Keep local command history</span></label>
-            <p>Commands and outputs are saved locally without encryption for up to 30 days.</p>
-            <div class="command-history-actions"><small id="command-history-status" role="status"></small><button id="command-history-clear" class="button secondary compact" type="button">Clear saved history</button></div>
-          </div>
-          <label class="preference-row language-control">
-            <span>Companion</span>
-            <select id="companion-select" aria-label="Desktop companion character">
-              <option value="nyx">Nyx</option>
-              <option value="hemera">Hemera</option>
-              <option value="asteria">Asteria</option>
-              <option value="selene" selected>Selene</option>
-            </select>
-          </label>
-          <label class="preference-row language-control">
-            <span>Language</span>
-            <select id="language-select" aria-label="Control Center language">
-              <option value="en">English</option>
-              <option value="tr">Türkçe</option>
-            </select>
-          </label>
-        </section>
-        <section class="settings-section settings-profile" aria-labelledby="settings-profile-heading">
-          <h3 id="settings-profile-heading">Chat identity</h3>
+          </section>
+          <section id="settings-pane-identity" class="settings-pane" role="tabpanel" aria-labelledby="settings-tab-identity" hidden tabindex="0">
+            <h3 id="settings-profile-heading">Chat identity</h3>
+        <div class="settings-profile">
           <div class="chat-identity-settings">
             <div id="chat-agent-preview" class="chat-agent-preview" role="img" aria-label="Agent avatar">A</div>
             <div class="chat-identity-fields">
@@ -191,10 +207,18 @@
           </div>
           <p class="card-copy">Your profile picture comes from ChatGPT. Choose a local portrait for your agent.</p>
           <p id="chat-identity-feedback" class="card-copy" role="status"></p>
-        </section>
-        <section class="settings-section settings-runtime" aria-labelledby="settings-runtime-heading">
-          <h3 id="settings-runtime-heading">Runtime controls</h3>
-          <div class="settings-actions"><button id="refresh-button" class="button secondary compact" type="button">Refresh</button><button id="restart-runtime-button" class="button secondary compact" type="button" disabled>Restart</button><button id="chat-microphone-button" class="button secondary compact" type="button" hidden>Microphone access</button></div>
+        </div>
+          </section>
+          <section id="settings-pane-privacy" class="settings-pane" role="tabpanel" aria-labelledby="settings-tab-privacy" hidden tabindex="0">
+            <h3>Privacy &amp; data</h3>
+          <div class="command-history-preference">
+            <label class="toggle-field compact-toggle"><div><span>Keep local command history</span><small>Commands and outputs are saved locally without encryption for up to 30 days.</small></div><input id="command-history-enabled" type="checkbox" role="switch"></label>
+            <div class="command-history-actions"><small id="command-history-status" role="status"></small><button id="command-history-clear" class="button secondary compact" type="button">Clear saved history</button></div>
+          </div>
+          </section>
+          <section id="settings-pane-runtime" class="settings-pane" role="tabpanel" aria-labelledby="settings-tab-runtime" hidden tabindex="0">
+            <h3 id="settings-runtime-heading">Runtime controls</h3>
+        <div class="settings-runtime">
           <div class="settings-runtime-footer">
             <div class="sidebar-health">
               <span id="sidebar-health-dot" class="status-dot is-neutral" aria-hidden="true"></span>
@@ -204,7 +228,10 @@
               </div>
             </div>
           </div>
-        </section>
+          <div class="settings-actions"><button id="refresh-button" class="button secondary compact" type="button">Refresh</button><button id="restart-runtime-button" class="button secondary compact" type="button" disabled>Restart</button><button id="chat-microphone-button" class="button secondary compact" type="button" hidden>Microphone access</button></div>
+        </div>
+          </section>
+        </div>
       </div>
     </dialog>
 
@@ -241,6 +268,7 @@
 
     <main class="main-panel" id="main-content" tabindex="-1">
       <header class="topbar">
+        <button id="local-sidebar-toggle" class="rail-button" type="button" aria-label="Hide navigation" title="Hide navigation" aria-expanded="true" aria-controls="control-center-nav"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14"/></svg></button>
         <div class="page-heading">
           <h2 id="section-title">Overview</h2>
           <p id="section-summary" class="page-summary" hidden></p>
@@ -1286,7 +1314,6 @@
       </section>
 
       <section id="section-plugins" class="page-section" aria-labelledby="section-title" hidden>
-        <p class="plugins-description">Manage connected tools, skills and shared memory.</p>
         <div class="plugin-catalog-grid">
           <article class="plugin-card brain-catalog-card">
             <div class="plugin-card-header">
@@ -1305,15 +1332,15 @@
               <div class="plugin-availability" id="brain-install-note">Requires Python 3.11 or newer.</div>
               <button id="brain-connect" class="button secondary" type="button" disabled>Connect existing</button>
               <button id="brain-install" class="button primary" type="button" disabled>Install</button>
-              <button id="brain-settings" class="button primary" type="button" data-jump-section="brain" hidden>Settings</button>
+              <button id="brain-settings" class="button primary" type="button" data-jump-section="brain" hidden>Manage Brain</button>
             </div>
           </article>
         <section class="plugin-card skills-library connector-refresh-card" aria-labelledby="connector-refresh-heading">
           <div class="plugin-card-header">
             <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M4.6 10a8 8 0 0 1 13-4l2.4 6M4 12l2.4 6a8 8 0 0 0 13-4"/></svg></div>
             <div class="plugin-identity"><h3 id="connector-refresh-heading">ChatGPT connector refresh</h3><p>Keep your development connector up to date.</p></div>
+            <div class="plugin-status-line"><span id="connector-refresh-state" class="badge neutral"></span><button id="connector-refresh-reload" class="button secondary compact" type="button">Refresh status</button></div>
           </div>
-          <div class="plugin-status-line"><span id="connector-refresh-state" class="badge neutral"></span><button id="connector-refresh-reload" class="button secondary compact" type="button">Refresh status</button></div>
           <p id="connector-refresh-note" class="panel-note" role="status"></p>
           <div id="connector-refresh-binding" class="plugin-meta" hidden><span id="connector-refresh-name"></span><span id="connector-refresh-context-value"></span></div>
           <details id="connector-refresh-meta" class="connector-refresh-technical" hidden><summary>Technical details</summary><dl class="skills-provenance"><dt>Published metadata SHA-256</dt><dd id="connector-refresh-publication"></dd><dt>Local baseline SHA-256</dt><dd id="connector-refresh-confirmed"></dd></dl></details>
@@ -1331,11 +1358,11 @@
             <div class="plugin-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7m-7 4h5"/></svg></div>
             <div class="plugin-identity"><h3 id="skills-heading">Skills</h3><p>Reusable local skill packages for your agents.</p></div>
             <button id="skills-refresh" class="button secondary compact" type="button">Refresh</button>
+            <div class="plugin-skill-actions"><button id="skills-import" class="button primary compact" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>Import skill</span></button></div>
           </div>
           <p id="skills-status" class="panel-note" role="status"></p>
           <div id="skills-list" class="skills-list"></div>
           <p class="panel-note plugin-skills-note">Skill packages include SKILL.md and companion files. Scripts are never executed automatically. Skills do not grant tool permissions.</p>
-          <div class="plugin-skill-actions"><button id="skills-import" class="button primary compact" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>Import skill</span></button></div>
           <section id="skills-preview" class="skills-preview" hidden aria-labelledby="skills-preview-heading">
             <div class="skills-header"><h4 id="skills-preview-heading">Review skill</h4><button id="skills-close" class="button secondary compact" type="button">Close</button></div>
             <div class="skills-fields"><label class="field"><span>Skill name</span><input id="skills-name" maxlength="100" autocomplete="off"></label><label class="field"><span>Project scope</span><select id="skills-project"></select></label></div>
@@ -1352,7 +1379,7 @@
       </section>
       <section id="section-brain" class="page-section" aria-labelledby="section-title" hidden>
         <article class="panel-card brain-settings-card">
-          <div class="plugin-card-header brain-settings-header"><div class="plugin-identity"><h3>Equinox Brain</h3><p>Powered by Avenox Beyin</p></div><div class="brain-header-controls"><span id="brain-settings-status" class="badge neutral">Checking</span><button id="brain-sync" class="button secondary" type="button" disabled>Refresh index</button><button id="brain-update-review" class="button secondary" type="button" disabled>Check for updates</button></div></div>
+          <div class="plugin-card-header brain-settings-header"><div class="plugin-identity"><p>Powered by Avenox Beyin</p></div><div class="brain-header-controls"><span id="brain-settings-status" class="badge neutral">Checking</span><button id="brain-sync" class="button secondary" type="button" disabled>Refresh index</button><button id="brain-update-review" class="button secondary" type="button" disabled>Check for updates</button></div></div>
           <dl class="brain-settings-details"><div><dt>Memory vault</dt><dd id="brain-vault-path">—</dd></div><div><dt>Installed vault version</dt><dd id="brain-engine-version">—</dd></div><div><dt>Reviewed engine version</dt><dd id="brain-reviewed-version">—</dd><p id="brain-update-status" class="brain-version-status" role="status">Checking…</p><p id="brain-upstream-version" class="brain-version-status" hidden></p></div></dl>
           <div class="brain-access-panel"><div><h4>Agent memory search</h4><p>Allow ChatGPT through Equinox Local to receive public and internal memory matches. Private and untrusted notes are excluded. Enabling prepares the verified local engine and refreshes the index.</p></div><button id="brain-access" class="button secondary" type="button" disabled>Enable search</button></div>
           <p id="brain-compatibility" class="panel-note" hidden>This vault version or index binding is not yet supported. Your existing vault is unchanged.</p>
