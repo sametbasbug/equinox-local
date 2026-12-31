@@ -478,15 +478,15 @@ function pageSettings(input) {
                 continue;
             }
             const name = display(heads[0]);
-            if (!name || !safeOption(name))
-                continue;
+            if (!name)
+                continue; // read-only action name, never an executable command
             const keyNodes = shown(row, "kbd").filter(outsideNav);
             if (keyNodes.length > 12) {
                 stats.ambiguous++;
                 continue;
             }
             const keys = keyNodes.map(node => bounded(display(node), 32));
-            if (keys.some(key => !key || !safeOption(key))) {
+            if (keys.some(key => !key || !/[\p{L}\p{N}\p{S}\p{P}]/u.test(key))) {
                 stats.ambiguous++;
                 continue;
             }

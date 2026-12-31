@@ -388,11 +388,11 @@ function pageSettings(input:PageInput):PageResult {
       const heads=shown(row,'h3,[role="heading"][aria-level="3"]').filter(outsideNav);
       if(heads.length!==1){stats.ambiguous++;continue;}
       const name=display(heads[0]!);
-      if(!name||!safeOption(name))continue;
+      if(!name)continue; // read-only action name, never an executable command
       const keyNodes=shown(row,"kbd").filter(outsideNav);
       if(keyNodes.length>12){stats.ambiguous++;continue;}
       const keys=keyNodes.map(node=>bounded(display(node),32));
-      if(keys.some(key=>!key||!safeOption(key))){stats.ambiguous++;continue;}
+      if(keys.some(key=>!key||!/[\p{L}\p{N}\p{S}\p{P}]/u.test(key))){stats.ambiguous++;continue;}
       if(keys.length){stats.keys++;proposed.push({name,detail:keys.join(" + ")});}
       else{
         const create=shown(row,'button,[role="button"]').filter(node=>["Create","Create shortcut","Oluştur","Kısayol oluştur"].includes(label(node)));
