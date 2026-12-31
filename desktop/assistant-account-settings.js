@@ -1154,9 +1154,9 @@ function pageSettings(input) {
     // cluster. No link, internal app ID, permission value or other row text
     // enters the receipt. There is intentionally no navigation or mutation.
     function pluginCatalogEvidence() {
-        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0, headingRows: 0, markedRows: 0, uniqueTextRows: 0, linkTextRows: 0, linkAriaRows: 0, linkLinkedRows: 0, siblingNamed: 0, ambiguousTitles: 0, primaryTitle: 0 };
+        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0, headingRows: 0, markedRows: 0, uniqueTextRows: 0, linkTextRows: 0, linkAriaRows: 0, linkLinkedRows: 0, siblingNamed: 0, ambiguousTitles: 0, primaryTitle: 0, primaryCandidates: 0, primaryDescriptions: 0, primaryPairs: 0, primaryName: 0, primaryPart: 0, primaryDetail: 0, primaryAll: 0 };
         let names = [];
-        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}; primaryTitle=${counts.primaryTitle}` });
+        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}; primaryTitle=${counts.primaryTitle}; primaryGates=${counts.primaryCandidates}/${counts.primaryDescriptions}/${counts.primaryPairs}/${counts.primaryName}/${counts.primaryPart}/${counts.primaryDetail}/${counts.primaryAll}` });
         if (category !== "Plugins" || popup || !visible(heading) || !navRoot)
             return diagnostic();
         // First prove actual visible exact source-known settings links outside
@@ -1325,12 +1325,23 @@ function pageSettings(input) {
                                 const primaryTitle = (link, row) => {
                                     const candidates = shown(link, 'div.text-default.font-medium.break-words').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
                                     const descriptions = shown(link, 'div.text-xs.leading-4.text-secondary').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
+                                    counts.primaryCandidates += candidates.length;
+                                    counts.primaryDescriptions += descriptions.length;
                                     if (!candidates.length)
                                         return { status: "absent" };
                                     if (candidates.length !== 1 || descriptions.length !== 1 || candidates[0].parentElement !== descriptions[0].parentElement || candidates[0].contains(descriptions[0]) || descriptions[0].contains(candidates[0]))
                                         return { status: "conflict" };
+                                    counts.primaryPairs++;
                                     const node = candidates[0], description = descriptions[0], name = appName(display(node)), parts = renderedParts(node, row);
                                     const detail = renderedParts(description, row), all = renderedParts(link, row);
+                                    if (name)
+                                        counts.primaryName++;
+                                    if (name && parts?.length === 1 && parts[0] === name)
+                                        counts.primaryPart++;
+                                    if (detail?.some(Boolean))
+                                        counts.primaryDetail++;
+                                    if (all && name && all.filter(x => x === name).length === 1 && !all.some(p => p && p !== name && !detail?.includes(p)))
+                                        counts.primaryAll++;
                                     if (!name || !parts || parts.length !== 1 || parts[0] !== name || !detail || !detail.some(Boolean) || !all || all.filter(x => x === name).length !== 1 || all.some(p => p && p !== name && !detail.includes(p)))
                                         return { status: "conflict" };
                                     for (const attr of ["aria-label", "title"]) {
