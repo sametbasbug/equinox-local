@@ -906,6 +906,78 @@ function providerOperation(input) {
     if (!world.__equinoxAssistantHydration || world.__equinoxAssistantHydration.route !== originRoute)
         world.__equinoxAssistantHydration = { route: originRoute, since: Date.now(), lastWorking: 0 };
     const hydration = world.__equinoxAssistantHydration;
+    if (world.__equinoxAssistantOwnedHint && (world.__equinoxAssistantOwnedHint.document !== docNonce ||
+        world.__equinoxAssistantOwnedHint.route !== originRoute || !world.__equinoxAssistantOwnedHint.node.isConnected)) {
+        delete world.__equinoxAssistantOwnedHint;
+        delete world.__equinoxAssistantHintInsertion;
+    }
+    // The only out-of-text object admitted by this path is the exact known
+    // pill. Ordinary ProseMirror paragraphs/spans/formatting remain valid.
+    const editorObjectSelector = 'a,area,img,picture,video,audio,source,track,canvas,svg,math,iframe,object,embed,portal,details,summary,button,input,textarea,select,option,label,form,fieldset,dialog,[href],[src],[srcset],[contenteditable],[tabindex],[draggable="true"],[popover],[role]:not([role="none"]):not([role="presentation"]),[data-inline-selection-pill],[app-mention-name]';
+    const editorHasObjects = (composer, except) => all(composer, editorObjectSelector).some(element => element !== except && !except?.contains(element));
+    const emptyEditor = (composer) => !(composer.textContent ?? "").replace(/[\s\u200b]/gu, "") && !exactText(composer).replace(/[\s\u200b]/gu, "") && !editorHasObjects(composer);
+    const knownHint = (composer) => {
+        const marks = all(composer, '[data-inline-selection-pill],[app-mention-name]');
+        if (marks.length !== 1 || !(marks[0] instanceof HTMLElement))
+            return null;
+        const node = marks[0], kind = node.getAttribute("data-system-hint-type"), name = node.getAttribute("data-system-hint-label") ?? "";
+        if (!node.hasAttribute("data-inline-selection-pill") || node.hasAttribute("app-mention-name") ||
+            node.getAttribute("data-prompt-link-href") !== "chatgpt-system-hint://" + kind || !visible(node))
+            return null;
+        const mode = kind === "search" && /^(?:Web search|Web araması)$/iu.test(name) ? "web-search" :
+            kind === "picture_v2" && /^(?:Create image|Görsel oluştur)$/iu.test(name) ? "image" : null;
+        if (!mode)
+            return null;
+        if (editorHasObjects(composer, node))
+            return null;
+        return { kind: kind === "search" ? "search" : "picture_v2", label: name, mode, node, composer };
+    };
+    const hintPlain = (hint) => {
+        if (!hint.node.isConnected || !hint.composer.contains(hint.node) || editorHasObjects(hint.composer, hint.node))
+            return null;
+        const clone = hint.composer.cloneNode(true);
+        const marks = all(clone, '[data-inline-selection-pill],[app-mention-name]');
+        if (marks.length !== 1 || marks[0].getAttribute("data-system-hint-type") !== hint.kind ||
+            marks[0].getAttribute("data-system-hint-label") !== hint.label ||
+            marks[0].getAttribute("data-prompt-link-href") !== "chatgpt-system-hint://" + hint.kind)
+            return null;
+        marks[0].remove();
+        if (editorHasObjects(clone))
+            return null;
+        return clone.textContent ?? "";
+    };
+    const hintOnly = (hint) => { const plain = hintPlain(hint); return plain !== null && !plain.replace(/[\s\u200b]/gu, ""); };
+    const owningHint = (hint) => {
+        const owner = world.__equinoxAssistantOwnedHint;
+        return hint && owner && owner.document === docNonce && owner.route === originRoute && owner.composer === hint.composer &&
+            owner.node === hint.node && owner.kind === hint.kind && owner.label === hint.label ? owner : null;
+    };
+    const admitHint = (hint, session) => {
+        if (!hintOnly(hint))
+            return false;
+        world.__equinoxAssistantOwnedHint = { ...hint, document: docNonce, route: originRoute, session };
+        delete world.__equinoxAssistantHintInsertion;
+        return true;
+    };
+    const hintFromForm = (form) => {
+        if (!form || !form.matches('form[data-chatgpt-composer]:not([data-logged-out])') ||
+            form.querySelector(attachmentSelector) || all(form, 'input[type="file"]').some(node => Boolean(node.files?.length)))
+            return null;
+        const editors = shown(form, '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+        return editors.length === 1 && editors[0] instanceof HTMLElement ? knownHint(editors[0]) : null;
+    };
+    const sameDraft = (owner, text, baselineVisible, baselinePlain) => {
+        const actual = knownHint(owner.composer);
+        if (owningHint(actual) !== owner)
+            return false;
+        const rendered = exactText(owner.composer), plain = hintPlain(owner);
+        // The provider may insert one normal separator around an inline pill.
+        // Both independently observed visible text and the clone's text after
+        // removing the exact marker must agree with the explicit native draft.
+        const visibleMatches = ["", " ", "\n"].some(sep => rendered === baselineVisible + sep + text);
+        const withoutNewlines = (value) => value.replace(/\r?\n/gu, "");
+        return plain !== null && visibleMatches && ["", " ", "\n"].some(sep => withoutNewlines(plain) === withoutNewlines(baselinePlain + sep + text));
+    };
     const transientReasons = new Set(["composer-unavailable", "workspace-unavailable", "generation-ambiguous", "send-ambiguous", "turn-ambiguous", "turn-unavailable", "history-unavailable", "response-unavailable"]);
     const readiness = () => {
         const route = routeOf(location.href);
@@ -928,7 +1000,7 @@ function providerOperation(input) {
         const composer = editorNodes[0];
         const stops = stopButtons(form);
         const working = stops?.length === 1;
-        const dirtyText = Boolean((composer.textContent || "").trim() || exactText(composer).trim() || composer.querySelector('img,[contenteditable="false"]'));
+        const dirtyText = !emptyEditor(composer);
         const attachment = Boolean(form.querySelector(attachmentSelector) || all(form, 'input[type="file"]').some(node => Boolean(node.files?.length)));
         const dirty = dirtyText || attachment;
         const popup = modalReason() ?? (outsideEditor(form, composer) ? "provider-outside-editor" : null);
@@ -973,6 +1045,7 @@ function providerOperation(input) {
             const forms = shown(document, 'form[data-chatgpt-composer]:not([data-logged-out])');
             if (forms.length !== 1 || !mode)
                 return null;
+            const hint = hintFromForm(forms[0]);
             const controls = boundedShown(forms[0], 'button,[role="button"],[role="switch"]', 128);
             if (!controls)
                 return null;
@@ -990,7 +1063,7 @@ function providerOperation(input) {
             const item = removals[0];
             const remove = item?.node instanceof HTMLElement && safeToolAction(item.node) && !item.node.matches(":disabled") && item.node.getAttribute("aria-disabled") !== "true" &&
                 !(item.node instanceof HTMLButtonElement && item.node.disabled) ? item.node : null;
-            return { selected: matches.length > 0, remove };
+            return { selected: matches.length > 0 || Boolean(hint && hint.mode === mode && hintOnly(hint)), remove };
         };
         const modeInComposer = (mode) => modeEvidence(mode)?.selected === true;
         const same = Boolean(current && current.route === originRoute && current.session === request.session && current.kind === request.kind);
@@ -1275,7 +1348,13 @@ function providerOperation(input) {
             const modes = ["web-search", "deep-research", "image", "study"];
             const removals = request.kind === "files" ? modes.flatMap(mode => {
                 const remove = modeEvidence(mode)?.remove;
-                return remove ? [{ mode, node: remove, label: tidy(label(remove), 120) }] : [];
+                if (remove)
+                    return [{ mode, node: remove, label: tidy(label(remove), 120) }];
+                const hint = hintFromForm(anchor.closest('form[data-chatgpt-composer]'));
+                // The user can explicitly remove a sole, exact provider hint even
+                // if it persisted from another tab. Never offer deletion of text,
+                // unknown markers, attachments or an unrelated provider draft.
+                return hint?.mode === mode && hintOnly(hint) ? [{ mode, node: hint.node, label: "Remove " + hint.label, hint }] : [];
             }) : [];
             const state = { route: originRoute, session: request.session, kind: request.kind, anchor, triggerIdentity: triggerIdentity(anchor), ...(request.kind === "files" ? { activeModes: modes.filter(modeInComposer), removals } : {}) };
             world.__equinoxAssistantNativeMenu = state;
@@ -1303,7 +1382,59 @@ function providerOperation(input) {
                 return result({ status: "refused" });
             const admitted = current.removals?.find(row => row.mode === intent.mode);
             const observed = modeEvidence(intent.mode);
-            if (!admitted || !observed?.selected || observed.remove !== admitted.node || tidy(label(admitted.node), 120) !== admitted.label)
+            if (!admitted || !observed?.selected)
+                return result({ status: "refused" });
+            if (admitted.hint) {
+                const original = admitted.hint, form = current.anchor.closest('form[data-chatgpt-composer]');
+                const fresh = hintFromForm(form);
+                if (!fresh || fresh.node !== original.node || fresh.composer !== original.composer || fresh.kind !== original.kind || fresh.label !== original.label || !hintOnly(fresh))
+                    return result({ status: "refused" });
+                const removalContext = () => {
+                    if (!form || !form.isConnected || routeOf(location.href) !== originRoute || Date.now() >= input.expiresAt ||
+                        menus().length || modalReason() || current.anchor.getAttribute("aria-expanded") === "true" || outsideEditor(form, fresh.composer))
+                        return false;
+                    const forms = shown(document, 'form[data-chatgpt-composer]');
+                    if (forms.length !== 1 || forms[0] !== form || form.hasAttribute("data-logged-out") || stopButtons(form)?.length !== 0)
+                        return false;
+                    const sidebar = document.querySelector("#app-shell-sidebar"), owner = transcriptOwner(originRoute);
+                    if (!sidebar)
+                        return false;
+                    if (owner.scope)
+                        return !currentPairApproval(owner.scope) && !outerLayoutApproval(owner.scope, form, sidebar);
+                    const potential = boundedShown(document, 'button,[role="button"],[role="menuitem"],[data-testid*="approval"],iframe', 4096);
+                    return Boolean(potential && !potential.some(node => node.tagName === "IFRAME" || node.matches('[data-testid*="approval"]') || approvalLabel.test(label(node))));
+                };
+                if (!removalContext())
+                    return result({ status: "refused" });
+                fresh.composer.focus();
+                const focused = hintFromForm(form), selection = document.getSelection();
+                if (!removalContext() || document.activeElement !== fresh.composer || !focused || focused.node !== fresh.node || focused.composer !== fresh.composer || !hintOnly(focused) || !selection)
+                    return result({ status: "refused" });
+                // Select ONLY the admitted physical pill, not arbitrary draft text.
+                // Standard browser editing produces the provider editor transaction.
+                const exact = document.createRange();
+                exact.selectNode(focused.node);
+                selection.removeAllRanges();
+                selection.addRange(exact);
+                if (selection.rangeCount !== 1 || selection.getRangeAt(0).startContainer !== exact.startContainer ||
+                    selection.getRangeAt(0).endContainer !== exact.endContainer || selection.getRangeAt(0).startOffset !== exact.startOffset ||
+                    selection.getRangeAt(0).endOffset !== exact.endOffset)
+                    return result({ status: "refused" });
+                const dispatchHint = hintFromForm(form);
+                if (!removalContext() || document.activeElement !== fresh.composer || !dispatchHint || dispatchHint.node !== fresh.node || dispatchHint.composer !== fresh.composer || !hintOnly(dispatchHint))
+                    return result({ status: "refused" });
+                delete current.removeIntent;
+                current.removedMode = intent.mode;
+                try {
+                    if (!document.execCommand("delete", false))
+                        return result({ status: "waiting", reason: "native-menu-remove-unconfirmed" });
+                }
+                catch {
+                    return result({ status: "waiting", reason: "native-menu-remove-unconfirmed" });
+                }
+                return result({ status: "dispatched" });
+            }
+            if (observed.remove !== admitted.node || tidy(label(admitted.node), 120) !== admitted.label)
                 return result({ status: "refused" });
             delete current.removeIntent;
             current.removedMode = intent.mode;
@@ -1312,9 +1443,28 @@ function providerOperation(input) {
         }
         if (!popup) {
             if (!menus().length && !modalReason() && !shown(document, '[data-state="open"][data-side],[data-state="open"][data-align]').length && (current.anchor.isConnected && current.anchor.getAttribute("aria-expanded") !== "true" ||
-                current.ownedPopup && !current.ownedPopup.isConnected))
-                return result({ status: "closed", ...(canRetryTrigger(current) ? { reason: "native-menu-trigger-click-required" } : {}), ...(current.toolIntent ? { toolSelected: modeInComposer(current.toolIntent) } : {}),
-                    ...(current.removedMode ? { toolAbsent: modeEvidence(current.removedMode)?.selected === false } : {}) });
+                current.ownedPopup && !current.ownedPopup.isConnected)) {
+                let selected = current.toolIntent ? modeInComposer(current.toolIntent) : false;
+                if (current.toolIntent === "web-search" || current.toolIntent === "image") {
+                    const hint = hintFromForm(current.anchor.closest('form[data-chatgpt-composer]'));
+                    if (hint?.mode === current.toolIntent && hintOnly(hint))
+                        selected = admitHint(hint, current.session);
+                    else
+                        selected = false;
+                }
+                let absent = current.removedMode ? modeEvidence(current.removedMode)?.selected === false : false;
+                const removed = current.removals?.find(item => item.mode === current.removedMode)?.hint;
+                if (removed) {
+                    // A mutated/unknown replacement marker must never be counted as
+                    // successful removal. Require the same editor now genuinely empty.
+                    const { composer } = removed, form = current.anchor.closest('form[data-chatgpt-composer]:not([data-logged-out])');
+                    absent = Boolean(form && form.contains(composer) && visible(composer) && !removed.node.isConnected &&
+                        emptyEditor(composer) &&
+                        !form.querySelector(attachmentSelector) && !all(form, 'input[type="file"]').some(node => Boolean(node.files?.length)));
+                }
+                return result({ status: "closed", ...(canRetryTrigger(current) ? { reason: "native-menu-trigger-click-required" } : {}), ...(current.toolIntent ? { toolSelected: selected } : {}),
+                    ...(current.removedMode ? { toolAbsent: absent } : {}) });
+            }
             return result({ status: "waiting", reason: popupDiagnostic(current) });
         }
         if (request.operation === "status")
@@ -1620,7 +1770,10 @@ function providerOperation(input) {
                     // The owned composer may be temporarily inert while its popup is
                     // open. The admitted exact removal button will be revalidated after
                     // closing the popup, not clicked through inert DOM.
-                    if (remove.node.isConnected && remove.label && tidy(label(remove.node), 120) === remove.label)
+                    const sameHint = remove.hint && remove.hint.node === remove.node && remove.hint.composer.contains(remove.node) &&
+                        remove.node.getAttribute("data-system-hint-type") === remove.hint.kind && remove.node.getAttribute("data-system-hint-label") === remove.hint.label &&
+                        remove.node.getAttribute("data-prompt-link-href") === "chatgpt-system-hint://" + remove.hint.kind;
+                    if (remove.node.isConnected && remove.label && (sameHint || !remove.hint && tidy(label(remove.node), 120) === remove.label))
                         rows.push({ node: remove.node, removeMode: remove.mode, item: { id: "remove-mode:" + remove.mode, label: remove.label, kind: "choice", disabled: false } });
                 }
         }
@@ -1646,8 +1799,14 @@ function providerOperation(input) {
             return result({ status: "refused" });
         const row = target[0];
         delete current.last;
-        if (row.item.selected)
+        if (row.item.selected) {
+            if (request.kind === "files") {
+                const mode = toolModeName(row.item.label);
+                if (mode)
+                    current.toolIntent = mode;
+            }
             return result({ status: "open", fingerprint: fingerprints, items: rows.map(x => x.item), ...(row.value !== undefined ? { current: row.value, target: row.value } : {}) });
+        }
         if (row.value !== undefined) {
             const value = sliderPosition(row.node)?.value;
             if (value === undefined || !Number.isInteger(value) || value === row.value)
@@ -1694,6 +1853,14 @@ function providerOperation(input) {
             const mode = toolModeName(row.item.label);
             if (!mode || !safeToolAction(row.node) || isDisabled(row.node))
                 return result({ status: "refused" });
+            if (mode === "web-search" || mode === "image") {
+                const form = current.anchor.closest('form[data-chatgpt-composer]:not([data-logged-out])');
+                const editors = form ? all(form, '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]') : [];
+                const editor = editors.length === 1 && editors[0] instanceof HTMLElement ? editors[0] : null;
+                if (!form || !editor || !emptyEditor(editor) ||
+                    form.querySelector(attachmentSelector) || all(form, 'input[type="file"]').some(node => Boolean(node.files?.length)))
+                    return result({ status: "refused", reason: "native-menu-existing-provider-draft" });
+            }
             current.toolIntent = mode;
             if (row.node instanceof HTMLButtonElement || row.node.getAttribute("role") === "option" ||
                 row.node.tabIndex >= 0 && row.node.matches('[data-mention-item-id],[data-mention-item],[data-mention-item-kind]'))
@@ -1714,7 +1881,7 @@ function providerOperation(input) {
         paintedUnsupportedMemo = new WeakMap();
         const route = routeOf(location.href);
         const result = { observation: base("loading", "provider-loading", route), composer: null, send: null,
-            stop: null, links: new Map(), attachment: false, draft: false, activeInteractive: false, latestText: null };
+            stop: null, links: new Map(), attachment: false, draft: false, activeInteractive: false, latestText: null, knownHint: null, ownedHint: null };
         const fallback = (reason, detail = reason) => {
             const transient = transientReasons.has(reason) && (Date.now() - hydration.since < 6000 || Date.now() - hydration.lastWorking < 2000);
             result.observation = { ...base(transient ? "loading" : "provider", transient ? "provider-hydrating" : reason, route), eligibilityReason: detail };
@@ -1739,7 +1906,10 @@ function providerOperation(input) {
         // inspected. Never return a provider draft or any staged file metadata.
         result.attachment = Boolean(form.querySelector(attachmentSelector)) ||
             all(form, 'input[type="file"]').some(n => Boolean(n.files?.length));
-        result.draft = Boolean((composer.textContent || "").trim() || exactText(composer).trim() || composer.querySelector('img,[contenteditable="false"]'));
+        const hint = result.attachment ? null : knownHint(composer);
+        result.knownHint = hint;
+        result.ownedHint = owningHint(hint);
+        result.draft = hint ? !hintOnly(hint) : !emptyEditor(composer);
         const popup = modalReason() ?? (outsideEditor(form, composer) ? "provider-outside-editor" : null);
         if (popup)
             return fallback("provider-controls", popup);
@@ -2343,7 +2513,7 @@ function providerOperation(input) {
                 break;
         }
         const availableConversations = conversations;
-        const identity = JSON.stringify([docNonce, route, lastTurn, lastUser, messages.at(-1)?.id ?? null, working]);
+        const identity = JSON.stringify([docNonce, route, lastTurn, lastUser, messages.at(-1)?.id ?? null, working, result.ownedHint?.session ?? null]);
         const dirty = result.draft || result.attachment;
         const unresolved = observedApproval ?? currentPairApproval(transcript) ?? layoutApproval;
         // A known opaque interactive island may require the real pane while it
@@ -2362,8 +2532,8 @@ function providerOperation(input) {
         if (layoutApproval)
             result.latestText = null;
         result.observation = { status, route, identity: layoutApproval ? null : identity, lastUser: layoutApproval ? null : lastUser, title: (document.title || "ChatGPT").trim().slice(0, 200), working,
-            canSend: status === "ready" && !working && Boolean(result.send || buttons.filter(button => button.matches('[data-composer-body] button.bg-composer-primary') && voiceLabel.test(label(button))).length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
-            messages, conversations: availableConversations, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(activeInteractive ? { reason: "active-interactive" } : dirty ? { reason: "provider-draft" } : complex ? { reason: "rich-content" } : {}) };
+            canSend: status === "ready" && !working && (!result.knownHint || Boolean(result.ownedHint)) && Boolean(result.send || buttons.filter(button => button.matches('[data-composer-body] button.bg-composer-primary') && voiceLabel.test(label(button))).length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
+            messages, conversations: availableConversations, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(result.knownHint ? { toolLabel: result.knownHint.label, toolOwned: Boolean(result.ownedHint) } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(activeInteractive ? { reason: "active-interactive" } : dirty ? { reason: "provider-draft" } : complex ? { reason: "rich-content" } : {}) };
         return result;
     }
     const project = (state) => ({ observation: state.observation, latestText: state.latestText, draft: state.draft || state.attachment, documentNonce: docNonce });
@@ -2379,8 +2549,12 @@ function providerOperation(input) {
     if (action.kind === "send" && input.phase === "click") {
         // An explicit second phase sees only the exact draft inserted by the
         // immediately preceding phase, in the same document and turn.
+        const insertion = world.__equinoxAssistantHintInsertion;
+        const exactDraft = initial.knownHint ? Boolean(initial.ownedHint && insertion && insertion.owner === initial.ownedHint && insertion.text === action.text &&
+            sameDraft(initial.ownedHint, action.text, insertion.baselineVisible, insertion.baselinePlain)) :
+            Boolean(initial.composer && exactText(initial.composer) === action.text);
         if (before.reason !== "provider-draft" || !initial.composer || initial.attachment || initial.activeInteractive ||
-            !initial.draft || exactText(initial.composer) !== action.text ||
+            !initial.draft || !exactDraft ||
             document.activeElement !== initial.composer)
             return receipt("uncertain", "provider-draft-changed");
         if (!initial.send || !enabled(initial.send) || !controlShown(initial.send))
@@ -2393,6 +2567,7 @@ function providerOperation(input) {
             world.__equinoxAssistantAliasAdmission = { document: docNonce, expiresAt: Date.now() + 15000, expectedText: action.text,
                 ...(alias?.startsWith("local-chatgpt:") ? { alias } : {}) };
         }
+        delete world.__equinoxAssistantHintInsertion;
         initial.send.click(); // Exactly one dispatch. Never retry an ambiguous click.
         return stage("clicked");
     }
@@ -2434,6 +2609,29 @@ function providerOperation(input) {
         return receipt("refused", "composer-changed");
     // The browser editing command updates the genuine ProseMirror
     // transaction. No synthetic HTML or provider framework state.
+    const owner = focused.ownedHint;
+    let baselineVisible = "", baselinePlain = "";
+    if (focused.knownHint) {
+        if (!owner || owner !== initial.ownedHint || !hintOnly(owner))
+            return receipt("refused", "composer-changed");
+        const plain = hintPlain(owner);
+        if (plain === null)
+            return receipt("refused", "composer-changed");
+        baselineVisible = exactText(composer);
+        baselinePlain = plain;
+        // Preserve the exact marker; only place a collapsed caret after the
+        // marker-only provider draft. No select-all, clear, or synthetic HTML.
+        const selection = document.getSelection();
+        if (!selection)
+            return receipt("refused", "composer-changed");
+        const end = document.createRange();
+        end.selectNodeContents(composer);
+        end.collapse(false);
+        selection.removeAllRanges();
+        selection.addRange(end);
+        if (!selection.isCollapsed || !selection.anchorNode || !composer.contains(selection.anchorNode) && selection.anchorNode !== composer)
+            return receipt("refused", "composer-changed");
+    }
     let accepted = false;
     try {
         accepted = document.execCommand("insertText", false, action.text);
@@ -2441,8 +2639,11 @@ function providerOperation(input) {
     catch {
         return receipt("uncertain", "insertion-unconfirmed");
     }
-    if (!accepted || exactText(composer) !== action.text)
+    const matches = owner ? sameDraft(owner, action.text, baselineVisible, baselinePlain) : exactText(composer) === action.text;
+    if (!accepted || !matches)
         return receipt("uncertain", "insertion-unconfirmed");
+    if (owner)
+        world.__equinoxAssistantHintInsertion = { owner, text: action.text, baselineVisible, baselinePlain };
     return stage("inserted");
 }
 function readProviderModelLabel(readSelection) {
