@@ -1075,7 +1075,7 @@ function projectMenuActionAvailable(menu, item) {
         (item.id !== "home" || verifiedProjectPage(assistantPresentationSnapshot?.snapshot)?.id !== menu.id);
 }
 function verifiedProjectEditor(editor, original) {
-    return editor && typeof editor.token === "string" && editor.token.length > 0 && editor.token.length <= 256 && editor.label === "Project name" && editor.value === original &&
+    return editor && typeof editor.token === "string" && editor.token.length > 0 && editor.token.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(editor.token) && editor.label === "Project name" && typeof editor.value === "string" && editor.value.length > 0 && !/[\u0000-\u001f\u007f]/u.test(editor.value) && (original === undefined || editor.value === original) &&
         Number.isInteger(editor.maxLength) && editor.maxLength > 0 && editor.maxLength <= 200 && editor.value.length <= editor.maxLength ? editor : null;
 }
 function projectRenameTextValid(menu, text) {
@@ -1083,9 +1083,12 @@ function projectRenameTextValid(menu, text) {
 }
 async function invokeAssistantProjectMenu(menu, operation, action, text) {
     const bridge = window.equinoxShell, current = assistantPresentationSnapshot;
+    const currentPage = current?.snapshot.sidebar?.projectPage;
+    const recoveryRoute = operation === "recover" && menu.projectReview?.action === "home" && currentPage?.id === menu.id && currentPage.title === menu.projectReview.expected &&
+        /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(current?.snapshot.route ?? "")?.[1] === menu.id.slice(8);
     if (!bridge?.assistantProjectMenu || menu.project !== true || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab ||
         !assistantPresentationEligible() || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) ||
-        assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) || projectOperationBlocked(menu.tabId) || current?.snapshot.route !== menu.route)
+        assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) || projectOperationBlocked(menu.tabId) || current?.tabId !== menu.tabId || current.snapshot.route !== menu.route && !recoveryRoute)
         return false;
     if (operation === "open") {
         if (menu.uncertain || menu.projectMenu || hasAssistantTabDraft(menu.tabId) || !currentProjectMenuOwner(menu.id) || current?.snapshot.token !== menu.projectSnapshotToken)
@@ -1123,26 +1126,33 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
     if (assistantSidebarRowMenu !== menu)
         return false;
     menu.busy = false;
-    const fresh = verifiedProjectMenu(receipt?.menu), editor = verifiedProjectEditor(receipt?.editor, menu.title);
-    if (receipt?.outcome === "confirmed" && fresh && operation === "open") {
+    const fresh = verifiedProjectMenu(receipt?.menu), knownTitle = menu.projectEditor?.value ?? (menu.projectTitleKnown || menu.projectSnapshotToken ? menu.title : undefined);
+    const editor = verifiedProjectEditor(receipt?.editor, knownTitle);
+    const rotated = (candidate) => candidate !== menu.projectMenu?.token && candidate !== menu.projectEditor?.token && candidate !== menu.projectSnapshotToken;
+    if (receipt?.outcome === "confirmed" && fresh && !receipt.editor && (operation === "open" || operation === "recover" && !menu.projectReview && !menu.projectEditor && rotated(fresh.token))) {
         menu.projectMenu = fresh;
         menu.uncertain = false;
+        menu.projectReviewPolling = false;
         menu.notice = "";
         renderSidebarRowMenu(true);
         renderAssistantPresentation();
         return false;
     }
-    if (receipt?.outcome === "confirmed" && editor && !receipt.menu && operation === "act" && action === "rename") {
+    if (receipt?.outcome === "confirmed" && editor && !receipt.menu && (operation === "act" && action === "rename" || operation === "recover" && !menu.projectReview && rotated(editor.token))) {
+        const preserved = menu.projectEditor ? sidebarRenameInput().value : editor.value;
         menu.projectEditor = editor;
+        menu.title = editor.value;
+        menu.projectTitleKnown = true;
         menu.rename = true;
         menu.uncertain = false;
+        menu.projectReviewPolling = false;
         menu.notice = "";
-        sidebarRenameInput().value = editor.value;
+        sidebarRenameInput().value = preserved;
         renderSidebarRowMenu(true);
         renderAssistantPresentation();
         return false;
     }
-    if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && operation !== "open" && !(operation === "act" && action === "rename")) {
+    if (receipt?.outcome === "confirmed" && receipt.menuClosed === true && receipt.pending !== true && !receipt.menu && !receipt.editor && operation !== "open" && !(operation === "act" && action === "rename")) {
         const navigation = operation === "act" && action === "home" || operation === "recover" && menu.projectReview?.action === "home";
         forgetSidebarRowMenu();
         if (navigation)
@@ -1185,7 +1195,7 @@ async function openAssistantProjectMenu(id, anchor) {
     if (!current?.snapshot.route || !current.snapshot.token || !row || !projectMenuAvailable(id))
         return;
     assistantSidebarRowRefusal = null;
-    assistantSidebarRowMenu = { tabId: current.tabId, route: current.snapshot.route, id, title: row.title, anchor, busy: false, uncertain: false, notice: "", project: true, projectSnapshotToken: current.snapshot.token };
+    assistantSidebarRowMenu = { tabId: current.tabId, route: current.snapshot.route, id, title: row.title, anchor, busy: false, uncertain: false, notice: "", project: true, projectTitleKnown: true, projectSnapshotToken: current.snapshot.token };
     renderSidebarRowMenu();
     await invokeAssistantProjectMenu(assistantSidebarRowMenu, "open");
 }
@@ -4313,7 +4323,7 @@ async function pollAssistantPresentation() {
             const owner = assistantDisplaySnapshot?.tabId === result.tabId ? currentSidebarProject(projectMenu.id, assistantDisplaySnapshot.snapshot) : null;
             const anchor = Array.from(document.querySelectorAll(".assistant-native-project-overflow, #assistant-native-project-home-overflow")).find(node => node.dataset.projectId === projectMenu.id) ?? $("assistant-native-sidebar");
             assistantPresentationSnapshot = result;
-            assistantSidebarRowMenu = { tabId: result.tabId, route: projectMenu.route, id: projectMenu.id, title: owner?.title ?? localizeUiText("Project actions"), anchor, busy: false, uncertain: true, notice: "Recover the project menu before continuing.", project: true };
+            assistantSidebarRowMenu = { tabId: result.tabId, route: projectMenu.route, id: projectMenu.id, title: owner?.title ?? localizeUiText("Project actions"), anchor, busy: false, uncertain: true, notice: "Recover the project menu before continuing.", project: true, ...(owner ? { projectTitleKnown: true } : {}) };
             renderSidebarRowMenu(true);
             renderAssistantPresentation();
             return;
