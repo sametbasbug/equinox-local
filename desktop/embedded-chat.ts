@@ -75,8 +75,8 @@ function openProviderAuthentication(parent: BrowserWindow, isolated: Session, la
     if (navigateAllowed(url)) void authContents.loadURL(url).catch(()=>{});
     return {action:"deny"};
   });
-  authContents.on("will-navigate",(event,url)=>{if(!navigateAllowed(url))event.preventDefault();});
-  authContents.on("will-redirect",(event,url)=>{if(!navigateAllowed(url))event.preventDefault();});
+  authContents.on("will-navigate",event=>{if(!navigateAllowed(event.url))event.preventDefault();});
+  authContents.on("will-redirect",event=>{if(!navigateAllowed(event.url))event.preventDefault();});
   authContents.on("did-start-navigation",({isMainFrame,isSameDocument})=>{
     if(isMainFrame&&!isSameDocument){documentGeneration++;committedOrigin="";updateHeader("");}
   });
@@ -2533,7 +2533,8 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     else offerExternalLink(url);
     return { action: "deny" };
   });
-  providerContents.on("will-navigate", (event, url) => {
+  providerContents.on("will-navigate", (event) => {
+    const { url } = event;
     if(options.worker&&!workerRouteAllowed(url)){event.preventDefault();return;}
     if (url === SIGN_IN_URL) { event.preventDefault(); openAuthentication(); return; }
     if (admitted(url)) return;
@@ -2543,7 +2544,8 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   });
   // A redirect is not an intentional external-link click. Block it without
   // showing an external-launch prompt.
-  providerContents.on("will-redirect", (event, url) => {
+  providerContents.on("will-redirect", (event) => {
+    const { url } = event;
     if (options.worker?!workerRouteAllowed(url):!admitted(url)) {
       event.preventDefault();
       if (!options.worker&&isEmbeddedGoogleAuth(url)) warnGoogleRestriction(win, language);

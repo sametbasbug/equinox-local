@@ -75,9 +75,9 @@ function openProviderAuthentication(parent, isolated, language, onClose) {
             void authContents.loadURL(url).catch(() => { });
         return { action: "deny" };
     });
-    authContents.on("will-navigate", (event, url) => { if (!navigateAllowed(url))
+    authContents.on("will-navigate", event => { if (!navigateAllowed(event.url))
         event.preventDefault(); });
-    authContents.on("will-redirect", (event, url) => { if (!navigateAllowed(url))
+    authContents.on("will-redirect", event => { if (!navigateAllowed(event.url))
         event.preventDefault(); });
     authContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
         if (isMainFrame && !isSameDocument) {
@@ -2695,7 +2695,8 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
             offerExternalLink(url);
         return { action: "deny" };
     });
-    providerContents.on("will-navigate", (event, url) => {
+    providerContents.on("will-navigate", (event) => {
+        const { url } = event;
         if (options.worker && !workerRouteAllowed(url)) {
             event.preventDefault();
             return;
@@ -2715,7 +2716,8 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialIdentity 
     });
     // A redirect is not an intentional external-link click. Block it without
     // showing an external-launch prompt.
-    providerContents.on("will-redirect", (event, url) => {
+    providerContents.on("will-redirect", (event) => {
+        const { url } = event;
         if (options.worker ? !workerRouteAllowed(url) : !admitted(url)) {
             event.preventDefault();
             if (!options.worker && isEmbeddedGoogleAuth(url))
