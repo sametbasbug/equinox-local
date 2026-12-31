@@ -1297,10 +1297,11 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more",async(event,value:unk
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
     !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&
+    !accountSettingsView?.textEditor&&!accountSettingsView?.privacyConfirmation&&!accountSettingsView?.shortcutEditor&&!accountSettingsView?.pluginToolConfirmation&&
     !view.assistantProvider.hasNativeMenu()&&assistantBounds===null&&!view.isProviderPresented()&&
     typeof route==="string"&&restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route);
   if(!compatible()||!id||!tab||!view||typeof route!=="string"||typeof token!=="string"||!token||token.length>256||
-    tab.providerDraftPresent||tab.working||assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor)return refuse("sidebar-history-stale");
+    tab.providerDraftPresent||tab.working||assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("sidebar-history-stale");
   const prior=tab.readyEvidence;
   if(prior?.token!==token||prior.route!==route||prior.working||!prior.historyAvailable)return refuse("sidebar-history-stale");
   assistantHumanActionId=id;
