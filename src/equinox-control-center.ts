@@ -70,7 +70,7 @@ type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebar
 type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover"|"move-project";id:string;token?:string;action?:AssistantSidebarRowAction;text?:string;projectId?:string;confirmed?:true};
 type AssistantTranscriptTarget={route:string;messageId:string;role:"user"|"assistant";turnId?:string|undefined};
 type AssistantTranscriptMeta=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"editing"|"uncertain"};
-type AssistantTranscriptMenu={token:string;title:string;kind?:"message"|"response"|"more"|"feedback"|"fork";items:Array<{id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"retry"|"unavailable"|"information";disabled:boolean}>};
+type AssistantTranscriptMenu={token:string;title:string;kind?:"message"|"response"|"more"|"feedback"|"fork";diagnostic?:string;items:Array<{id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"retry"|"unavailable"|"information";disabled:boolean;detail?:string}>};
 type AssistantTranscriptEditor={token:string;text:string;maxLength:number;canSubmit:boolean};
 type AssistantTranscriptConfirmation={token:string;kind:"retry";label:"Regenerate response"};
 type AssistantTranscriptRequest={tabId:string;route:string}&({operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}|{operation:"begin-edit"|"open-more"|"open-feedback"|"open-fork"|"copy"|"cancel-edit"|"abandon-edit"|"close"|"recover"|"prepare-retry";token:string}|{operation:"submit-edit";token:string;text:string}|{operation:"confirm-retry"|"cancel-retry";token:string;confirmationToken:string});
@@ -1840,6 +1840,10 @@ function transcriptActionAvailable(item:AssistantProviderSnapshot["messages"][nu
     !assistantUncertain.has(assistantSelectedTab??"")&&!attachmentBlocksTab(assistantSelectedTab)&&!projectOperationBlocked(assistantSelectedTab)&&
     !assistantExternalDraftTabs.has(assistantSelectedTab??"")&&!hasAssistantTabDraft(assistantSelectedTab??"");
 }
+function transcriptMenuDiagnostic(value:unknown){
+  const token="(?:owner|group|geometry|disabled|local|label|popup|id-missing|id-conflict|expanded-other|expanded-missing|state-other|state-missing|closed-controls-empty|closed-controls-present|closed-controls-unresolved|semantic|ready|absent)";
+  return typeof value==="string"&&value.length<=600&&new RegExp("^more="+token+"(?:,"+token+"){0,8}; feedback="+token+"(?:,"+token+"){0,8}$","u").test(value)?value:"";
+}
 function verifiedTranscriptMenu(menu:AssistantTranscriptMenu|undefined){
   return menu&&transcriptBoundId(menu.token)&&(menu.kind===undefined||["message","response","more","feedback","fork"].includes(menu.kind))&&typeof menu.title==="string"&&menu.title.length<=160&&Array.isArray(menu.items)&&menu.items.length<=30&&
     menu.items.every(row=>row&&transcriptBoundId(row.id)&&typeof row.label==="string"&&row.label.length>0&&row.label.length<=160&&["edit","more","feedback","fork","copy","retry","unavailable","information"].includes(row.kind)&&typeof row.disabled==="boolean")&&new Set(menu.items.map(row=>row.id)).size===menu.items.length?menu:null;
@@ -1975,6 +1979,8 @@ function renderAssistantTranscriptPanel(host:HTMLElement,state:AssistantTranscri
     panel.append(footer);
   }else if(state.menu){
     if(state.submitted&&state.text!==undefined){const preserved=document.createElement("textarea");preserved.readOnly=true;preserved.value=state.text;preserved.setAttribute("aria-label",localizeUiText("Edited message"));panel.append(preserved);}
+    const diagnostic=transcriptMenuDiagnostic(state.menu.diagnostic);
+    if(diagnostic){const hint=document.createElement("p");hint.className="assistant-native-inline-note";hint.textContent=diagnostic;panel.append(hint);}
     for(const item of state.menu.items){
       const root=state.menu.kind===undefined||state.menu.kind==="message"||state.menu.kind==="response";
       const operation=root&&item.kind==="edit"&&state.role==="user"&&!state.submitted?"begin-edit":

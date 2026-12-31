@@ -2342,6 +2342,10 @@ function transcriptActionAvailable(item) {
         !assistantUncertain.has(assistantSelectedTab ?? "") && !attachmentBlocksTab(assistantSelectedTab) && !projectOperationBlocked(assistantSelectedTab) &&
         !assistantExternalDraftTabs.has(assistantSelectedTab ?? "") && !hasAssistantTabDraft(assistantSelectedTab ?? "");
 }
+function transcriptMenuDiagnostic(value) {
+    const token = "(?:owner|group|geometry|disabled|local|label|popup|id-missing|id-conflict|expanded-other|expanded-missing|state-other|state-missing|closed-controls-empty|closed-controls-present|closed-controls-unresolved|semantic|ready|absent)";
+    return typeof value === "string" && value.length <= 600 && new RegExp("^more=" + token + "(?:," + token + "){0,8}; feedback=" + token + "(?:," + token + "){0,8}$", "u").test(value) ? value : "";
+}
 function verifiedTranscriptMenu(menu) {
     return menu && transcriptBoundId(menu.token) && (menu.kind === undefined || ["message", "response", "more", "feedback", "fork"].includes(menu.kind)) && typeof menu.title === "string" && menu.title.length <= 160 && Array.isArray(menu.items) && menu.items.length <= 30 &&
         menu.items.every(row => row && transcriptBoundId(row.id) && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 160 && ["edit", "more", "feedback", "fork", "copy", "retry", "unavailable", "information"].includes(row.kind) && typeof row.disabled === "boolean") && new Set(menu.items.map(row => row.id)).size === menu.items.length ? menu : null;
@@ -2621,6 +2625,13 @@ function renderAssistantTranscriptPanel(host, state) {
             preserved.value = state.text;
             preserved.setAttribute("aria-label", localizeUiText("Edited message"));
             panel.append(preserved);
+        }
+        const diagnostic = transcriptMenuDiagnostic(state.menu.diagnostic);
+        if (diagnostic) {
+            const hint = document.createElement("p");
+            hint.className = "assistant-native-inline-note";
+            hint.textContent = diagnostic;
+            panel.append(hint);
         }
         for (const item of state.menu.items) {
             const root = state.menu.kind === undefined || state.menu.kind === "message" || state.menu.kind === "response";
