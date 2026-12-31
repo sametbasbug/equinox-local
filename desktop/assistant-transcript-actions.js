@@ -22,7 +22,7 @@ export function parseAssistantTranscriptRequest(value) {
         return null;
     if (v.operation === "submit-edit" && Object.keys(v).length === 5 && validText(v.text))
         return { tabId: v.tabId, route: v.route, operation: v.operation, token: v.token, text: v.text };
-    if (Object.keys(v).length === 4 && (v.operation === "begin-edit" || v.operation === "open-more" || v.operation === "cancel-edit" || v.operation === "close"))
+    if (Object.keys(v).length === 4 && (v.operation === "begin-edit" || v.operation === "open-more" || v.operation === "cancel-edit" || v.operation === "close" || v.operation === "recover"))
         return { tabId: v.tabId, route: v.route, operation: v.operation, token: v.token };
     return null;
 }
@@ -97,7 +97,7 @@ function transcriptOperation(input) {
     };
     if (input.operation === "verify-edit") {
         const prior = world.__equinoxTranscriptActionState;
-        if (!prior || prior.owner !== input.owner || prior.token !== input.token || prior.phase !== "edit-submitted" || prior.transcript !== transcript || JSON.stringify(prior.target) !== JSON.stringify(input.target) || prior.expected !== input.text || prior.index === undefined || !prior.prefix)
+        if (!prior || prior.owner !== input.owner || prior.token !== input.token || prior.phase !== "edit-submitted" || prior.transcript !== transcript || JSON.stringify(prior.target) !== JSON.stringify(input.target) || !prior.expected || input.text !== undefined && prior.expected !== input.text || prior.index === undefined || !prior.prefix)
             return refuse("edit-proof-owner-changed");
         if (prior.editor?.isConnected && visible(prior.editor))
             return waiting("edit-still-open");
@@ -480,13 +480,13 @@ export function createAssistantTranscriptActions(contents) {
             return refuse("transcript-token-invalid");
         const result = await evaluate({ owner, token, target: session.target, operation: phase === "more" ? "more" : "edit", expires: Date.now() + 2000 });
         if (epoch !== generation || !result) {
-            current = null;
+            session.phase = phase;
             return uncertain("transcript-action-delivery-unknown");
         }
         if (result.status === "refused")
             return refuse(result.reason ?? "transcript-action-refused");
         if (result.status !== "dispatched") {
-            current = null;
+            session.phase = phase;
             return uncertain("transcript-action-delivery-unknown");
         }
         session.phase = phase;
@@ -532,13 +532,16 @@ export function createAssistantTranscriptActions(contents) {
     });
     const finish = async (token, edit) => run(async () => {
         const session = current, generation = epoch;
-        if (!session || token !== session.token || (edit ? session.phase !== "editing" : session.phase === "editing"))
+        if (!session || token !== session.token || session.closing || (edit ? session.phase !== "editing" : session.phase === "editing" || session.phase === "edit-submitted"))
             return refuse("transcript-token-invalid");
+        session.closing = edit ? "cancel" : "close";
         const result = await evaluate({ owner, token, target: session.target, operation: edit ? "cancel" : "close", expires: Date.now() + 2000 });
         if (epoch !== generation || !result)
             return uncertain("transcript-close-delivery-unknown");
-        if (result.status === "refused")
+        if (result.status === "refused") {
+            delete session.closing;
             return refuse(result.reason ?? "transcript-close-refused");
+        }
         if (result.status === "dispatched") {
             const proof = await poll(session, edit ? "read-cancel" : "read-close", generation);
             if (proof?.status !== "ready")
@@ -550,5 +553,26 @@ export function createAssistantTranscriptActions(contents) {
             current = null;
         return { outcome: "confirmed" };
     });
-    return { menu, openMore: (token) => open(token, "more"), beginEdit: (token) => open(token, "editing"), cancelEdit: (token) => finish(token, true), submitEdit, close: (token) => finish(token, false), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", navigation); contents.removeListener("render-process-gone", invalidate); } };
+    const recover = async (token, stillSelected = () => true) => run(async () => {
+        const session = current, generation = epoch;
+        if (!session || token !== session.token || !stillSelected())
+            return uncertain("transcript-recovery-owner-lost");
+        const operation = session.closing === "cancel" ? "read-cancel" : session.closing === "close" ? "read-close" : session.phase === "edit-submitted" ? "verify-edit" : session.phase === "editing" ? "read-edit" : session.phase === "more" ? "read-more" : "read";
+        const proof = await poll(session, operation, generation, undefined, stillSelected);
+        if (proof?.status !== "ready")
+            return uncertain(proof?.reason ?? "transcript-recovery-unverified");
+        if (session.closing || session.phase === "edit-submitted") {
+            if (session.phase === "edit-submitted" && !proof.deliveredMessageId)
+                return uncertain("transcript-recovery-unverified");
+            if (current === session)
+                current = null;
+            return { outcome: "confirmed", ...(proof.deliveredMessageId ? { deliveredMessageId: proof.deliveredMessageId } : {}) };
+        }
+        if (session.phase === "editing" && typeof proof.text === "string")
+            return { outcome: "confirmed", editor: { token, text: proof.text, maxLength: MAX_DRAFT, canSubmit: proof.canSubmit === true } };
+        if ((session.phase === "menu" || session.phase === "more") && proof.items)
+            return { outcome: "confirmed", menu: { token, title: session.phase === "more" ? "Other actions" : session.target.role === "user" ? "Message actions" : "Response actions", items: proof.items } };
+        return uncertain("transcript-recovery-unverified");
+    });
+    return { menu, openMore: (token) => open(token, "more"), beginEdit: (token) => open(token, "editing"), cancelEdit: (token) => finish(token, true), submitEdit, recover, close: (token) => finish(token, false), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", navigation); contents.removeListener("render-process-gone", invalidate); } };
 }

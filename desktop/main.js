@@ -22,6 +22,7 @@ import { openAssistantAttachmentStaging, assistantAttachmentStagingDiagnostic } 
 import { createAssistantAttachmentSession } from "./assistant-attachment-session.js";
 import { createAssistantSidebarActions } from "./assistant-sidebar-actions.js";
 import { createAssistantAccountSettings } from "./assistant-account-settings.js";
+import { createAssistantTranscriptActions, parseAssistantTranscriptRequest } from "./assistant-transcript-actions.js";
 import { installContextMenu } from "./context-menu.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
@@ -914,7 +915,7 @@ function selectAssistantTab(id) {
     const tab = assistantTabs.get(id);
     if (!tab || !window || window.isDestroyed())
         return false;
-    if (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null && selectedAssistantTab !== id)
+    if (selectedAssistantTab !== id && (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null || Boolean(selectedAssistantTab && assistantTabs.get(selectedAssistantTab)?.transcriptSession)))
         return false;
     if (selectedAssistantTab !== id) {
         closeAccountSettingsView();
@@ -974,7 +975,7 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
             if (!host.isDestroyed() && isControlDocument(host.getURL()))
                 host.send("equinox-shell:assistant-conversation-changed", { tabId: id, route: typeof nextUrl === "string" ? restorableAssistantUrl(nextUrl) : null });
         }
-    }, { worker, reviewer, hasNativeDraft: () => { const current = assistantTabs.get(id); return Boolean(current && (current.nativeDraftPresent || current.actionUncertain || current.attachmentSession?.hasState() || current.sidebarActions?.isOpen())); }, ...(saved ? { initialUrl: saved.url, savedIdentity: { instanceId: saved.instanceId, tabId: saved.tabId } } :
+    }, { worker, reviewer, hasNativeDraft: () => { const current = assistantTabs.get(id); return Boolean(current && (current.nativeDraftPresent || current.actionUncertain || current.transcriptSession || current.attachmentSession?.hasState() || current.sidebarActions?.isOpen())); }, ...(saved ? { initialUrl: saved.url, savedIdentity: { instanceId: saved.instanceId, tabId: saved.tabId } } :
             binding ? { initialUrl: binding.canonicalUrl, ...(binding.browserInstanceId && binding.tabId ? { savedIdentity: { instanceId: binding.browserInstanceId, tabId: binding.tabId } } : {}) } : {}),
         onTabLocation: url => {
             const tab = assistantTabs.get(id);
@@ -1001,9 +1002,20 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
                 sendAssistantTabs();
             }
         } });
-    view.contents.on("did-start-navigation", details => { if (details.isMainFrame)
-        assistantTabs.get(id)?.attachmentSession?.documentChanged(); });
-    view.contents.on("render-process-gone", () => assistantTabs.get(id)?.attachmentSession?.documentChanged());
+    view.contents.on("did-start-navigation", details => { if (details.isMainFrame) {
+        const tab = assistantTabs.get(id);
+        tab?.attachmentSession?.documentChanged();
+        if (tab) {
+            delete tab.transcriptTerminal;
+            if (tab.transcriptSession)
+                tab.transcriptSession.phase = "uncertain";
+        }
+    } });
+    view.contents.on("render-process-gone", () => { const tab = assistantTabs.get(id); tab?.attachmentSession?.documentChanged(); if (tab) {
+        delete tab.transcriptTerminal;
+        if (tab.transcriptSession)
+            tab.transcriptSession.phase = "uncertain";
+    } });
     assistantTabs.set(id, { id, view, title: title ?? (worker ? "Worker" : "New chat"), working: false, worker, loadState: "loading", nativeDraftPresent: false, actionUncertain: false, ...(saved ? { saved } : {}) });
     sendAssistantTabs();
     persistAssistantTabs();
@@ -1023,6 +1035,7 @@ function removeAssistantTab(id) {
     }
     tab.attachmentSession?.dispose();
     tab.sidebarActions?.dispose();
+    tab.transcriptActions?.dispose();
     tab.view.dispose();
     if (!selectedAssistantTab) {
         const next = ids[index - 1] ?? ids[index + 1];
@@ -1048,6 +1061,7 @@ function disposeAssistantTabs() {
     for (const tab of assistantTabs.values()) {
         tab.attachmentSession?.dispose();
         tab.sidebarActions?.dispose();
+        tab.transcriptActions?.dispose();
         tab.view.dispose();
     }
     assistantTabs.clear();
@@ -1369,7 +1383,7 @@ ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value, expectedTabI
         embeddedChat?.setBounds(null);
         return;
     }
-    if (selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen()) || assistantProjectionActive && (expectedTabId !== selectedAssistantTab || assistantHumanActionId !== null))
+    if (selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen() || assistantTabs.get(selectedAssistantTab)?.transcriptSession) || assistantProjectionActive && (expectedTabId !== selectedAssistantTab || assistantHumanActionId !== null))
         return;
     if (typeof value !== "object" || Array.isArray(value))
         throw new Error("Invalid embedded chat bounds.");
@@ -1462,13 +1476,13 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
             tab.actionUncertain = false;
         }
     }
-    if (!readinessOnly && !tab.actionUncertain && !tab.attachmentSession?.hasState() && snapshot.status === "ready" && snapshot.token && snapshot.route) {
+    if (!readinessOnly && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && snapshot.status === "ready" && snapshot.token && snapshot.route) {
         tab.readyEvidence = { token: snapshot.token, route: snapshot.route, lastUserId: snapshot.messages.findLast(message => message.role === "user")?.id ?? null, working: snapshot.working,
             conversationIds: snapshot.conversations.map(row => row.id), ...(snapshot.sidebar ? { projects: snapshot.sidebar.groups.flatMap(group => [...group.items.flatMap(item => item.kind === "project" && item.actionable !== false ? [{ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}) }] : []), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? [{ id: "group:" + group.id, title: group.label, expanded: group.expanded }] : [])]) } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
     }
     else if (!readinessOnly)
         delete tab.readyEvidence;
-    return { tabId: id, snapshot: tab.actionUncertain ? { ...presentation, status: "provider", reason: "action_uncertain", canSend: false, canStop: false, token: null } : presentation };
+    return { tabId: id, snapshot: tab.actionUncertain ? { ...presentation, status: "provider", reason: "action_uncertain", canSend: false, canStop: false, token: null } : tab.transcriptSession ? { ...presentation, transcriptAction: { ...tab.transcriptSession }, canSend: false, canStop: false, token: null } : presentation };
 });
 function parseAssistantProviderAction(value) {
     if (!value || typeof value !== "object" || Array.isArray(value))
@@ -1498,7 +1512,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
         assistantBounds === null && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab && !view?.isProviderPresented());
     if (Object.keys(input).length !== 2 || typeof input.tabId !== "string" || input.tabId !== id || !view || !tab || tab.worker || !action || !compatible())
         return refuse("selection_changed");
-    if (tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen())
+    if (tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.transcriptSession)
         return refuse("action_uncertain");
     if (accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation)
         return refuse("account-setting-confirmation-active");
@@ -1603,7 +1617,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
     const sameOwner = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         assistantBounds === null && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab && !view?.isProviderPresented());
     const compatible = () => sameOwner() && typeof route === "string" && restorableAssistantUrl(view.contents.getURL()) === route;
-    if (!shape || input.tabId !== id || !tab || tab.worker || !view || tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() ||
+    if (!shape || input.tabId !== id || !tab || tab.worker || !view || tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.transcriptSession ||
         typeof route !== "string" || restorableAssistantUrl(route) !== route ||
         (kind !== "model" && kind !== "effort" && kind !== "files" && kind !== "history" && kind !== "account") ||
         (operation !== "open" && operation !== "select" && operation !== "close" && operation !== "query" && operation !== "recover") || kind === "history" && operation === "select" && tab.nativeDraftPresent ||
@@ -1667,7 +1681,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
             operation === "act" && bounded(token, 256) ? (action === "pin" || action === "unpin") && Object.keys(input).length === 6 && text === undefined || action === "rename" && Object.keys(input).length === 7 && bounded(text, 200) && text.trim() === text : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && assistantBounds === null && !view.isProviderPresented() &&
+        !tab.worker && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && assistantBounds === null && !view.isProviderPresented() &&
         typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
     if (!shape || !id || !tab || !view || typeof route !== "string" || typeof rowId !== "string" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId) || !compatible() || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation)
         return refuse("sidebar-selection-changed");
@@ -1710,6 +1724,114 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
             assistantHumanActionId = null;
     }
 });
+// Fixed native transcript controls. Only the trusted local preload forwards
+// human clocked gestures, not provider page events or arbitrary selectors.
+// Keep ownership across popup/edit sessions and quarantine uncertain sends.
+ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value) => {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    const request = parseAssistantTranscriptRequest(value);
+    if (!request || !trustedSender(event) || quitting)
+        return refuse("transcript-request-invalid");
+    const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
+        id && request.tabId === id && selectedAssistantTab === id && assistantSelectionEpoch === epoch && view && embeddedChat === view && tab && assistantTabs.get(id) === tab &&
+        assistantBounds === null && !view.isProviderPresented() && restorableAssistantUrl(view.contents.getURL()) === request.route);
+    if (!id || !tab || !view || tab.worker || tab.sidebarActions?.isOpen() || !compatible() || assistantHumanActionId !== null || tab.actionUncertain || tab.attachmentSession?.hasState() ||
+        accountSettingsView || brainReview || brainReviewBusy || assistantDraftBusy || assistantDraftContext)
+        return refuse("transcript-selection-changed");
+    const active = tab.transcriptSession;
+    if (request.operation === "menu") {
+        if (active || tab.nativeDraftPresent || tab.providerDraftPresent || tab.working || view.assistantProvider.hasActiveNativeMenu())
+            return refuse("transcript-provider-busy");
+    }
+    else {
+        // A lost terminal response may be recovered without another read or
+        // dispatch. Never expose text or reissue a submitted token.
+        if (!active && request.operation === "recover" && tab.transcriptTerminal?.route === request.route && tab.transcriptTerminal.token === request.token)
+            return tab.transcriptTerminal.receipt;
+        if (!active || request.route !== active.route || request.token !== active.token)
+            return refuse("transcript-token-invalid");
+        if (active.phase === "uncertain" && request.operation !== "recover")
+            return refuse("transcript-recovery-required");
+        if (request.operation === "begin-edit" && (active.phase !== "menu" || active.role !== "user") || request.operation === "open-more" && (active.phase !== "menu" || active.role !== "assistant") ||
+            (request.operation === "cancel-edit" || request.operation === "submit-edit") && active.phase !== "editing" || request.operation === "close" && active.phase === "editing")
+            return refuse("transcript-operation-unavailable");
+        if (request.operation === "submit-edit" && (tab.nativeDraftPresent || tab.working))
+            return refuse("transcript-provider-busy");
+    }
+    assistantHumanActionId = id;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!compatible())
+                return refuse("transcript-selection-changed");
+            tab.transcriptActions ??= createAssistantTranscriptActions(view.contents);
+            const adapter = tab.transcriptActions;
+            if (request.operation === "menu") {
+                // Fresh exact provider transcript identities admit the native action.
+                // No renderer-invented message ID, role or physical turn is accepted.
+                await view.assistantProvider.snapshot({ readinessOnly: true }).catch(() => null);
+                const fresh = await view.assistantProvider.snapshot().catch(() => null);
+                if (!compatible() || !fresh || fresh.status !== "ready" || fresh.route !== request.route || fresh.working || fresh.toolMode || !fresh.token || view.assistantProvider.hasActiveNativeMenu())
+                    return refuse("transcript-snapshot-unavailable");
+                const matches = fresh.messages.filter(message => message.id === request.messageId && message.role === request.role && message.turnId === request.turnId);
+                if (matches.length !== 1)
+                    return refuse("transcript-message-unverified");
+                const target = { route: request.route, messageId: request.messageId, role: request.role, ...(request.turnId ? { turnId: request.turnId } : {}) };
+                const result = await adapter.menu(target).catch(() => refuse("transcript-menu-unavailable"));
+                if (assistantTabs.get(id) !== tab)
+                    return refuse("transcript-selection-changed");
+                if (result.outcome === "confirmed" && result.menu) {
+                    tab.transcriptSession = { ...target, token: result.menu.token, phase: "menu" };
+                    delete tab.transcriptTerminal;
+                    delete tab.readyEvidence;
+                }
+                if (!compatible())
+                    return refuse("transcript-selection-changed");
+                return result;
+            }
+            if (tab.transcriptSession !== active || !active)
+                return refuse("transcript-token-invalid");
+            const token = request.token;
+            const operation = request.operation;
+            const result = await (operation === "begin-edit" ? adapter.beginEdit(token) : operation === "open-more" ? adapter.openMore(token) :
+                operation === "submit-edit" ? adapter.submitEdit(token, request.text, compatible) : operation === "cancel-edit" ? adapter.cancelEdit(token) :
+                    operation === "recover" ? adapter.recover(token, compatible) : adapter.close(token)).catch(() => ({ outcome: "uncertain", reason: "transcript-action-unverified" }));
+            if (assistantTabs.get(id) !== tab || tab.transcriptSession !== active)
+                return { outcome: "uncertain", reason: "transcript-owner-changed" };
+            delete tab.readyEvidence;
+            if (result.outcome === "uncertain" || !compatible() && result.outcome !== "confirmed") {
+                active.phase = "uncertain";
+                return { outcome: "uncertain", reason: result.reason ?? "transcript-selection-changed" };
+            }
+            if (result.outcome === "confirmed") {
+                if (result.editor && result.editor.token === token) {
+                    active.phase = "editing";
+                    return compatible() ? result : refuse("transcript-selection-changed");
+                }
+                if (result.menu && result.menu.token === token) {
+                    active.phase = operation === "open-more" || operation === "recover" && result.menu.title === "Other actions" ? "more" : "menu";
+                    return compatible() ? result : refuse("transcript-selection-changed");
+                }
+                if (result.editor || result.menu) {
+                    active.phase = "uncertain";
+                    return { outcome: "uncertain", reason: "transcript-receipt-owner-changed" };
+                }
+                // Confirmed dismissal or positively identified edit delivery; retain
+                // only its minimal terminal receipt, never the original/new draft.
+                delete tab.transcriptSession;
+                delete tab.providerDraftPresent;
+                tab.transcriptTerminal = { token, route: request.route, receipt: { outcome: "confirmed", ...(result.deliveredMessageId ? { deliveredMessageId: result.deliveredMessageId } : {}) } };
+                await view.assistantProvider.snapshot({ readinessOnly: true }).catch(() => null);
+                return compatible() ? tab.transcriptTerminal.receipt : refuse("transcript-selection-changed");
+            }
+            return result;
+        }, refuse("composer_busy"));
+    }
+    finally {
+        if (assistantHumanActionId === id)
+            assistantHumanActionId = null;
+    }
+});
 // Explicit local attachment actions only. No renderer path, provider
 // document identity, file bytes or arbitrary debugger operation is accepted.
 ipcMain.handle("equinox-shell:assistant-attachment", async (event, value) => {
@@ -1725,7 +1847,7 @@ ipcMain.handle("equinox-shell:assistant-attachment", async (event, value) => {
                 operation === "acknowledge" ? Object.keys(input).length === 4 : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && parent === window && parent?.isVisible() && !parent.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.actionUncertain && !tab.sidebarActions?.isOpen() && assistantBounds === null && !view.isProviderPresented());
+        !tab.worker && !tab.actionUncertain && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
     if (!shape || !bounded(token, 256) || typeof route !== "string" || restorableAssistantUrl(route) !== route || !id || !tab || !view || !parent ||
         !compatible() || restorableAssistantUrl(view.contents.getURL()) !== route || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation)
         return refuse("attachment-selection-changed");
@@ -1784,7 +1906,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
             operation === "save" ? Object.keys(input).length === 5 && fieldId === undefined && (typeof text === "string" && text.length <= 8192 && !!text.trim() && !text.includes("\0") || fieldValues(text)) : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
-        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
+        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
         restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings &&
         settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
     if (!shape || !bounded(token, 256) || !settings?.adapter.actText || settings.privacyConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
@@ -1861,7 +1983,7 @@ ipcMain.handle("equinox-shell:assistant-account-privacy", async (event, value) =
         operation === "confirm" || operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
-        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
+        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
         restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings &&
         settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
     if (!shape || !bounded(token) || !settings?.adapter.actPrivacy || settings.textEditor || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
@@ -1922,7 +2044,7 @@ ipcMain.handle("equinox-shell:assistant-sign-in", async (event, value) => {
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         tabId === id && id === selectedAssistantTab && view === embeddedChat && epoch === assistantSelectionEpoch && id && assistantTabs.get(id) === tab && assistantBounds === null);
-    if (!tab || tab.worker || !view || tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || assistantHumanActionId !== null || !compatible())
+    if (!tab || tab.worker || !view || tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.transcriptSession || assistantHumanActionId !== null || !compatible())
         return false;
     assistantHumanActionId = id;
     try {
@@ -2049,7 +2171,7 @@ ipcMain.handle("equinox-shell:assistant-tabs", (event, value) => {
     if (input.action === "list")
         return assistantTabSnapshot();
     if (input.action === "new") {
-        if (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null)
+        if (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null || Boolean(selectedAssistantTab && assistantTabs.get(selectedAssistantTab)?.transcriptSession))
             return assistantTabSnapshot();
         const id = randomUUID();
         if (createAssistantTab(id))
@@ -2071,11 +2193,11 @@ ipcMain.handle("equinox-shell:assistant-tabs", (event, value) => {
     return assistantTabSnapshot();
 });
 ipcMain.handle("equinox-shell:embedded-chat-retry", (event) => {
-    if (trustedSender(event) && !quitting && !(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen())))
+    if (trustedSender(event) && !quitting && !(selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen() || assistantTabs.get(selectedAssistantTab)?.transcriptSession)))
         embeddedChat?.retry();
 });
 ipcMain.handle("equinox-shell:embedded-chat-microphone", async (event) => {
-    if (!trustedSender(event) || quitting || !embeddedChat || selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen()))
+    if (!trustedSender(event) || quitting || !embeddedChat || selectedAssistantTab && (assistantTabs.get(selectedAssistantTab)?.attachmentSession?.hasState() || assistantTabs.get(selectedAssistantTab)?.sidebarActions?.isOpen() || assistantTabs.get(selectedAssistantTab)?.transcriptSession))
         return false;
     return await embeddedChat.requestMicrophone();
 });
@@ -2088,7 +2210,7 @@ async function localDraftReceipt(event, view, target, text) {
     const route = target.canonicalUrl ?? (target.home === "root" ? "https://chatgpt.com/" : null);
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         tabId && tabId === selectedAssistantTab && epoch === assistantSelectionEpoch && tab && assistantTabs.get(tabId) === tab && tab.view === view && view === embeddedChat &&
-        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && assistantBounds === null && !view.isProviderPresented() && route && restorableAssistantUrl(view.contents.getURL()) === route && Date.now() < target.expiresAt);
+        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented() && route && restorableAssistantUrl(view.contents.getURL()) === route && Date.now() < target.expiresAt);
     if (!text.trim() || text.length > 12000 || !compatible() || assistantHumanActionId !== null)
         return false;
     assistantHumanActionId = tabId;
@@ -2124,7 +2246,7 @@ async function getBrainReview(input) {
     return { records, contextMode: context.contextMode === "off" ? "off" : context.contextMode === "session" ? "session" : "turn" };
 }
 ipcMain.handle("equinox-shell:brain-review-prepare", async (event, value) => {
-    if (!trustedSender(event) || quitting || !embeddedChat || brainReviewBusy || assistantDraftBusy || assistantDraftContext)
+    if (!trustedSender(event) || quitting || !embeddedChat || brainReviewBusy || assistantDraftBusy || assistantDraftContext || Boolean(selectedAssistantTab && assistantTabs.get(selectedAssistantTab)?.transcriptSession))
         throw new Error("Assistant memory review is unavailable.");
     if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !["query", "project"].includes(k)))
         throw new Error("Invalid memory topic.");
@@ -2242,7 +2364,7 @@ async function getAssistantDraftSkills(projectId) {
 ipcMain.handle("equinox-shell:assistant-draft-prepare", async (event, projectId = null) => {
     if (projectId !== null && (typeof projectId !== "string" || !draftProjectId.test(projectId)))
         throw new Error("Invalid project selection.");
-    if (!trustedSender(event) || quitting || !embeddedChat || brainReviewBusy || brainReview || assistantDraftBusy)
+    if (!trustedSender(event) || quitting || !embeddedChat || brainReviewBusy || brainReview || assistantDraftBusy || Boolean(selectedAssistantTab && assistantTabs.get(selectedAssistantTab)?.transcriptSession))
         throw new Error("Assistant draft context is unavailable.");
     cancelAssistantDraftContext();
     const view = embeddedChat, identity = view.currentTaskIdentity(), id = randomUUID(), epoch = assistantDraftEpoch;

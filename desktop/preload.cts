@@ -81,6 +81,10 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
       return ipcRenderer.invoke("equinox-shell:assistant-sidebar-action",value);
     },
     assistantSidebarProject:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-sidebar-project",value):Promise.resolve({outcome:"refused",reason:"sidebar-project-user-gesture"}),
+    assistantTranscriptActions:(value:unknown)=>{
+      if(!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"transcript-user-gesture"});
+      return ipcRenderer.invoke("equinox-shell:assistant-transcript-actions",value);
+    },
     assistantAttachment:(value:unknown)=>{
       // A file chooser/upload/removal/send must originate in a real local UI
       // gesture; acknowledgement only retires an already confirmed receipt.

@@ -17,7 +17,7 @@ const TRANSCRIPT_WORLD=1017;
 const MAX_DRAFT=12000;
 export type AssistantTranscriptIpcRequest=
   |{tabId:string;route:string;operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}
-  |{tabId:string;route:string;operation:"begin-edit"|"open-more"|"cancel-edit"|"close";token:string}
+  |{tabId:string;route:string;operation:"begin-edit"|"open-more"|"cancel-edit"|"close"|"recover";token:string}
   |{tabId:string;route:string;operation:"submit-edit";token:string;text:string};
 const validText=(value:unknown):value is string=>typeof value==="string"&&Boolean(value.trim())&&value.length<=MAX_DRAFT&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(value);
 // The preload must synchronously require real user activation for each
@@ -35,7 +35,7 @@ export function parseAssistantTranscriptRequest(value:unknown):AssistantTranscri
   }
   if(!opaque(v.token,256))return null;
   if(v.operation==="submit-edit"&&Object.keys(v).length===5&&validText(v.text))return {tabId:v.tabId,route:v.route,operation:v.operation,token:v.token,text:v.text};
-  if(Object.keys(v).length===4&&(v.operation==="begin-edit"||v.operation==="open-more"||v.operation==="cancel-edit"||v.operation==="close"))return {tabId:v.tabId,route:v.route,operation:v.operation,token:v.token};
+  if(Object.keys(v).length===4&&(v.operation==="begin-edit"||v.operation==="open-more"||v.operation==="cancel-edit"||v.operation==="close"||v.operation==="recover"))return {tabId:v.tabId,route:v.route,operation:v.operation,token:v.token};
   return null;
 }
 
@@ -89,7 +89,7 @@ function transcriptOperation(input:Input):Result {
   };
   if(input.operation==="verify-edit"){
     const prior=world.__equinoxTranscriptActionState;
-    if(!prior||prior.owner!==input.owner||prior.token!==input.token||prior.phase!=="edit-submitted"||prior.transcript!==transcript||JSON.stringify(prior.target)!==JSON.stringify(input.target)||prior.expected!==input.text||prior.index===undefined||!prior.prefix)return refuse("edit-proof-owner-changed");
+    if(!prior||prior.owner!==input.owner||prior.token!==input.token||prior.phase!=="edit-submitted"||prior.transcript!==transcript||JSON.stringify(prior.target)!==JSON.stringify(input.target)||!prior.expected||input.text!==undefined&&prior.expected!==input.text||prior.index===undefined||!prior.prefix)return refuse("edit-proof-owner-changed");
     if(prior.editor?.isConnected&&visible(prior.editor))return waiting("edit-still-open");
     const pairs=promptUnits();if(!pairs||pairs.length<=prior.index)return waiting("edit-new-prompt-unavailable");
     if(prior.prefix.some((previous,i)=>pairs[i]?.id!==previous))return refuse("edit-prefix-changed");
@@ -293,7 +293,7 @@ function transcriptOperation(input:Input):Result {
 
 export function createAssistantTranscriptActions(contents:WebContents){
   const owner=randomUUID();
-  let current:{token:string;target:AssistantTranscriptTarget;phase:"menu"|"more"|"editing"|"edit-submitted"}|null=null;
+  let current:{token:string;target:AssistantTranscriptTarget;phase:"menu"|"more"|"editing"|"edit-submitted";closing?:"cancel"|"close"}|null=null;
   let disposed=false,busy=false,epoch=0;
   const invalidate=()=>{epoch++;current=null;};
   const navigation=(details:{isMainFrame:boolean})=>{if(details.isMainFrame)invalidate();};
@@ -334,9 +334,9 @@ export function createAssistantTranscriptActions(contents:WebContents){
     const session=current,generation=epoch;
     if(!session||token!==session.token||session.phase!=="menu")return refuse("transcript-token-invalid");
     const result=await evaluate({owner,token,target:session.target,operation:phase==="more"?"more":"edit",expires:Date.now()+2000});
-    if(epoch!==generation||!result){current=null;return uncertain("transcript-action-delivery-unknown");}
+    if(epoch!==generation||!result){session.phase=phase;return uncertain("transcript-action-delivery-unknown");}
     if(result.status==="refused")return refuse(result.reason??"transcript-action-refused");
-    if(result.status!=="dispatched"){current=null;return uncertain("transcript-action-delivery-unknown");}
+    if(result.status!=="dispatched"){session.phase=phase;return uncertain("transcript-action-delivery-unknown");}
     session.phase=phase;
     const proof=await poll(session,phase==="more"?"read-more":"read-edit",generation);
     if(proof?.status!=="ready")return uncertain(proof?.reason??"transcript-action-unverified");
@@ -365,10 +365,11 @@ export function createAssistantTranscriptActions(contents:WebContents){
   });
   const finish=async(token:string,edit:boolean):Promise<AssistantTranscriptReceipt>=>run(async()=>{
     const session=current,generation=epoch;
-    if(!session||token!==session.token||(edit?session.phase!=="editing":session.phase==="editing"))return refuse("transcript-token-invalid");
+    if(!session||token!==session.token||session.closing||(edit?session.phase!=="editing":session.phase==="editing"||session.phase==="edit-submitted"))return refuse("transcript-token-invalid");
+    session.closing=edit?"cancel":"close";
     const result=await evaluate({owner,token,target:session.target,operation:edit?"cancel":"close",expires:Date.now()+2000});
     if(epoch!==generation||!result)return uncertain("transcript-close-delivery-unknown");
-    if(result.status==="refused")return refuse(result.reason??"transcript-close-refused");
+    if(result.status==="refused"){delete session.closing;return refuse(result.reason??"transcript-close-refused");}
     if(result.status==="dispatched"){
       const proof=await poll(session,edit?"read-cancel":"read-close",generation);
       if(proof?.status!=="ready")return uncertain(proof?.reason??"transcript-close-unverified");
@@ -376,5 +377,20 @@ export function createAssistantTranscriptActions(contents:WebContents){
     if(current===session)current=null;
     return {outcome:"confirmed"};
   });
-  return {menu,openMore:(token:string)=>open(token,"more"),beginEdit:(token:string)=>open(token,"editing"),cancelEdit:(token:string)=>finish(token,true),submitEdit,close:(token:string)=>finish(token,false),dispose(){disposed=true;invalidate();contents.removeListener("did-start-navigation",navigation);contents.removeListener("render-process-gone",invalidate);}};
+  const recover=async(token:string,stillSelected=()=>true):Promise<AssistantTranscriptReceipt>=>run(async()=>{
+    const session=current,generation=epoch;
+    if(!session||token!==session.token||!stillSelected())return uncertain("transcript-recovery-owner-lost");
+    const operation=session.closing==="cancel"?"read-cancel":session.closing==="close"?"read-close":session.phase==="edit-submitted"?"verify-edit":session.phase==="editing"?"read-edit":session.phase==="more"?"read-more":"read";
+    const proof=await poll(session,operation,generation,undefined,stillSelected);
+    if(proof?.status!=="ready")return uncertain(proof?.reason??"transcript-recovery-unverified");
+    if(session.closing||session.phase==="edit-submitted"){
+      if(session.phase==="edit-submitted"&&!proof.deliveredMessageId)return uncertain("transcript-recovery-unverified");
+      if(current===session)current=null;
+      return {outcome:"confirmed",...(proof.deliveredMessageId?{deliveredMessageId:proof.deliveredMessageId}:{})};
+    }
+    if(session.phase==="editing"&&typeof proof.text==="string")return {outcome:"confirmed",editor:{token,text:proof.text,maxLength:MAX_DRAFT,canSubmit:proof.canSubmit===true}};
+    if((session.phase==="menu"||session.phase==="more")&&proof.items)return {outcome:"confirmed",menu:{token,title:session.phase==="more"?"Other actions":session.target.role==="user"?"Message actions":"Response actions",items:proof.items}};
+    return uncertain("transcript-recovery-unverified");
+  });
+  return {menu,openMore:(token:string)=>open(token,"more"),beginEdit:(token:string)=>open(token,"editing"),cancelEdit:(token:string)=>finish(token,true),submitEdit,recover,close:(token:string)=>finish(token,false),dispose(){disposed=true;invalidate();contents.removeListener("did-start-navigation",navigation);contents.removeListener("render-process-gone",invalidate);}};
 }
