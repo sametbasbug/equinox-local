@@ -787,6 +787,40 @@ function providerOperation(input) {
         const tidy = (value, limit = 150) => { const t = value.replace(/\s+/gu, " ").trim(); return t && t.length <= limit && !/[\u0000-\u001f\u007f@]/u.test(t) ? t : ""; };
         const pickerSelector = '[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]';
         const current = world.__equinoxAssistantNativeMenu;
+        const toolModeName = (value) => {
+            const norm = value.replace(/\s+/gu, " ").trim().toLowerCase();
+            if (/^(?:web search|search the web|search|web'de ara|web’de ara|web araması)$/iu.test(norm))
+                return "web-search";
+            if (/^(?:deep research|derin araştırma)$/iu.test(norm))
+                return "deep-research";
+            if (/^(?:create image|create an image|görsel oluştur)$/iu.test(norm))
+                return "image";
+            if (/^(?:study and learn|çalış ve öğren)$/iu.test(norm))
+                return "study";
+            return "";
+        };
+        const modeInComposer = (mode) => {
+            // A selected chip is distinct from a merely named tool option. Only
+            // an explicit accessible remove action or selected provider button
+            // within the exact signed-in composer is positive evidence.
+            const forms = shown(document, 'form[data-chatgpt-composer]:not([data-logged-out])');
+            if (forms.length !== 1 || !mode)
+                return false;
+            const controls = boundedShown(forms[0], 'button,[role="button"],[role="switch"]', 128);
+            if (!controls)
+                return false;
+            const matches = controls.filter(node => {
+                const title = tidy(label(node), 120);
+                const removed = title.match(/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+(.+)$/iu);
+                if (removed && toolModeName(removed[1]) === mode)
+                    return true;
+                const suffix = title.match(/^(.+?)(?:\s+kaldır|\s+devre dışı bırak)$/iu);
+                if (suffix && toolModeName(suffix[1]) === mode)
+                    return true;
+                return toolModeName(title) === mode && (node.getAttribute("aria-pressed") === "true" || node.getAttribute("aria-checked") === "true" || node.getAttribute("aria-selected") === "true");
+            });
+            return matches.length === 1;
+        };
         const same = Boolean(current && current.route === originRoute && current.session === request.session && current.kind === request.kind);
         function popupFor(state) {
             if (!state.anchor.isConnected || state.anchor.getAttribute("aria-expanded") !== "true")
@@ -836,7 +870,7 @@ function providerOperation(input) {
                 return result({ status: "refused" });
             // Preserve exact owner across the provider's Radix modal. The real
             // trigger opens on pointerdown, also in a hidden unfocused tab.
-            const state = { route: originRoute, session: request.session, kind: request.kind, anchor };
+            const state = { route: originRoute, session: request.session, kind: request.kind, anchor, ...(request.kind === "files" ? { activeModes: ["web-search", "deep-research", "image", "study"].filter(modeInComposer) } : {}) };
             world.__equinoxAssistantNativeMenu = state;
             anchor.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, bubbles: true, cancelable: true }));
             return result({ status: "dispatched" });
@@ -846,7 +880,7 @@ function providerOperation(input) {
         const popup = popupFor(current);
         if (!popup) {
             if (!menus().length && current.anchor.isConnected && current.anchor.getAttribute("aria-expanded") !== "true")
-                return result({ status: "closed" });
+                return result({ status: "closed", ...(current.toolIntent ? { toolSelected: modeInComposer(current.toolIntent) } : {}) });
             return result({ status: "waiting" });
         }
         const panelCandidates = all(popup, pickerSelector).filter(node => active(node) && visible(node));
@@ -918,7 +952,7 @@ function providerOperation(input) {
             // Show only bounded, allowlisted labels. Provider-owned dialogs,
             // authentication, subscription, approvals, external actions and
             // account mutations are not dispatched through a detached view.
-            const whitelist = request.kind === "files" ? /^(?:Add photos & files|Add photos and files|Space files|Web search|Deep research|Create image|Study and learn|Fotoğraf ve dosya ekle|Alan dosyaları|Web'de ara|Derin araştırma|Görsel oluştur)$/iu : /^(?:Settings|Personalization|Help|Ayarlar|Kişiselleştirme|Yardım)$/iu;
+            const whitelist = request.kind === "files" ? /^(?:Add photos & files|Add photos and files|Space files|Web search|Search the web|Deep research|Create image|Create an image|Study and learn|Fotoğraf ve dosya ekle|Alan dosyaları|Web'de ara|Web’de ara|Web araması|Derin araştırma|Görsel oluştur|Çalış ve öğren)$/iu : /^(?:Settings|Personalization|Help|Ayarlar|Kişiselleştirme|Yardım)$/iu;
             const candidates = all(popup, '[role="menuitem"],[role="menuitemradio"],button').filter(eligible);
             if (candidates.length > 96)
                 return result({ status: "refused" });
@@ -928,7 +962,9 @@ function providerOperation(input) {
                 const name = tidy(label(node), 100);
                 if (!name || !whitelist.test(name))
                     continue;
-                rows.push({ node, item: { id: "dialog:" + rows.length, label: name, disabled: true, kind: "dialog" } });
+                const mode = request.kind === "files" ? toolModeName(name) : "";
+                const modeSelected = Boolean(mode && (current.activeModes?.includes(mode) || node.getAttribute("aria-checked") === "true" || node.getAttribute("aria-pressed") === "true" || node.getAttribute("aria-selected") === "true"));
+                rows.push({ node, item: { id: (mode ? "mode:" : "dialog:") + rows.length, label: name, disabled: !mode || isDisabled(node), kind: mode ? "choice" : "dialog", ...(mode ? { selected: modeSelected } : {}) } });
             }
         }
         const fingerprints = JSON.stringify([docNonce, originRoute, request.session, request.kind, rows.map(row => [row.item.id, row.item.label, row.item.detail ?? "", row.item.disabled ?? false, row.item.selected ?? false, row.value ?? null])]);
@@ -964,79 +1000,22 @@ function providerOperation(input) {
             row.node.dispatchEvent(new KeyboardEvent("keyup", { key: arrow, code: arrow, bubbles: true }));
             return result({ status: "dispatched", current: value, target: row.value });
         }
-        key(row.node, "Enter");
+        if (request.kind === "files") {
+            const mode = toolModeName(row.item.label);
+            if (!mode)
+                return result({ status: "refused" });
+            current.toolIntent = mode;
+            if (row.node instanceof HTMLButtonElement)
+                row.node.click();
+            else
+                key(row.node, "Enter");
+        }
+        else
+            key(row.node, "Enter");
         return result({ status: "dispatched" });
     }
     if (input.readinessOnly)
         return readiness();
-    if (input.feature) {
-        const featureResult = (feature) => ({ observation: base("provider", "provider-controls", originRoute), feature });
-        if (input.expectedRoute !== originRoute || !input.expiresAt || Date.now() >= input.expiresAt)
-            return featureResult({ status: "refused" });
-        const openPopup = shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"]');
-        const searchDialogs = openPopup.filter(popup => popup.getAttribute("role") === "dialog" && (/^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(label(popup)) ||
-            shown(popup, 'input').some(node => /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(node.getAttribute("placeholder") || node.getAttribute("aria-label") || ""))));
-        if (input.feature === "history" && searchDialogs.length === 1 && openPopup.length === 1)
-            return featureResult({ status: "open" });
-        if (input.feature === "model" && openPopup.length === 1 && openPopup[0].querySelector('[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]'))
-            return featureResult({ status: "open" });
-        if (input.feature === "files") {
-            const menus = openPopup.filter(popup => {
-                if (popup.getAttribute("role") !== "menu")
-                    return false;
-                if (popup.querySelector('[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]'))
-                    return true;
-                const items = shown(popup, 'button,[role="menuitem"]');
-                return items.some(item => /^(?:Add photos & files|Add photos and files|Fotoğraf ve dosya ekle)$/iu.test(label(item))) &&
-                    items.some(item => /^(?:Space files|Alan dosyaları)$/iu.test(label(item)));
-            });
-            if (menus.length === 1 && openPopup.every(popup => popup === menus[0] || popup.contains(menus[0]) || menus[0].contains(popup)))
-                return featureResult({ status: "open" });
-        }
-        const forms = all(document, 'form[data-chatgpt-composer]:not([data-logged-out])');
-        const sidebar = document.querySelector("#app-shell-sidebar");
-        if (forms.length !== 1 || !sidebar)
-            return featureResult({ status: "refused" });
-        const form = forms[0];
-        const modelSelector = 'button[data-equinox-model-picker],button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]';
-        const profile = all(form, 'button[data-equinox-model-picker]');
-        const model = profile.length === 1 ? profile : all(form, modelSelector).filter(node => !node.matches('[data-equinox-model-picker]'));
-        const effort = all(form, 'button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"],button[data-equinox-effort-picker]');
-        // The actual provider Add files and more trigger has been observed in
-        // its accessible UI; its menu contains Add photos & files (a file
-        // chooser action), which must not be opened by this menu-only request.
-        const file = all(form, 'button').filter(button => button.getAttribute("type") !== "submit" && (button.matches('[data-testid="composer-plus-btn"],[data-testid="composer-plus-button"],[data-composer-navigation-target="add-attachments"]') ||
-            /^(?:Add files and more|Dosya ve daha fazlasını ekle)$/iu.test(label(button))));
-        const search = all(sidebar, 'button,[role="button"],a').filter(element => element.matches('[data-initial-home-action="search"],[data-testid="search-chats-button"]') ||
-            /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(label(element)));
-        const allCandidates = input.feature === "model" ? model : input.feature === "effort" ? effort : input.feature === "files" ? file : search;
-        // Modal opening can mark its own trigger inert. The exact expanded
-        // trigger and its owned unique popup are positive read-only evidence.
-        const expanded = allCandidates.filter(candidate => {
-            const id = candidate.getAttribute("aria-controls");
-            const popup = id ? document.getElementById(id) : null;
-            return candidate.getAttribute("aria-expanded") === "true" && Boolean(popup && visible(popup) && openPopup.length === 1 && openPopup[0] === popup);
-        });
-        if (expanded.length === 1)
-            return featureResult({ status: "open" });
-        const candidates = allCandidates.filter(visible);
-        if (candidates.length !== 1)
-            return featureResult({ status: "refused" });
-        const candidate = candidates[0];
-        const control = candidate.getAttribute("aria-controls");
-        const owned = control ? document.getElementById(control) : null;
-        if (candidate.getAttribute("aria-expanded") === "true" && owned && visible(owned) && owned.matches('[role="menu"],[role="dialog"]') && openPopup.length === 1 && openPopup[0] === owned)
-            return featureResult({ status: "open" });
-        if (openPopup.length || candidate.getAttribute("aria-expanded") === "true" ||
-            candidate.getAttribute("aria-disabled") === "true" || (candidate instanceof HTMLButtonElement && candidate.disabled))
-            return featureResult({ status: "refused" });
-        const bounds = candidate.getBoundingClientRect();
-        const x = Math.round(bounds.left + bounds.width / 2), y = Math.round(bounds.top + bounds.height / 2);
-        const hit = document.elementFromPoint(x, y);
-        if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || !hit || !candidate.contains(hit))
-            return featureResult({ status: "refused" });
-        return featureResult({ status: "available", identity: JSON.stringify([docNonce, originRoute, input.feature, control || "", candidate.getAttribute("data-testid") || "", candidate.getAttribute("data-composer-navigation-target") || "", x, y]), x, y });
-    }
     function inspect() {
         // The provider can mutate between two inspect calls in one operation.
         // Cache only within this read, never across an actual send/stop click.
@@ -2124,59 +2103,6 @@ export function createAssistantProviderAdapter(contents) {
             cached = null;
         }
     }
-    async function openFeature(kind, expectedRoute, stillSelected) {
-        if (nativeSession || !["model", "effort", "files", "history"].includes(kind) || !stableDocument() || busy || !stillSelected() || canonicalRoute(contents.getURL()) !== expectedRoute)
-            return { outcome: "refused", reason: "provider-changed" };
-        const start = epoch;
-        busy = true;
-        projectionRevision++;
-        admitted = null;
-        cached = null;
-        capture = null;
-        modelCache = null;
-        const probe = () => evaluate({ nonce: randomUUID(), feature: kind, expectedRoute, expiresAt: Date.now() + WAIT_MS });
-        try {
-            const pre = await probe();
-            if (pre?.feature?.status === "open" && stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === expectedRoute)
-                return { outcome: "confirmed" };
-            if (pre?.feature?.status !== "available" || !stillSelected() || !stableDocument() || start !== epoch)
-                return { outcome: "refused", reason: "feature-unavailable" };
-            // Input is delivered only to the selected, physically presented
-            // provider WebContents. No synthetic page click bypasses trusted-event
-            // handling; zoom ambiguity and hit-test changes are explicit refusal.
-            if (contents.getZoomFactor() !== 1)
-                return { outcome: "refused", reason: "feature-layout" };
-            contents.focus();
-            const located = await probe();
-            const target = located?.feature;
-            if (target?.status === "open" && stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === expectedRoute)
-                return { outcome: "confirmed" };
-            if (target?.status !== "available" || !target.identity || target.identity !== pre.feature.identity ||
-                typeof target.x !== "number" || typeof target.y !== "number" || !Number.isSafeInteger(target.x) || !Number.isSafeInteger(target.y) ||
-                !stableDocument() || !stillSelected() || start !== epoch || canonicalRoute(contents.getURL()) !== expectedRoute || contents.getZoomFactor() !== 1 || !contents.isFocused())
-                return { outcome: "refused", reason: "feature-layout" };
-            try {
-                contents.sendInputEvent({ type: "mouseDown", button: "left", x: target.x, y: target.y, clickCount: 1 });
-                contents.sendInputEvent({ type: "mouseUp", button: "left", x: target.x, y: target.y, clickCount: 1 });
-            }
-            catch {
-                return { outcome: "uncertain", reason: "feature-unconfirmed" };
-            }
-            const deadline = Date.now() + 3000;
-            while (stableDocument() && stillSelected() && epoch === start && Date.now() < deadline) {
-                const after = await probe();
-                if (after?.feature?.status === "open" && stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === expectedRoute)
-                    return { outcome: "confirmed" };
-                await delay(80);
-            }
-            return { outcome: "uncertain", reason: "feature-unconfirmed" };
-        }
-        finally {
-            busy = false;
-            admitted = null;
-            cached = null;
-        }
-    }
     async function nativeMenu(kind, route, operation, token, id, stillSelected) {
         const refused = (reason) => ({ outcome: "refused", reason });
         const uncertain = (reason) => ({ outcome: "uncertain", reason });
@@ -2330,6 +2256,20 @@ export function createAssistantProviderAdapter(contents) {
             const view = await readUntil(session, value => value.status === "closed" || value.status === "reveal" ||
                 value.status === "open" && Boolean(value.items?.some(item => item.id === id && item.label === selected.label && item.selected)), 1400);
             const observed = Boolean(view?.status === "open" && view.items?.some(item => item.label === selected.label && item.selected));
+            if (kind === "files") {
+                if (view?.status === "closed") {
+                    // Keep the exact session alive long enough for the composer chip
+                    // to mount. Every probe is read-only and tied to the same route.
+                    const verified = view.toolSelected ? view : await readUntil(session, value => value.status === "closed" && value.toolSelected === true, 900);
+                    nativeSession = null;
+                    return verified?.toolSelected ? { outcome: "confirmed" } : uncertain("native-menu-tool-unconfirmed");
+                }
+                if (observed && await close(session))
+                    return { outcome: "confirmed" };
+                // An unknown popup may be a genuine permission or configuration
+                // request: neither acknowledge nor dismiss it through this bridge.
+                return uncertain("native-menu-tool-unconfirmed");
+            }
             // Provider model choice may return immediately to its effort panel.
             // Close the exact popup then verify the committed visible model owner.
             if (!await close(session))
@@ -2366,5 +2306,5 @@ export function createAssistantProviderAdapter(contents) {
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
-    return { snapshot, act, openFeature, nativeMenu, dispose };
+    return { snapshot, act, nativeMenu, dispose };
 }
