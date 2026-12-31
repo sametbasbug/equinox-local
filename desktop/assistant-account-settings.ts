@@ -20,13 +20,20 @@ export type AssistantAccountPrivacyReceipt = {
   confirmation?:{token:string;label:"Improve the model for everyone";from:boolean;to:boolean};
   menu?:NonNullable<AssistantAccountSettingsReceipt["menu"]>;
 };
+export type AssistantAccountArchiveReceipt={
+  outcome:"confirmed"|"refused"|"uncertain";reason?:string;
+  confirmation?:{token:string;label:"Unarchive chat";title:string;group?:string};
+  menu?:NonNullable<AssistantAccountSettingsReceipt["menu"]>;
+};
+type ArchiveOperation="prepare"|"confirm"|"cancel";
 type PrivacyOperation="prepare"|"confirm"|"cancel";
 type TextOperation="open"|"save"|"cancel";
 type Operation = "open"|"select"|"close";
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"edit-text"|"privacy-prepare";value?:string;destination?:string};
-type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupDiagnostic:string;navigation:Array<{id:string;label:string;category:string;destination?:string}>};
-type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"refused"|"waiting";reason:string};
-type PageInput = {owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;editor?:string;privacy?:string};
+type ArchiveRowEvidence={node:HTMLElement;button:HTMLButtonElement;deleteButton:HTMLButtonElement;title:string;group?:string;link?:HTMLAnchorElement;destination?:string;hrefIdentity?:string;mutable:boolean};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"edit-text"|"privacy-prepare"|"archive-prepare";value?:string;archive?:ArchiveRowEvidence;destination?:string};
+type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupDiagnostic:string;archiveRestorable?:string[];navigation:Array<{id:string;label:string;category:string;destination?:string}>};
+type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"refused"|"waiting";reason:string};
+type PageInput = {owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;editor?:string;privacy?:string;archive?:string};
 
 // The renderer can choose only an opaque item from a previously observed
 // settings menu. There is no CSS/URL/text input or generalized DOM action IPC.
@@ -76,7 +83,7 @@ function pageSettings(input:PageInput):PageResult {
   const label=(n:Element)=>bounded(n.getAttribute("aria-label")||((n.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean).map(id=>{const label=document.getElementById(id);return label&&visible(label)?display(label):"";}).join(" "))||n.getAttribute("title")||display(n));
   const equal=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
   const categoryIndex=(value:string)=>categories.findIndex(labels=>labels.some(x=>equal(x,value)));
-  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key"};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean}}};
+  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key"};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
   if(!world.__equinoxNativeAccountSettings||world.__equinoxNativeAccountSettings.owner!==input.owner)world.__equinoxNativeAccountSettings={owner:input.owner,document:input.nonce};
   const state=world.__equinoxNativeAccountSettings;
   if(input.document&&state.document!==input.document)return refuse("document-changed");
@@ -626,6 +633,106 @@ function pageSettings(input:PageInput):PageResult {
     }
     return checked==="true"||checked==="false"?{node,value:checked==="true"}:null;
   };
+  // Archived chats are user-owned records, not generic setting controls.
+  // The provider's established UI groups rows (including No project) with
+  // separate Unarchive/Delete buttons. Delete is never admitted here.
+  const archiveRestoreLabel=/^(?:Unarchive|Unarchive chat|Arşivden çıkar|Arşivden kaldır)$/iu;
+  const archiveDeleteLabel=/^(?:Delete|Delete chat|Sil|Sohbeti sil)$/iu;
+  const archiveRoute="https://chatgpt.com/settings/archived-chats";
+  const archiveDestination=(node:HTMLAnchorElement)=>{
+    try{const url=new URL(node.href);
+      return url.origin==="https://chatgpt.com"&&!url.username&&!url.password&&
+        /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(url.pathname)?url.origin+url.pathname.replace(/\/$/u,""):null;
+    }catch{return null;}
+  };
+  const archiveEvidence=()=>{
+    if(category!=="Archived chats"||popup||route!==archiveRoute||canonicalSettingsAction(location.href)!==route||!region||!region.isConnected||
+      !heading.isConnected||!region.contains(heading)||!visible(heading)||livePopups().length||Date.now()>=input.expiresAt)return null;
+    const currentHeadings=shown(document,'h1,[role="heading"][aria-level="1"]').filter(node=>categoryIndex(display(node))>=0);
+    if(currentHeadings.length!==1||currentHeadings[0]!==heading)return null;
+    const allButtons=region.querySelectorAll('button,[role="button"]');
+    if(allButtons.length>400)return null;
+    const actions=Array.from(allButtons).filter(node=>node instanceof HTMLButtonElement&&visible(node)&&outsideNav(node)) as HTMLButtonElement[];
+    const restoreButtons=actions.filter(node=>archiveRestoreLabel.test(label(node))),deleteButtons=actions.filter(node=>archiveDeleteLabel.test(label(node)));
+    const semanticRow=(node:Element)=>node.matches('tr,[role="row"],li,[role="listitem"],[data-sidebar-archive-chatgpt-id]');
+    const safeArchiveButton=(node:HTMLButtonElement)=>visible(node)&&!disabled(node)&&!node.matches(":disabled")&&localAction(node)&&
+      !node.form&&!["submit","reset"].includes((node.getAttribute("type")??"").toLowerCase())&&!node.hasAttribute("aria-haspopup")&&!node.hasAttribute("aria-expanded")&&node.getAttribute("aria-busy")!=="true";
+    const readTitle=(row:HTMLElement)=>{
+      const links=shown(row,'a[href]').filter((node):node is HTMLAnchorElement=>node instanceof HTMLAnchorElement&&!node.hasAttribute("download")&&
+        (!node.target||node.target==="_self")&&Boolean(archiveDestination(node))&&Boolean(display(node)));
+      if(links.length>1)return null;
+      const link=links[0];
+      if(link){
+        const title=display(link),destination=archiveDestination(link);
+        if(!title||!destination)return null;
+        const marker=row.getAttribute("data-sidebar-archive-chatgpt-id");
+        if(marker!==null&&destination.split("/").at(-1)!==marker)return null;
+        return {title,link,destination,hrefIdentity:link.href};
+      }
+      // Explicit title/row-header markup can be displayed read-only. It
+      // cannot authorize restoring a chat without its exact conversation link.
+      const titles=shown(row,'[data-conversation-title],[data-thread-title-trigger],[role="rowheader"],th[scope="row"]')
+        .filter(node=>!archiveRestoreLabel.test(display(node))&&!archiveDeleteLabel.test(display(node))&&Boolean(display(node)));
+      const unique=titles.filter(node=>!titles.some(other=>other!==node&&node.contains(other)));
+      return unique.length===1?{title:display(unique[0]!)}:null;
+    };
+    const groupOf=(row:HTMLElement)=>{
+      for(let parent=row.parentElement,depth=0;parent&&parent!==region&&depth<8;parent=parent.parentElement,depth++){
+        const headings=shown(parent,'h2,h3,[role="heading"]').filter(node=>node!==heading&&!row.contains(node));
+        if(headings.length===1){
+          const name=display(headings[0]!);
+          if(/^(?:No project|Proje yok)$/iu.test(name))return name;
+          if(name&&parent.matches('section,[role="group"],[aria-labelledby]'))return name;
+        }
+        if(headings.length>1)break;
+      }
+      return undefined;
+    };
+    const result:ArchiveRowEvidence[]=[];
+    let unsupported=0;
+    for(const button of restoreButtons.slice(0,50)){
+      let row:HTMLElement|null=null,deleteButton:HTMLButtonElement|undefined,titleProof:ReturnType<typeof readTitle>=null;
+      for(let candidate=button.parentElement,depth=0;candidate&&candidate!==region&&depth<8;candidate=candidate.parentElement,depth++){
+        if(!visible(candidate)||!outsideNav(candidate)||candidate.contains(heading)||candidate.contains(navRoot))break;
+        const restores=restoreButtons.filter(node=>candidate!.contains(node)),deletes=deleteButtons.filter(node=>candidate!.contains(node));
+        if(restores.length>1||deletes.length>1)break;
+        if(restores.length!==1||restores[0]!==button||deletes.length!==1)continue;
+        const proof=readTitle(candidate);
+        if(!proof)continue;
+        // A genuine semantic row or an exact pair plus unique conversation
+        // link is positive row ownership. No arbitrary surrounding panel.
+        if(!semanticRow(candidate)&&!proof.link)continue;
+        row=candidate;deleteButton=deletes[0];titleProof=proof;break;
+      }
+      if(!row||!deleteButton||!titleProof||result.some(item=>item.node===row||item.button===button||item.deleteButton===deleteButton)){
+        unsupported++;continue;
+      }
+      const group=groupOf(row);
+      const rowActions=actions.filter(node=>row!.contains(node));
+      const mutable=Boolean(titleProof.link&&titleProof.destination&&semanticRow(row)&&rowActions.length===2&&safeArchiveButton(button)&&
+        // The permanent Delete button positively identifies the row pair but
+        // receives no dispatch path.
+        rowActions.includes(deleteButton)&&!row.querySelector('input,textarea,select,form,[contenteditable="true"],[aria-busy="true"]'));
+      result.push({node:row,button,deleteButton,...titleProof,...(group?{group}:{}),mutable});
+    }
+    for(const row of result){
+      if(result.some(other=>other!==row&&(other.node.contains(row.node)||row.node.contains(other.node)||Boolean(row.destination&&other.destination===row.destination)||
+        other.title===row.title&&other.group===row.group)))row.mutable=false;
+    }
+    const textCandidates=region.querySelectorAll('p,span,[role="status"],[role="alert"]');
+    if(textCandidates.length>2400)return null;
+    const visibleTexts=Array.from(textCandidates).filter(node=>visible(node)&&outsideNav(node)).map(display);
+    const empty=visibleTexts.some(text=>/^(?:No archived chats|You have no archived chats|Arşivlenmiş sohbet yok|Arşivlenmiş sohbetiniz yok)$/iu.test(text));
+    const cloudWarning=visibleTexts.some(text=>/^(?:Couldn't load cloud chats|Could not load cloud chats|Bulut sohbetleri yüklenemedi)$/iu.test(text));
+    const virtual=Array.from(region.querySelectorAll('[aria-rowcount],[data-virtualized],[data-virtualized-list],[data-testid*="virtualized"]')).some(node=>
+      node.hasAttribute("aria-rowcount")?(!/^\d+$/u.test(node.getAttribute("aria-rowcount")??"")||Number(node.getAttribute("aria-rowcount"))>result.length):true);
+    const busy=region.matches('[aria-busy="true"]')||Boolean(region.querySelector('[aria-busy="true"],[role="progressbar"],[data-testid*="loading"]'));
+    const settled=!busy&&!virtual&&restoreButtons.length===result.length&&deleteButtons.length===result.length&&unsupported===0&&restoreButtons.length<=50;
+    return{rows:result,empty,cloudWarning,settled,partial:!settled||cloudWarning,region,
+      diagnostic:`archive-rows:r${Math.min(restoreButtons.length,99)}-d${Math.min(deleteButtons.length,99)}-a${result.length}-u${Math.min(unsupported,99)}-b${busy?1:0}-v${virtual?1:0}-c${cloudWarning?1:0}`};
+  };
+  const sameArchiveRow=(a:ArchiveRowEvidence,b:ArchiveRowEvidence)=>a.node===b.node&&a.button===b.button&&a.deleteButton===b.deleteButton&&
+    a.link===b.link&&a.destination===b.destination&&a.hrefIdentity===b.hrefIdentity&&a.title===b.title&&a.group===b.group;
   const rows:PageRow[]=[];
   let title="Settings",partial=false,popupPage:number|null=null,popupDiagnostic=popupOwnerDiagnostic;
   const appendCategories=()=>{
@@ -772,12 +879,25 @@ function pageSettings(input:PageInput):PageResult {
       else {partial=true;rows.push({node:null,action:"unavailable",item:{id:"custom-instructions",label:"Custom Instructions",detail:`Explicit text field and Save ownership not verified (${textDiagnostic}${textStructureDiagnostic()})`,kind:"dialog",control:"text",disabled:true}});}
     }
     if(category==="Plugins"){partial=true;rows.push({node:null,action:"unavailable",item:{id:"plugin-catalog-diagnostic",label:"Connected app catalog unavailable",detail:pluginCatalogDiagnostics(),disabled:true,kind:"dialog"}});}
+    if(category==="Archived chats"){
+      const archive=archiveEvidence();
+      if(archive){
+        // No claim of complete account history: this is only actual visible
+        // rows. The provider's cloud warning remains visible as a read-only fact.
+        partial=true;
+        for(const [index,row] of archive.rows.entries())rows.push({node:row.button,action:row.mutable&&archive.settled?"archive-prepare":"unavailable",archive:row,
+          item:{id:`archive:${index}`,label:row.title,...(row.group?{detail:row.group}:{}),kind:"dialog",disabled:true}});
+        if(archive.empty&&!archive.rows.length)rows.push({node:null,action:"unavailable",item:{id:"archive-empty",label:"No archived chats",kind:"dialog",disabled:true}});
+        if(archive.cloudWarning)rows.push({node:null,action:"unavailable",item:{id:"archive-cloud-warning",label:"Couldn't load cloud chats",kind:"dialog",disabled:true}});
+        if(!archive.rows.length&&!archive.empty||!archive.settled)rows.push({node:null,action:"unavailable",item:{id:"archive-unverified",label:"Some archived chat rows unavailable",detail:archive.diagnostic,kind:"dialog",disabled:true}});
+      }
+    }
     if(rows.length===contentStart){partial=true;rows.push({node:null,action:"unavailable",item:{id:"unavailable",label:"No supported controls in this section",detail:`settings-controls: region=${region?1:0}; scopes=${scopeCount}; depth=${scopeDepth}; shared=${scopeShared?1:0}; raw=${scopeRaw}; labels=${scopeLabels}; controls=${total}; popup=${popups}; closed=${closedTriggers}; generic=${generic}; switch=${switches}; select=${selects}; known=${known}`,kind:"dialog",disabled:true}});}
 
   }
   if(rows.length===0||rows.length>100||new Set(rows.map(r=>r.item.id)).size!==rows.length)return refuse("rows-unverified");
   const fingerprint=JSON.stringify([state.document,route,input.mode,category,Boolean(popup),partial,rows.map(r=>[r.item,r.action,r.value,r.destination])]);
-  const view:PageRead={route,document:state.document,category,title,fingerprint,items:rows.map(r=>r.item),popup:Boolean(popup),partial,popupPage,popupDiagnostic,navigation:rows.filter(r=>r.action==="navigate"&&r.value&&!r.item.disabled).map(r=>({id:r.item.id,label:r.item.label,category:r.value!,...(r.destination?{destination:r.destination}:{})}))};
+  const view:PageRead={route,document:state.document,category,title,fingerprint,items:rows.map(r=>r.item),popup:Boolean(popup),partial,popupPage,popupDiagnostic,...(category==="Archived chats"?{archiveRestorable:rows.filter(r=>r.action==="archive-prepare").map(r=>r.item.id)}:{}),navigation:rows.filter(r=>r.action==="navigate"&&r.value&&!r.item.disabled).map(r=>({id:r.item.id,label:r.item.label,category:r.value!,...(r.destination?{destination:r.destination}:{})}))};
   if(input.operation==="read"){
     state.last={fingerprint,rows,mode:input.mode,route,category};return{status:"ready",view};
   }
@@ -859,6 +979,51 @@ function pageSettings(input:PageInput):PageResult {
     const final=privacyEvidence();
     if(!final||final.node!==proof.node||final.value!==grant.from)return refuse("privacy-stale");
     final.node.click();return{status:"privacy-dispatched"};
+  }
+  if(input.operation==="archive-prepare"||input.operation==="archive-confirm"||input.operation==="archive-cancel"||input.operation==="archive-verify"){
+    if(category!=="Archived chats"||route!==archiveRoute||popup||!input.archive)return refuse("archive-unverified");
+    const grant=state.archive;
+    if(input.operation==="archive-cancel"){
+      if(grant?.token!==input.archive)return refuse("archive-stale");
+      delete state.archive;return{status:"archive-confirmed"};
+    }
+    const proof=archiveEvidence();
+    if(!proof||!proof.settled)return refuse("archive-unverified");
+    if(input.operation==="archive-prepare"){
+      const prior=state.last,row=prior?.rows.find(candidate=>candidate.item.id===input.id);
+      const matches=proof.rows.filter(candidate=>row?.archive&&sameArchiveRow(candidate,row.archive)&&candidate.mutable);
+      if(!prior||prior.fingerprint!==input.fingerprint||fingerprint!==input.fingerprint||row?.action!=="archive-prepare"||
+        matches.length!==1||!matches[0]!.destination||prior.rows.filter(candidate=>candidate.archive?.destination===matches[0]!.destination).length!==1)
+        return refuse("archive-stale");
+      delete state.last;
+      const chosen=matches[0]!;
+      state.archive={token:input.archive,row:chosen,remaining:proof.rows.filter(candidate=>candidate!==chosen),heading,region:proof.region,route,document:state.document,expires:Date.now()+60_000,dispatched:false};
+      const lease=input.archive;setTimeout(()=>{if(state.archive?.token===lease)delete state.archive;},60_000);
+      return{status:"archive-prepared",title:chosen.title,...(chosen.group?{group:chosen.group}:{})};
+    }
+    if(!grant||grant.token!==input.archive||grant.route!==route||grant.document!==state.document||grant.heading!==heading||grant.region!==proof.region||
+      Date.now()>=grant.expires)return refuse("archive-stale");
+    const unchangedRemaining=(items:ArchiveRowEvidence[])=>items.length===grant.remaining.length&&grant.remaining.every(row=>items.filter(item=>sameArchiveRow(item,row)).length===1);
+    if(input.operation==="archive-verify"){
+      // A row merely becoming hidden/virtualized or another row moving
+      // is not proof of restoration. Last-row removal additionally needs
+      // the provider's genuine visible empty state.
+      const remainingLinks=proof.region.querySelectorAll('a[href]');
+      const targetAbsent=remainingLinks.length<=512&&!Array.from(remainingLinks).some(node=>node instanceof HTMLAnchorElement&&archiveDestination(node)===grant.row.destination);
+      const absent=grant.dispatched&&!grant.row.node.isConnected&&!grant.row.button.isConnected&&targetAbsent&&
+        !proof.rows.some(row=>row.destination===grant.row.destination)&&unchangedRemaining(proof.rows)&&
+        (proof.rows.length>0||proof.empty);
+      return absent?{status:"archive-confirmed"}:waiting("archive-value-unconfirmed");
+    }
+    if(grant.dispatched)return refuse("archive-stale");
+    const matching=proof.rows.filter(row=>sameArchiveRow(row,grant.row)&&row.mutable);
+    if(matching.length!==1||!unchangedRemaining(proof.rows.filter(row=>row!==matching[0])))return refuse("archive-stale");
+    const final=archiveEvidence();
+    if(!final||!final.settled||final.region!==grant.region||final.rows.filter(row=>sameArchiveRow(row,grant.row)&&row.mutable).length!==1||
+      !unchangedRemaining(final.rows.filter(row=>!sameArchiveRow(row,grant.row)))||Date.now()>=input.expiresAt)return refuse("archive-stale");
+    // Consume human confirmation before the only click. Never invoke the
+    // adjacent Delete button or a provider confirmation popup.
+    grant.dispatched=true;grant.row.button.click();return{status:"archive-dispatched"};
   }
   const prior=state.last;
   if(!prior||prior.fingerprint!==input.fingerprint||prior.mode!==input.mode||prior.route!==route||prior.category!==category)return refuse("menu-evidence-changed");
@@ -952,12 +1117,13 @@ function canonicalSettingsRoute(value:string):string|null {try{const u=new URL(v
 const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
 export function createAssistantAccountSettings(contents:WebContents) {
-  const owner=randomUUID();let disposed=false,busy=false;let textEditor:{token:string;route:string;document:string;maxLength:number}|null=null;let privacyGrant:{token:string;route:string;document:string;from:boolean;to:boolean;expires:number}|null=null;let current:{token:string;view:PageRead;mode:PageInput["mode"]}|null=null;
+  const owner=randomUUID();let disposed=false,busy=false;let textEditor:{token:string;route:string;document:string;maxLength:number}|null=null;let privacyGrant:{token:string;route:string;document:string;from:boolean;to:boolean;expires:number}|null=null;
+  let archiveGrant:{token:string;route:string;document:string;title:string;group?:string;expires:number}|null=null;let current:{token:string;view:PageRead;mode:PageInput["mode"]}|null=null;
   const refuse=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"refused",reason});
   const uncertain=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"uncertain",reason});
   const alive=()=>!disposed&&!contents.isDestroyed();
   async function act(operation:Operation,token:string|undefined,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountSettingsReceipt>{
-    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||archiveGrant)return refuse("settings-unavailable");
     if(operation!=="open"&&(!current||current.token!==token))return refuse("settings-stale");
     if(operation==="select"&&(!id||!current?.view.items.some(item=>item.id===id&&!item.disabled&&item.control!=="text"&&item.control!=="privacy-switch")))return refuse("settings-choice");
     if(operation==="open"&&(token!==undefined||id!==undefined)||operation==="close"&&id!==undefined)return refuse("settings-request");
@@ -1108,7 +1274,7 @@ export function createAssistantAccountSettings(contents:WebContents) {
     }finally{busy=false;}
   }
   async function actText(operation:TextOperation,token:string,id:string|undefined,value:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountTextReceipt>{
-    if(!alive()||!stillSelected()||busy||privacyGrant)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||privacyGrant||archiveGrant)return refuse("settings-unavailable");
     if(operation==="open"){
       if(textEditor||!current||current.token!==token||id!=="custom-instructions"||value!==undefined||!current.view.items.some(item=>item.id===id&&!item.disabled&&item.control==="text"))return refuse("text-editor-stale");
     }else if(!textEditor||textEditor.token!==token||id!==undefined||operation==="cancel"&&value!==undefined||operation==="save"&&(typeof value!=="string"||value.length<1||value.length>textEditor.maxLength))return refuse("text-editor-stale");
@@ -1158,7 +1324,7 @@ export function createAssistantAccountSettings(contents:WebContents) {
     }finally{busy=false;}
   }
   async function actPrivacy(operation:PrivacyOperation,token:string,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountPrivacyReceipt>{
-    if(!alive()||!stillSelected()||busy||textEditor)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||textEditor||archiveGrant)return refuse("settings-unavailable");
     if(privacyGrant&&Date.now()>=privacyGrant.expires)privacyGrant=null;
     if(operation==="prepare"){
       if(privacyGrant||!current||current.token!==token||id!=="model-improvement"||!current.view.items.some(item=>item.id===id&&!item.disabled&&item.control==="privacy-switch"))return refuse("privacy-stale");
@@ -1209,5 +1375,61 @@ export function createAssistantAccountSettings(contents:WebContents) {
       return uncertain("privacy-value-unconfirmed");
     }finally{busy=false;}
   }
-  return{act,actText,actPrivacy,dispose(){disposed=true;current=null;textEditor=null;privacyGrant=null;}};
+  // Main-only until the native restore confirmation is wired and the
+  // exact provider row shape is verified live. Generic settings selections
+  // cannot invoke this separate human confirmation action.
+  async function actArchive(operation:ArchiveOperation,token:string,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountArchiveReceipt>{
+    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant)return refuse("settings-unavailable");
+    if(archiveGrant&&Date.now()>=archiveGrant.expires)archiveGrant=null;
+    if(operation==="prepare"){
+      if(archiveGrant||!current||current.token!==token||!id||!current.view.archiveRestorable?.includes(id))return refuse("archive-stale");
+    }else if(!archiveGrant||archiveGrant.token!==token||id!==undefined)return refuse("archive-stale");
+    const prior=current,grant=archiveGrant;current=null;archiveGrant=null;busy=true;
+    const deadline=Date.now()+6000,route=prior?.view.route??grant?.route,document=prior?.view.document??grant?.document;
+    const compatible=()=>Boolean(route&&document&&alive()&&stillSelected()&&Date.now()<deadline&&canonicalSettingsRoute(contents.getURL())===route&&!contents.isLoadingMainFrame());
+    async function call(request:Omit<PageInput,"owner"|"nonce"|"expiresAt"|"route"|"document"|"mode">):Promise<PageResult|null>{
+      if(!compatible())return null;
+      const expiresAt=Math.min(deadline,Date.now()+1200);let timer:ReturnType<typeof setTimeout>|undefined;
+      try{
+        const script=`(${pageSettings.toString()})(${JSON.stringify({...request,owner,nonce:randomUUID(),route,document,mode:"section",expiresAt})})`;
+        const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004,[{code:script}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expiresAt-Date.now()));})]);
+        return compatible()&&result&&typeof result.status==="string"?result as PageResult:null;
+      }catch{return null;}finally{if(timer)clearTimeout(timer);}
+    }
+    async function menu(outcome:"confirmed"|"uncertain"|"refused",reason?:string):Promise<AssistantAccountArchiveReceipt>{
+      const result=await call({operation:"read"});
+      if(result?.status!=="ready"||result.view.category!=="Archived chats"||result.view.popup)return{outcome,...(reason?{reason}:{})};
+      const next=randomUUID();current={token:next,view:result.view,mode:"section"};
+      return{outcome,...(reason?{reason}:{}),menu:{token:next,title:result.view.title,items:result.view.items,partial:true}};
+    }
+    try{
+      if(operation==="prepare"&&prior){
+        const next=randomUUID(),result=await call({operation:"archive-prepare",archive:next,id:id!,fingerprint:prior.view.fingerprint});
+        const selected=prior.view.items.find(item=>item.id===id);
+        if(result?.status!=="archive-prepared"||result.title!==selected?.label||result.group!==selected?.detail)return menu("refused","archive-unverified");
+        archiveGrant={token:next,route:prior.view.route,document:prior.view.document,title:result.title,...(result.group?{group:result.group}:{}),expires:Date.now()+60_000};
+        setTimeout(()=>{if(archiveGrant?.token===next)archiveGrant=null;},60_000);
+        return{outcome:"confirmed",confirmation:{token:next,label:"Unarchive chat",title:result.title,...(result.group?{group:result.group}:{})}};
+      }
+      if(!grant)return refuse("archive-stale");
+      if(operation==="cancel"){
+        const result=await call({operation:"archive-cancel",archive:grant.token});
+        return menu(result?.status==="archive-confirmed"?"confirmed":"uncertain",result?.status==="archive-confirmed"?undefined:"archive-close-unconfirmed");
+      }
+      const dispatch=await call({operation:"archive-confirm",archive:grant.token});
+      if(dispatch?.status!=="archive-dispatched")return menu(dispatch?.status==="refused"?"refused":"uncertain","archive-confirm-unverified");
+      let stable=0,observations=0;
+      while(compatible()){
+        const proof=await call({operation:"archive-verify",archive:grant.token});
+        if(proof?.status==="refused"&&proof.reason.startsWith("unowned-popup"))return uncertain("archive-provider-confirmation-unverified");
+        if(proof?.status==="archive-confirmed"){
+          if(!stable)stable=Date.now();observations++;
+          if(observations>=3&&Date.now()-stable>=500){await call({operation:"archive-cancel",archive:grant.token});return menu("confirmed");}
+        }else{stable=0;observations=0;}
+        await sleep(120);
+      }
+      return uncertain("archive-value-unconfirmed");
+    }finally{busy=false;}
+  }
+  return{act,actText,actPrivacy,actArchive,dispose(){disposed=true;current=null;textEditor=null;privacyGrant=null;archiveGrant=null;}};
 }
