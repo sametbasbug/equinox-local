@@ -206,11 +206,16 @@ function pageSettings(input) {
     // so require prior zero popups plus the exact now-visible provider dialog,
     // title, unique native file control and associated form before admission.
     const petRoute = "https://chatgpt.com/settings/pets";
+    const petUploadNames = ["Maskot yükle", "Upload a pet", "Upload pet"];
+    let petTriggerDiagnostic = "pet-upload-trigger-unverified";
     const petTrigger = () => {
         const nodes = document.querySelectorAll("#chatgpt-pet-upload"), node = nodes[0];
-        return nodes.length === 1 && node instanceof HTMLButtonElement && node.type === "button" && !node.form && visible(node) && localAction(node) &&
-            ["Maskot yükle", "Upload a pet"].includes(display(node)) && label(node) === display(node) &&
-            !node.hasAttribute("aria-controls") && !node.hasAttribute("aria-owns") && !node.disabled ? node : null;
+        const button = node instanceof HTMLButtonElement ? node : null;
+        const flags = { picker: Number(Boolean(input.petPicker)), count: Math.min(nodes.length, 99), button: Number(Boolean(button)), type: Number(button?.type === "button"), form: Number(Boolean(button?.form)),
+            visible: Number(Boolean(node && visible(node))), action: Number(Boolean(button && localAction(button))), text: Number(Boolean(node && petUploadNames.includes(display(node)))), label: Number(Boolean(node && label(node) === display(node))),
+            controls: Number(Boolean(node?.hasAttribute("aria-controls") || node?.hasAttribute("aria-owns"))), disabled: Number(Boolean(button?.disabled)) };
+        petTriggerDiagnostic = "pet-upload:" + Object.entries(flags).map(([key, value]) => key + "=" + value).join(";");
+        return nodes.length === 1 && button && flags.type && !flags.form && flags.visible && flags.action && flags.text && flags.label && !flags.controls && !flags.disabled ? button : null;
     };
     const petDisabled = (n) => n.matches(":disabled") || n.hasAttribute("disabled") || n.getAttribute("aria-disabled") === "true" || n.hasAttribute("data-disabled");
     const petFileMatches = (file, sprite) => Boolean(sprite && file.files?.length === 1 && file.files[0].name === sprite.name && file.files[0].size === sprite.size && file.files[0].type === sprite.mime);
@@ -218,14 +223,14 @@ function pageSettings(input) {
         const lease = state.petUpload;
         if (!lease || lease.document !== state.document || lease.route !== route || route !== petRoute || !lease.trigger.isConnected ||
             document.querySelectorAll("#chatgpt-pet-upload").length !== 1 || document.getElementById("chatgpt-pet-upload") !== lease.trigger ||
-            !["Maskot yükle", "Upload a pet"].includes(display(lease.trigger)))
+            !petUploadNames.includes(display(lease.trigger)))
             return null;
         const popups = livePopups(), dialog = popups[0];
         if (popups.length !== 1 || !(dialog instanceof HTMLElement) || dialog.getAttribute("role") !== "dialog" || lease.dialog && lease.dialog !== dialog)
             return null;
         const headId = dialog.getAttribute("aria-labelledby") || "", headings = headId && !/\s/u.test(headId) ? document.querySelectorAll('#' + CSS.escape(headId)) : [];
         const head = headings[0];
-        if (headings.length !== 1 || !head || !dialog.contains(head) || !visible(head) || !head.matches("h1,h2") || !["Maskot yükle", "Upload a pet"].includes(display(head)))
+        if (headings.length !== 1 || !head || !dialog.contains(head) || !visible(head) || !head.matches("h1,h2") || !petUploadNames.includes(display(head)))
             return null;
         const forms = dialog.querySelectorAll("form"), form = forms[0], files = document.querySelectorAll('input[type="file"]'), file = files[0];
         if (forms.length !== 1 || !(form instanceof HTMLFormElement) || files.length !== 1 || !(file instanceof HTMLInputElement) || file.form !== form || !form.contains(file) ||
@@ -875,7 +880,10 @@ function pageSettings(input) {
         "voice-account-dictionary": { name: "Dictionary", kind: "dialog", mutable: false },
         "voice-read-aloud-model": { name: "Read aloud model", kind: "menu", mutable: true },
     };
+    const voiceMeaningDiagnostics = {};
     const voiceMeaning = (node, entry, id) => {
+        const fail = (reason) => { voiceMeaningDiagnostics[id] = reason; return null; };
+        voiceMeaningDiagnostics[id] = "starting";
         // An ID and role are not sufficient authority: the actual visible or
         // associated label must name the preference, and every direct label
         // channel must agree. Never interpret activation text as a value.
@@ -888,7 +896,7 @@ function pageSettings(input) {
         };
         const fields = names[id];
         if (!fields)
-            return null;
+            return fail("field");
         const dotLabel = (text) => id === "voice-dot-voice" && Boolean(bounded(text)) &&
             /^(?:[^\s].{0,70} için ses|Voice for [^\s].{0,70})$/iu.test(text) && !/(?:start|preview|play|microphone|başlat|önizle|oynat|mikrofon)/iu.test(text);
         const isField = (text) => fields.some(name => equal(text, name)) || dotLabel(text);
@@ -899,7 +907,7 @@ function pageSettings(input) {
         if (isSwitch) {
             if (rendered) {
                 if (!isField(rendered))
-                    return null;
+                    return fail("switch-render");
                 positive = true;
             }
         }
@@ -921,10 +929,10 @@ function pageSettings(input) {
             else
                 positive = true;
             if (!acceptable(current))
-                return null;
+                return fail("current");
         }
         if (!isSwitch && !acceptable(current))
-            return null;
+            return fail("current");
         const agree = (rawLabel) => {
             const value = normalize(rawLabel);
             if (isField(value)) {
@@ -944,26 +952,26 @@ function pageSettings(input) {
         for (const attribute of ["aria-label", "title"]) {
             const actual = node.getAttribute(attribute);
             if (actual !== null && !agree(actual))
-                return null;
+                return fail("label-" + attribute);
         }
         const referenced = node.getAttribute("aria-labelledby");
         if (referenced !== null) {
             const ids = referenced.split(/\s+/u).filter(Boolean);
             if (!ids.length || ids.length > 4 || new Set(ids).size !== ids.length)
-                return null;
+                return fail("linked-count");
             const texts = [];
             for (const ref of ids) {
                 const matches = document.querySelectorAll('#' + CSS.escape(ref));
                 const label = matches[0];
                 if (matches.length !== 1 || !label || !entry.contains(label) || !visible(label))
-                    return null;
+                    return fail("linked-owner");
                 const value = display(label);
                 if (!agree(value))
-                    return null;
+                    return fail("linked-value");
                 texts.push(value);
             }
             if (!agree(texts.join(" ")))
-                return null;
+                return fail("linked-combined");
         }
         if (node instanceof HTMLInputElement) {
             for (const label of Array.from(node.labels ?? [])) {
@@ -979,12 +987,12 @@ function pageSettings(input) {
         if (!positive && ["voice-language", "voice-account-voice", "voice-dot-voice"].includes(id)) {
             const controls = shown(entry, 'button,[role="button"],[role="switch"],input,select,[role="combobox"]').filter(n => n !== node && !node.contains(n) && !n.contains(node));
             if (controls.length)
-                return null;
+                return fail("row-controls");
             let branch = node;
             for (let depth = 0; branch !== entry && depth < 7; depth++) {
                 const parent = branch.parentElement;
                 if (!parent || !entry.contains(parent))
-                    return null;
+                    return fail("row-owner");
                 const siblings = Array.from(parent.children).filter(n => n !== branch && visible(n) && Boolean(display(n)));
                 if (!siblings.length) {
                     branch = parent;
@@ -994,7 +1002,7 @@ function pageSettings(input) {
                 // primary text slot first. Descendant matches after a competing
                 // primary label or a description never establish ownership.
                 if (siblings.length !== 1)
-                    return null;
+                    return fail("row-siblings");
                 const labelBranch = siblings[0];
                 let primary = labelBranch;
                 for (let slot = 0; slot < 5; slot++) {
@@ -1008,7 +1016,7 @@ function pageSettings(input) {
                     primary = children[0];
                 }
                 if (!isField(display(primary)))
-                    return null;
+                    return fail("row-primary");
                 // Competing explicit labels or short activation labels in the
                 // same structural branch contradict the primary slot. Descriptive
                 // prose is not projected and never grants authority.
@@ -1021,7 +1029,7 @@ function pageSettings(input) {
                     const activation = /^(?:Start|Preview|Play|Record|Enable microphone|Open microphone|Start voice|Başlat|Önizle|Oynat|Kaydet|Mikrofonu aç|Sesi başlat|Konuşmayı başlat)(?:\s|$)/iu.test(text);
                     return known || activation || n.matches('label,[data-setting-label],h2,h3') && !isField(text);
                 }))
-                    return null;
+                    return fail("row-competition");
                 positive = true;
                 break;
             }
@@ -1031,8 +1039,9 @@ function pageSettings(input) {
                 ["dot'un için bir ses seç", "Choose a voice for your dot"];
             const leaves = shown(entry, 'p,span,div').filter(n => !node.contains(n) && !n.contains(node) && !Array.from(n.children).some(visible));
             if (leaves.filter(n => captions.some(text => equal(display(n), text))).length !== 1)
-                return null;
+                return fail("static-caption");
         }
+        voiceMeaningDiagnostics[id] = positive ? "proven" : "no-positive";
         return positive ? { current } : null;
     };
     const voiceOwner = (node, scope = region) => {
@@ -1124,12 +1133,16 @@ function pageSettings(input) {
         const owner = voiceOwner(node);
         return Boolean(owner && owner.spec.mutable && owner.meaning && owner.spec.kind === "menu" && owner.spec.name === name && owner.meaning.current);
     };
+    const voiceSelectorDiagnostics = {};
     const voiceSelectorTrigger = (node, scope = region) => {
         const owner = voiceOwner(node, scope);
-        if (!owner || !["voice-account-voice", "voice-dot-voice"].includes(owner.id) || !owner.meaning?.current ||
-            !(node instanceof HTMLButtonElement) || node.type !== "button" || node.getAttribute("aria-haspopup") !== "dialog" ||
-            node.getAttribute("data-state") !== "closed" || node.getAttribute("aria-expanded") !== "false" || node.hasAttribute("aria-controls") ||
-            node.hasAttribute("aria-owns") || node.id || disabled(node))
+        if (!owner || !["voice-account-voice", "voice-dot-voice"].includes(owner.id))
+            return null;
+        const flags = { meaning: Number(Boolean(owner.meaning?.current)), button: Number(node instanceof HTMLButtonElement), type: Number(node instanceof HTMLButtonElement && node.type === "button"),
+            dialog: Number(node.getAttribute("aria-haspopup") === "dialog"), closed: Number(node.getAttribute("data-state") === "closed"), expanded: Number(node.getAttribute("aria-expanded") === "false"),
+            controls: Number(node.hasAttribute("aria-controls")), owns: Number(node.hasAttribute("aria-owns")), id: Number(Boolean(node.id)), disabled: Number(disabled(node)) };
+        voiceSelectorDiagnostics[owner.id] = Object.entries(flags).map(([key, value]) => key + "=" + value).join("/");
+        if (!flags.meaning || !flags.button || !flags.type || !flags.dialog || !flags.closed || !flags.expanded || flags.controls || flags.owns || flags.id || flags.disabled)
             return null;
         return owner;
     };
@@ -1448,6 +1461,7 @@ function pageSettings(input) {
         const clamp = (n) => Math.min(n, 99);
         const info = { groups: clamp(sets.length), fieldset: Number(group instanceof HTMLFieldSetElement), region: Number(Boolean(group && region.contains(group))), visible: Number(Boolean(group && visible(group))), outsideNav: Number(Boolean(group && outsideNav(group))), inputs: 0, radios: 0, globalRadios: 0, checked: 0,
             radioId: 0, radioForm: 0, radioHidden: 0, radioOwnHidden: 0, radioAncestorAction: 0, radioAncestorTabOnly: 0, radioAncestorTabOutside: 0, radioVisible: 0,
+            tabDiv: 0, tabFieldset: 0, tabOther: 0, tabGroup: 0, tabZero: 0, tabMinusOne: 0, tabOtherValue: 0, tabRole: 0, tabRoleGroup: 0, tabRoleRadio: 0, tabAria: 0, tabHandler: 0, nearestAllowed: 0, blockedTab: 0, blockedAction: 0, blockedGroup: 0, blockedOutside: 0,
             labelCount: 0, labelOwner: 0, labelAction: 0, labelRole: 0, labelAncestor: 0, labelAncestorTabOnly: 0, labelAncestorTabOutside: 0, labelVisible: 0, labelNamed: 0, labelUnsafe: 0, labelNames: 0, childAction: 0, admitted: 0, uniqueNames: 0 };
         const diagnostic = (gate) => { petDiagnostic = "pets:" + gate + "; " + Object.entries(info).map(([key, value]) => key + "=" + clamp(value)).join(";"); };
         if (sets.length !== 1 || !(group instanceof HTMLFieldSetElement) || !region.contains(group) || !visible(group) || !outsideNav(group)) {
@@ -1499,6 +1513,44 @@ function pageSettings(input) {
                 info.radioAncestorTabOnly++;
                 if (!group.contains(ancestor))
                     info.radioAncestorTabOutside++;
+                if (ancestor.tagName === "DIV")
+                    info.tabDiv++;
+                else if (ancestor.tagName === "FIELDSET")
+                    info.tabFieldset++;
+                else
+                    info.tabOther++;
+                if (ancestor === group)
+                    info.tabGroup++;
+                const tabindex = ancestor.getAttribute("tabindex");
+                if (tabindex === "0")
+                    info.tabZero++;
+                else if (tabindex === "-1")
+                    info.tabMinusOne++;
+                else
+                    info.tabOtherValue++;
+                const role = ancestor.getAttribute("role");
+                if (role !== null)
+                    info.tabRole++;
+                if (role === "group")
+                    info.tabRoleGroup++;
+                if (role === "radiogroup")
+                    info.tabRoleRadio++;
+                if (["aria-haspopup", "aria-expanded", "aria-controls", "aria-owns"].some(attr => ancestor.hasAttribute(attr)))
+                    info.tabAria++;
+                if (["onclick", "onkeydown", "onkeyup", "onkeypress", "onpointerdown", "onmousedown"].some(attr => ancestor.hasAttribute(attr)))
+                    info.tabHandler++;
+                if (passivePetAncestor(ancestor))
+                    info.nearestAllowed++;
+            }
+            if (blockedAncestor) {
+                if (tabOnly(blockedAncestor))
+                    info.blockedTab++;
+                else
+                    info.blockedAction++;
+                if (blockedAncestor === group)
+                    info.blockedGroup++;
+                if (!group.contains(blockedAncestor))
+                    info.blockedOutside++;
             }
             if (visible(radio))
                 info.radioVisible++;
@@ -2930,7 +2982,7 @@ function pageSettings(input) {
                     rows.push({ node: trigger, action: "pet-upload-open", item: { id: "pet-upload", label: "Upload a pet", kind: "submenu" } });
                 else {
                     partial = true;
-                    rows.push({ node: null, action: "unavailable", item: { id: "pet-upload", label: "Upload a pet", disabled: true, kind: "dialog" } });
+                    rows.push({ node: null, action: "unavailable", item: { id: "pet-upload", label: "Upload a pet", detail: petTriggerDiagnostic, disabled: true, kind: "dialog" } });
                 }
             }
         }
@@ -2948,7 +3000,7 @@ function pageSettings(input) {
                 return [labels, explicit, associated].map(x => Math.min(x, 99)).join("/");
             }).join(";");
             const raw = controls.length, aria = controls.filter(n => Boolean(n.getAttribute("aria-label"))).length, linked = controls.filter(n => Boolean(n.getAttribute("aria-labelledby"))).length;
-            rows.push({ node: null, action: "unavailable", item: { id: "voice-unverified", label: "Some voice settings are unavailable", detail: `voice-fields labels/explicit/associated (Voice; Voice selection; Language; Intelligence; Background conversations; Start with Voice): ${evidence}; raw=${raw}; aria=${aria}; linked=${linked}`, disabled: true, kind: "dialog" } });
+            rows.push({ node: null, action: "unavailable", item: { id: "voice-unverified", label: "Some voice settings are unavailable", detail: `voice-fields labels/explicit/associated (Voice; Voice selection; Language; Intelligence; Background conversations; Start with Voice): ${evidence}; raw=${raw}; aria=${aria}; linked=${linked}; selectors=${["voice-account-voice", "voice-dot-voice"].map(id => id + ":" + voiceMeaningDiagnostics[id] + "/" + voiceSelectorDiagnostics[id]).join(";")}`, disabled: true, kind: "dialog" } });
         }
         if (category === "Personalization") {
             const trigger = instructionTrigger(), editor = textEvidence();
