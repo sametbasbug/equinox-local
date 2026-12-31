@@ -107,6 +107,8 @@ const TR_UI = Object.freeze({
   "Thinking": "Düşünme",
   "Model": "Model",
   "Enter to send": "Enter ile gönder",
+  "⌘ + Enter to send": "⌘ + Enter ile gönder",
+  "Ctrl + Enter to send": "Ctrl + Enter ile gönder",
   "Add project context": "Proje bağlamı ekle",
   "Attach files": "Dosya ekle",
   "Jump to latest message": "Son mesaja git",

@@ -662,6 +662,51 @@ function renderAssistantMenuDiagnostic(id:string,code:string|undefined){
   status.textContent=code?localizeUiText("Menu diagnostic")+": "+code:"";
 }
 let assistantMenuState:AssistantNativeMenuState|null=null;
+// Every Assistant tab and the hidden settings view use the same isolated
+// provider session (persist:equinox-chatgpt-web-pilot). Native settings
+// cannot switch or sign out accounts. Retain only a verified, benign enum
+// for this renderer lifetime; authentication or genuine provider review
+// invalidates it. No profile name is used as account identity.
+type AssistantSendKeyMode="enter"|"multiline"|"modified";
+let assistantSendKeyPreference:AssistantSendKeyMode|null=null;
+const assistantSendKeyField="Send message";
+function assistantSendKeyMode(value:unknown):AssistantSendKeyMode|null{
+  if(value==="Enter")return "enter";
+  if(value==="⌘ + Enter for multiline prompts"||value==="Ctrl + Enter for multiline prompts")return "multiline";
+  if(value==="⌘ + Enter always"||value==="Ctrl + Enter always")return "modified";
+  return null;
+}
+function observedAssistantSendKey(menu:AssistantNativeMenu):{mode:AssistantSendKeyMode|null}|null{
+  if(menu.title!=="General"&&menu.title!=="Genel"&&menu.title!==assistantSendKeyField)return null;
+  if(menu.title===assistantSendKeyField){
+    const rows=menu.items.filter(row=>/^option:\d+$/u.test(row.id)&&row.selected===true&&row.kind==="choice");
+    return {mode:rows.length===1?assistantSendKeyMode(rows[0]!.label):null};
+  }
+  const rows=menu.items.filter(row=>/^control:\d+$/u.test(row.id)&&row.label===assistantSendKeyField&&row.kind==="submenu");
+  return {mode:rows.length===1?assistantSendKeyMode(rows[0]!.detail):null};
+}
+function currentAssistantSendKeyMode():AssistantSendKeyMode{
+  const preference=assistantSendKeyPreference,current=assistantPresentationSnapshot??assistantDisplaySnapshot;
+  if(!preference||!current||current.snapshot.reason==="sign-in")return "modified";
+  return preference;
+}
+function assistantMacShortcut(){return /Mac/i.test(navigator.platform);}
+function assistantKeySends(event:Pick<KeyboardEvent,"key"|"shiftKey"|"isComposing"|"keyCode"|"altKey"|"metaKey"|"ctrlKey">,mode:AssistantSendKeyMode,text:string,mac:boolean):boolean{
+  if(event.key!=="Enter"||event.shiftKey||event.isComposing||event.keyCode===229||event.altKey)return false;
+  const modified=mac?event.metaKey&&!event.ctrlKey:event.ctrlKey&&!event.metaKey;
+  const plain=!event.metaKey&&!event.ctrlKey;
+  if(mode==="enter")return plain;
+  if(mode==="multiline")return modified||plain&&!/[\r\n]/u.test(text);
+  return modified;
+}
+function renderAssistantSendShortcut(input:HTMLTextAreaElement){
+  const shortcut=document.querySelector<HTMLElement>(".assistant-native-shortcut")!;
+  const mode=currentAssistantSendKeyMode();
+  const modifier=assistantMacShortcut()?"⌘ + Enter to send":"Ctrl + Enter to send";
+  shortcut.textContent=localizeUiText(mode==="enter"||mode==="multiline"&&!/[\r\n]/u.test(input.value)?"Enter to send":modifier);
+  shortcut.hidden=!input.value.trim();
+}
+
 let assistantAccountInertOwned=false;
 let assistantDraftPanelOpen=false;
 let assistantRequiredReview:"approval"|null=null;
@@ -1144,7 +1189,7 @@ function renderAssistantPresentation(){
     button.setAttribute("aria-controls",kind==="account"?"assistant-native-menu":"assistant-native-menu-items");
     button.setAttribute("aria-expanded",String(assistantMenuState?.kind===kind));
   }
-  document.querySelector<HTMLElement>(".assistant-native-shortcut")!.hidden=!input.value.trim();
+  renderAssistantSendShortcut(input);
   const placeholder=localizeUiText("Message {name}…").replace("{name}",assistantAgentIdentity.name);
   input.placeholder=placeholder;
   if(assistantSelectedTab&&assistantPresentationActive)syncAssistantDraftPresence(assistantSelectedTab);
@@ -1320,6 +1365,7 @@ async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:Assis
     if(menu.kind!=="history"||typeof query!=="string"||query.length>160||query.includes("\0")||hasAssistantTabDraft(menu.tabId))return false;
     menu.query=query;
   }
+  if(menu.kind==="account"&&operation==="select"&&menu.menu?.title===assistantSendKeyField&&typeof id==="string"&&/^option:\d+$/u.test(id))assistantSendKeyPreference=null;
   menu.busy=true;menu.notice="";
   delete menu.reasonCode;
   renderAssistantMenu();renderAssistantPresentation();
@@ -1341,6 +1387,12 @@ async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:Assis
     result.menu.items.every(item=>typeof item.id==="string"&&typeof item.label==="string")?result.menu:null;
   const confirmed=result.outcome==="confirmed"&&!!fresh;
   if(confirmed){
+    if(menu.kind==="account"){
+      const observed=observedAssistantSendKey(fresh!);
+      if(observed){
+        assistantSendKeyPreference=observed.mode;
+      }
+    }
     menu.menu=fresh!;delete menu.failed;delete menu.reasonCode;
     assistantLastMenuDiagnostic=null;clearAssistantMenuRecovery(menu);
     if(operation==="query")menu.queried=true;
@@ -1425,6 +1477,7 @@ function invalidateAssistantPresentation(keepDisplay=false){
   scheduleAssistantPresentation(0);
 }
 function acceptAssistantPresentation(result:{tabId:string;snapshot:AssistantProviderSnapshot},readinessOnly=false){
+  const before=assistantPresentationSnapshot??assistantDisplaySnapshot;
   assistantPresentationSnapshot=result;
   const snap=result.snapshot,code=snap.eligibilityReason;
   if(snap.reason==="provider-draft"||code==="provider-draft-text"||code==="provider-attachment")assistantExternalDraftTabs.add(result.tabId);
@@ -1433,7 +1486,12 @@ function acceptAssistantPresentation(result:{tabId:string;snapshot:AssistantProv
     assistantProviderDetail=snap.status==="provider"&&snap.route&&code&&/^[a-z0-9_-]{1,80}$/u.test(code)?{tabId:result.tabId,route:snap.route,code}:null;
   }else if(assistantProviderDetail&&(assistantProviderDetail.tabId!==result.tabId||assistantProviderDetail.route!==snap.route))assistantProviderDetail=null;
   if(result.snapshot.route!==null&&result.tabId===assistantSelectedTab)setAssistantDraftKey(assistantDraftKey(result.tabId,result.snapshot.route));
-  if(snap.reason==="sign-in"){assistantDisplaySnapshot=null;}
+  if(snap.reason==="sign-in"){assistantDisplaySnapshot=null;assistantSendKeyPreference=null;}
+  const providerIdentity=snap.userName??snap.user?.name??null;
+  // A changed projected label can invalidate a preference; matching labels
+  // never establish account identity or enable cross-session reuse.
+  const previousIdentity=before?.snapshot.userName??before?.snapshot.user?.name??null;
+  if(previousIdentity&&providerIdentity&&previousIdentity!==providerIdentity)assistantSendKeyPreference=null;
   const recovery=assistantMenuRecoveryTargets.get(result.tabId);
   if(recovery&&((snap.route!==null&&snap.route!==recovery.route)||assistantReadySnapshot(snap))){
     assistantMenuRecoveryTargets.delete(result.tabId);
@@ -1535,6 +1593,9 @@ async function pollAssistantPresentation(){
     const uncertain=assistantUncertain.has(result.tabId),reason=snap.reason||"";
     const mustReview=!uncertain&&reason==="active-interactive"&&snap.eligibilityReason==="provider-approval-button";
     if(mustReview&&!assistantProviderOpen&&!deferPane){
+      // A genuine provider review is not a settings surface; nevertheless
+      // remote user interaction there invalidates our signed-in preference.
+      assistantSendKeyPreference=null;
       assistantRequiredReview="approval";assistantProviderOpen=true;
       assistantProviderReason="Complete the required approval before continuing.";
       $("assistant-native-layout").classList.remove("is-sidebar-open");
@@ -1581,6 +1642,7 @@ function disposeAssistantPresentation(){
   ++assistantPresentationEpoch;
   clearTimeout(assistantPresentationTimer);
   void window.equinoxShell?.assistantPresentation?.(false).catch(()=>{});
+  assistantSendKeyPreference=null;
   assistantDrafts.clear();assistantUncertain.clear();assistantExternalDraftTabs.clear();assistantMenuRecoveryTargets.clear();assistantLastMenuDiagnostic=null;
   // A destroyed renderer has no remaining local draft. Clear only the
   // presence bits owned by this presentation, not any provider composer.
@@ -1706,12 +1768,12 @@ function bindAssistantPresentation(){
     const unownedTool=Boolean(snap?.toolLabel&&!snap.toolOwned);
     $("assistant-native-notice").hidden=!unownedTool;
     if(unownedTool)setText("assistant-native-notice","Confirm the selected tool in Files and tools before sending.");
-    document.querySelector<HTMLElement>(".assistant-native-shortcut")!.hidden=!input.value.trim();
+    renderAssistantSendShortcut(input);
     renderAssistantSidebar(assistantDisplaySnapshot?.snapshot??snap);
   });
   input.addEventListener("keydown",event=>{
-    if(event.key==="Enter"&&!event.shiftKey&&!event.isComposing){
-      event.preventDefault();if(!$("assistant-native-send").disabled&&!$("assistant-native-send").hidden)void actAssistantPresentation("send");
+    if(assistantKeySends(event,currentAssistantSendKeyMode(),input.value,assistantMacShortcut())){
+      event.preventDefault();if(!event.repeat&&!$("assistant-native-send").disabled&&!$("assistant-native-send").hidden)void actAssistantPresentation("send");
     }
   });
   $("assistant-native-form").addEventListener("submit",event=>{event.preventDefault();void actAssistantPresentation("send");});
@@ -1721,7 +1783,7 @@ function bindAssistantPresentation(){
   $("assistant-native-sign-in").addEventListener("click",async()=>{
     const value=assistantPresentationSnapshot,bridge=window.equinoxShell;
     if(assistantSignInBusy||!bridge?.assistantSignIn||value?.snapshot.reason!=="sign-in"||value.tabId!==assistantSelectedTab)return;
-    assistantSignInBusy=true;renderAssistantPresentation();
+    assistantSendKeyPreference=null;assistantSignInBusy=true;renderAssistantPresentation();
     try{if(!await bridge.assistantSignIn({tabId:value.tabId}))assistantNativeNotice="Sign-in could not be opened.";}
     catch{assistantNativeNotice="Sign-in could not be opened.";}
     finally{assistantSignInBusy=false;invalidateAssistantPresentation(true);}
