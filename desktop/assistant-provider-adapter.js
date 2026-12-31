@@ -1307,6 +1307,21 @@ function providerOperation(input) {
                     const group = { id: kind, kind, label: name, items: [], expanded: button.getAttribute("aria-expanded") === "true" };
                     groups.push(group);
                     sections.push({ content, heading, group });
+                    if ((kind === "projects" || kind === "recent") && routeOf(originRoute)) {
+                        const scope = heading.closest('section[data-app-action-sidebar-section][data-app-action-sidebar-section-heading][data-sidebar-recents]');
+                        const names = kind === "projects" ? ["Proje kenar çubuğu seçenekleri", "Project sidebar options"] : ["Sohbet kenar çubuğu seçenekleri", "Chat sidebar options"];
+                        const selector = names.map(name => 'button[aria-haspopup="menu"][aria-label="' + CSS.escape(name) + '"]').join(",");
+                        const choices = scope ? boundedShown(scope, selector, 4)?.filter(node => names.includes(node.getAttribute("aria-label") ?? "")) : null;
+                        if (scope && scope.contains(content) && scope.getAttribute("data-app-action-sidebar-section-heading") === (kind === "projects" ? "Projects" : "Recents") &&
+                            scope.getAttribute("data-sidebar-recents") === (kind === "recent" ? "true" : "false") && choices?.length === 1 && choices[0] instanceof HTMLButtonElement) {
+                            const trigger = choices[0];
+                            if (!content.contains(trigger) && safeSidebarButton(trigger, true) && trigger.getAttribute("type") === "button" && trigger.getAttribute("aria-expanded") === "false" &&
+                                trigger.getAttribute("data-state") === "closed" && !trigger.hasAttribute("aria-controls") && trigger.getAttribute("data-color") === "secondary" &&
+                                trigger.getAttribute("data-variant") === "transparent" && trigger.getAttribute("data-size") === "xs" && trigger.hasAttribute("data-pill") && trigger.hasAttribute("data-uniform") &&
+                                trigger.id && document.querySelectorAll('#' + CSS.escape(trigger.id)).length === 1)
+                                group.optionsAvailable = true;
+                        }
+                    }
                     const exactLabelledBy = (node) => {
                         if (!node.hasAttribute("aria-labelledby"))
                             return true;

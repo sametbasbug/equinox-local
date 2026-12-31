@@ -22,6 +22,7 @@ import { createAssistantAttachmentHandoff } from "./assistant-attachment-handoff
 import { openAssistantAttachmentStaging, assistantAttachmentStagingDiagnostic } from "./assistant-attachment-staging.js";
 import { createAssistantAttachmentSession } from "./assistant-attachment-session.js";
 import { createAssistantSidebarActions } from "./assistant-sidebar-actions.js";
+import { validSidebarOptionId, validSidebarOptionChoice } from "./assistant-sidebar-options.js";
 import { createAssistantProjectSources } from "./assistant-project-sources.js";
 import { createAssistantProjectSourceUpload } from "./assistant-project-source-upload.js";
 import { createAssistantAccountSettings } from "./assistant-account-settings.js";
@@ -1547,7 +1548,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
     }
     if (!readinessOnly && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && snapshot.status === "ready" && snapshot.token && snapshot.route) {
         tab.readyEvidence = { token: snapshot.token, route: snapshot.route, lastUserId: snapshot.messages.findLast(message => message.role === "user")?.id ?? null, working: snapshot.working,
-            conversationIds: snapshot.conversations.map(row => row.id), ...(exactRecentRows(snapshot) ? { recentRows: exactRecentRows(snapshot) } : {}), historyAvailable: snapshot.sidebar?.pagination?.state === "available", ...(snapshot.sidebar?.projectCreateAvailable ? { projectCreateAvailable: true } : {}), ...(snapshot.sidebar?.projectPage?.sourceCatalogue?.menuAvailable ? { projectSource: { id: snapshot.sidebar.projectPage.id, title: snapshot.sidebar.projectPage.title } } : {}), ...(snapshot.sidebar ? { projects: [...snapshot.sidebar.groups.flatMap(group => [...group.items.flatMap(item => item.kind === "project" && item.actionable !== false ? [{ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}), ...(item.projectMenuOwner ? { projectMenuOwner: true } : {}), ...(item.childPagination?.state === "available" ? { childPagination: true } : {}) }] : []), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? [{ id: "group:" + group.id, title: group.label, expanded: group.expanded }] : [])]), ...(snapshot.sidebar.projectPage?.tabs?.map(tab => ({ id: tab.id, title: tab.label, expanded: tab.selected })) ?? [])] } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
+            conversationIds: snapshot.conversations.map(row => row.id), ...(exactRecentRows(snapshot) ? { recentRows: exactRecentRows(snapshot) } : {}), historyAvailable: snapshot.sidebar?.pagination?.state === "available", sidebarOptions: snapshot.sidebar?.groups.filter(group => group.optionsAvailable === true && ["projects", "recent"].includes(group.kind)).map(group => "group:" + group.kind + "-options") ?? [], ...(snapshot.sidebar?.projectCreateAvailable ? { projectCreateAvailable: true } : {}), ...(snapshot.sidebar?.projectPage?.sourceCatalogue?.menuAvailable ? { projectSource: { id: snapshot.sidebar.projectPage.id, title: snapshot.sidebar.projectPage.title } } : {}), ...(snapshot.sidebar ? { projects: [...snapshot.sidebar.groups.flatMap(group => [...group.items.flatMap(item => item.kind === "project" && item.actionable !== false ? [{ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}), ...(item.projectMenuOwner ? { projectMenuOwner: true } : {}), ...(item.childPagination?.state === "available" ? { childPagination: true } : {}) }] : []), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? [{ id: "group:" + group.id, title: group.label, expanded: group.expanded }] : [])]), ...(snapshot.sidebar.projectPage?.tabs?.map(tab => ({ id: tab.id, title: tab.label, expanded: tab.selected })) ?? [])] } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
     }
     else if (!readinessOnly)
         delete tab.readyEvidence;
@@ -2065,10 +2066,14 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
     const refuse = (reason) => ({ outcome: "refused", reason });
     if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value))
         return refuse("sidebar-unavailable");
-    const input = value, { tabId, route, operation, id: rowId, token, action, text, projectId, confirmed } = input;
+    const input = value, { tabId, route, operation, id: rowId, token, action, text, projectId, confirmed, choice } = input;
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const bounded = (v, limit) => typeof v === "string" && v.length > 0 && v.length <= limit && !/[\u0000-\u001f\u007f]/u.test(v);
-    const shape = operation === "open" || operation === "recover" ? Object.keys(input).length === 4 && token === undefined && action === undefined && text === undefined :
+    const options = validSidebarOptionId(rowId);
+    const optionShape = options && (operation === "options-open" || operation === "options-recover" ? Object.keys(input).length === 4 :
+        operation === "options-submenu" || operation === "options-select" ? Object.keys(input).length === 6 && bounded(token, 256) && validSidebarOptionChoice(choice) :
+            (operation === "options-back" || operation === "options-close") && Object.keys(input).length === 5 && bounded(token, 256));
+    const shape = options ? optionShape : operation === "open" || operation === "recover" ? Object.keys(input).length === 4 && token === undefined && action === undefined && text === undefined :
         operation === "close" ? Object.keys(input).length === 5 && bounded(token, 256) && action === undefined && text === undefined :
             operation === "move-project" ? Object.keys(input).length === 6 && bounded(token, 256) && typeof projectId === "string" && /^project:g-p-[a-f0-9]{32}$/u.test(projectId) && action === undefined && text === undefined :
                 operation === "act" && bounded(token, 256) ? (action === "pin" || action === "unpin" || action === "move-project" || action === "copy-link") && Object.keys(input).length === 6 && text === undefined || action === "rename" && Object.keys(input).length === 7 && bounded(text, 200) && text.trim() === text ||
@@ -2077,8 +2082,14 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
         !tab.worker && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && !tab.projectSources?.isOpen() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && assistantBounds === null && !view.isProviderPresented() &&
         typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
-    if (!shape || !id || !tab || !view || typeof route !== "string" || typeof rowId !== "string" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId) || !compatible() || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
+    if (!shape || !id || !tab || !view || typeof route !== "string" || typeof rowId !== "string" || !options && !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId) || !compatible() || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("sidebar-selection-changed");
+    if (operation === "options-open" && options) {
+        if (tab.providerDraftPresent || tab.nativeDraftPresent || tab.working || tab.readyEvidence?.route !== route || tab.readyEvidence.working ||
+            !tab.readyEvidence.sidebarOptions?.includes(rowId) || view.assistantProvider.hasNativeMenu() || tab.sidebarActions?.isOpen() || tab.projectSources?.isOpen())
+            return refuse("sidebar-options-stale");
+        tab.sidebarActions ??= createAssistantSidebarActions(view.contents, url => { clipboard.writeText(url); return true; });
+    }
     if (operation === "open") {
         if (tab.providerDraftPresent || tab.working || tab.readyEvidence?.route !== route || tab.readyEvidence.working || !tab.readyEvidence.conversationIds.includes(rowId) || view.assistantProvider.hasNativeMenu() || tab.sidebarActions?.isOpen() || tab.projectSources?.isOpen())
             return refuse("sidebar-row-unavailable");
@@ -2095,6 +2106,27 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
         return await view.workerContinuity.withProviderMutation(async () => {
             if (!compatible() || tab.sidebarActions !== sidebar || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
                 return refuse("sidebar-selection-changed");
+            if (options && validSidebarOptionId(rowId)) {
+                if (operation === "options-open") {
+                    if (tab.providerDraftPresent || tab.nativeDraftPresent || tab.working || tab.readyEvidence?.route !== route || !tab.readyEvidence.sidebarOptions?.includes(rowId) || view.assistantProvider.hasNativeMenu() || sidebar.isOpen())
+                        return refuse("sidebar-options-stale");
+                    closeAccountSettingsView("sidebar");
+                    delete tab.readyEvidence;
+                    cancelAssistantDraftContext();
+                    brainReview = null;
+                    ++brainReviewEpoch;
+                    return sidebar.options.open(route, rowId, compatible);
+                }
+                if (operation === "options-recover")
+                    return sidebar.options.recover(route, rowId, compatible);
+                if (typeof token !== "string" || !sidebar.options.isOpen())
+                    return refuse("sidebar-options-stale");
+                if (operation === "options-select" && (tab.providerDraftPresent || tab.nativeDraftPresent || tab.working))
+                    return refuse("sidebar-options-stale");
+                if (operation === "options-submenu" || operation === "options-select" || operation === "options-back" || operation === "options-close")
+                    return sidebar.options.act(route, rowId, token, operation === "options-submenu" ? "submenu" : operation === "options-select" ? "select" : operation === "options-back" ? "back" : "close", compatible, typeof choice === "string" ? choice : undefined);
+                return refuse("sidebar-options-unavailable");
+            }
             if (operation === "open") {
                 if (tab.providerDraftPresent || tab.working || tab.readyEvidence?.route !== route || !tab.readyEvidence.conversationIds.includes(rowId) || view.assistantProvider.hasNativeMenu())
                     return refuse("sidebar-row-unavailable");
