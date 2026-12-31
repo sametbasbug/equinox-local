@@ -1017,6 +1017,85 @@ function providerOperation(input) {
     // Sidebar rows are the visible provider catalogue, not the whole account
     // history. Group/project identities come only from exact rendered anchors
     // and their bounded structural owner; no guessed destinations or titles.
+    // Detached provider WebContents can return an empty innerText even on
+    // a structurally visible local title/control. Fall back only to bounded,
+    // locally rendered direct text nodes within that exact local owner. Never
+    // use unfiltered textContent, a hidden helper or unrelated row text.
+    const ownedCompactText = (root, limit = 200) => {
+        const clean = (value) => { const text = value.replace(/\s+/gu, " ").trim(); return text && text.length <= limit && !/[\u0000-\u001f\u007f]/u.test(text) ? text : ""; };
+        const inner = textOf(root);
+        if (inner.trim())
+            return clean(inner);
+        let visited = 0, invalid = false;
+        const fragments = [];
+        const paintedTextParent = (element) => {
+            if (!element.isConnected || element.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))
+                return false;
+            for (let part = element, depth = 0; part && depth < 24; part = part.parentElement, depth++) {
+                const css = getComputedStyle(part);
+                if (css.display === "none" || css.visibility !== "visible" || Number(css.opacity) === 0 || css.clip !== "auto" ||
+                    /^(?:inset\(50%|circle\(0)/u.test(css.clipPath))
+                    return false;
+            }
+            const style = getComputedStyle(element);
+            return Number.parseFloat(style.fontSize) > 0 && style.color !== "transparent" && !/^rgba\([^)]*,\s*0(?:\.0+)?\)$/u.test(style.color) &&
+                Math.abs(Number.parseFloat(style.textIndent) || 0) < 1000;
+        };
+        const walk = (node, depth) => {
+            if (invalid || ++visited > 96 || depth > 10) {
+                invalid = true;
+                return;
+            }
+            if (node.nodeType === Node.TEXT_NODE) {
+                const raw = node.nodeValue ?? "";
+                if (!raw.trim()) {
+                    if (fragments.length)
+                        fragments.push(raw);
+                    return;
+                }
+                const parent = node.parentElement;
+                if (!parent || !paintedTextParent(parent))
+                    return;
+                if (!/^(?:BUTTON|DIV|SPAN|P|A|H1|H2|H3|STRONG|B|EM|I|SMALL)$/u.test(parent.tagName)) {
+                    invalid = true;
+                    return;
+                }
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                const rects = Array.from(range.getClientRects());
+                const painted = rects.some(rect => rect.width > 0 && rect.height > 0);
+                // A detached view may not expose text-range geometry; a positive
+                // visible leaf box with only this local direct text is independent
+                // structural evidence. Text in layout wrappers needs range proof.
+                const exactLeaf = parent.children.length === 0 && visible(parent) && Array.from(parent.childNodes).filter(child => child.nodeType === Node.TEXT_NODE && Boolean(child.nodeValue?.trim())).length === 1;
+                if (!painted && !exactLeaf) {
+                    invalid = true;
+                    return;
+                }
+                fragments.push(raw);
+                return;
+            }
+            if (!(node instanceof Element))
+                return;
+            if (node !== root && !paintedTextParent(node))
+                return;
+            if (node !== root && node.matches('a[href],button,input,select,textarea,[contenteditable="true"],iframe,[role="button"],[role="link"]')) {
+                invalid = true;
+                return;
+            }
+            if (node.tagName.toLowerCase() === "svg") {
+                // Decorative geometry is not a project name; a visible SVG text
+                // element is contradictory/unclassified text rather than proof.
+                if (node.querySelector("text"))
+                    invalid = true;
+                return;
+            }
+            for (const child of node.childNodes)
+                walk(child, depth + 1);
+        };
+        walk(root, 0);
+        return invalid ? "" : clean(fragments.join(""));
+    };
     const sidebarProjection = (sidebar) => {
         const links = new Map(), conversations = [];
         const projectOwners = new Map(), ambiguousProjects = new Set(), groups = [];
@@ -1113,84 +1192,6 @@ function providerOperation(input) {
             groups.push(group);
         } return group; };
         const projectId = (value) => /^g-p-[a-f0-9]{32}$/u.test(value ?? "") ? value : null;
-        // Detached provider WebContents can return an empty innerText even on
-        // a structurally visible project button. Fall back only to bounded,
-        // locally rendered direct text nodes within that exact button. Never
-        // use unfiltered textContent, a hidden helper or unrelated row text.
-        const projectVisibleTitle = (button) => {
-            const inner = textOf(button);
-            if (inner.trim())
-                return clean(inner);
-            let visited = 0, invalid = false;
-            const fragments = [];
-            const paintedTextParent = (element) => {
-                if (!element.isConnected || element.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))
-                    return false;
-                for (let part = element, depth = 0; part && depth < 24; part = part.parentElement, depth++) {
-                    const css = getComputedStyle(part);
-                    if (css.display === "none" || css.visibility !== "visible" || Number(css.opacity) === 0 || css.clip !== "auto" ||
-                        /^(?:inset\(50%|circle\(0)/u.test(css.clipPath))
-                        return false;
-                }
-                const style = getComputedStyle(element);
-                return Number.parseFloat(style.fontSize) > 0 && style.color !== "transparent" && !/^rgba\([^)]*,\s*0(?:\.0+)?\)$/u.test(style.color) &&
-                    Math.abs(Number.parseFloat(style.textIndent) || 0) < 1000;
-            };
-            const walk = (node, depth) => {
-                if (invalid || ++visited > 96 || depth > 10) {
-                    invalid = true;
-                    return;
-                }
-                if (node.nodeType === Node.TEXT_NODE) {
-                    const raw = node.nodeValue ?? "";
-                    if (!raw.trim()) {
-                        if (fragments.length)
-                            fragments.push(raw);
-                        return;
-                    }
-                    const parent = node.parentElement;
-                    if (!parent || !paintedTextParent(parent))
-                        return;
-                    if (!/^(?:BUTTON|DIV|SPAN|P|STRONG|B|EM|I|SMALL)$/u.test(parent.tagName)) {
-                        invalid = true;
-                        return;
-                    }
-                    const range = document.createRange();
-                    range.selectNodeContents(node);
-                    const rects = Array.from(range.getClientRects());
-                    const painted = rects.some(rect => rect.width > 0 && rect.height > 0);
-                    // A detached view may not expose text-range geometry; a positive
-                    // visible leaf box with only this local direct text is independent
-                    // structural evidence. Text in layout wrappers needs range proof.
-                    const exactLeaf = parent.children.length === 0 && visible(parent) && Array.from(parent.childNodes).filter(child => child.nodeType === Node.TEXT_NODE && Boolean(child.nodeValue?.trim())).length === 1;
-                    if (!painted && !exactLeaf) {
-                        invalid = true;
-                        return;
-                    }
-                    fragments.push(raw);
-                    return;
-                }
-                if (!(node instanceof Element))
-                    return;
-                if (node !== button && !paintedTextParent(node))
-                    return;
-                if (node !== button && node.matches('a[href],button,input,select,textarea,[contenteditable="true"],iframe,[role="button"],[role="link"]')) {
-                    invalid = true;
-                    return;
-                }
-                if (node.tagName.toLowerCase() === "svg") {
-                    // Decorative geometry is not a project name; a visible SVG text
-                    // element is contradictory/unclassified text rather than proof.
-                    if (node.querySelector("text"))
-                        invalid = true;
-                    return;
-                }
-                for (const child of node.childNodes)
-                    walk(child, depth + 1);
-            };
-            walk(button, 0);
-            return invalid ? "" : clean(fragments.join(""));
-        };
         // Static structural diagnostics only. Never reveal titles, routes, IDs,
         // labels, attributes, account details, text or raw DOM.
         const projectGate = { section: 0, row: 0, identity: 0, button: 0, title: 0, textMissing: 0, textConflict: 0, ariaMissing: 0, ariaConflict: 0, extraConflict: 0, expanded: 0, admitted: 0 };
@@ -1226,7 +1227,7 @@ function providerOperation(input) {
                     continue;
                 }
                 const button = buttons[0], title = clean(row.getAttribute("data-app-action-sidebar-project-label") ?? ""), expanded = button.getAttribute("aria-expanded");
-                const visibleTitle = projectVisibleTitle(button), ariaTitle = clean(button.getAttribute("aria-label") ?? "");
+                const visibleTitle = ownedCompactText(button), ariaTitle = clean(button.getAttribute("aria-label") ?? "");
                 const labelEvidence = [button.getAttribute("data-sidebar-row-label"), row.getAttribute("aria-label")]
                     .filter(value => Boolean(value?.trim())).map(value => clean(value));
                 if (!title || visibleTitle !== title || ariaTitle !== title || !labelEvidence.every(value => value === title) || !["true", "false"].includes(expanded ?? "")) {
@@ -1424,7 +1425,7 @@ function providerOperation(input) {
         const panels = boundedShown(main, '[role="tabpanel"]', 8);
         if (tabs?.length !== 2 || panels?.length !== 1)
             return null;
-        const cleanLabel = (node) => textOf(node).replace(/\s+/gu, " ").trim();
+        const cleanLabel = (node) => ownedCompactText(node, 100);
         const uniqueId = (id) => Boolean(id && document.querySelectorAll('#' + CSS.escape(id)).length === 1);
         for (const tab of tabs) {
             if (!(tab instanceof HTMLButtonElement) || tab.getAttribute("type") !== "button" || !safeSidebarButton(tab))
@@ -1445,18 +1446,49 @@ function providerOperation(input) {
             return null;
         return { owners, panel, selected: selected[0] };
     };
+    let projectPageGate = "sidebar-project-page-context";
     const projectPageContext = () => {
         const sidebar = sidebarContext();
-        if (!sidebar || !projectRouteOf(originRoute))
+        if (!sidebar || !projectRouteOf(originRoute)) {
+            projectPageGate = "sidebar-project-page-context";
             return null;
+        }
         const navigation = sidebarProjection(sidebar), project = navigation.sidebar.projectPage;
         const main = boundedShown(document, 'main[data-app-shell-main-surface="browser"]', 8);
         const headings = main?.length === 1 ? shown(main[0], 'h1') : [];
-        if (!project || main?.length !== 1 || headings.length !== 1 || textOf(headings[0]).trim() !== project.title)
+        if (!project) {
+            projectPageGate = "sidebar-project-page-owner";
             return null;
+        }
+        if (main?.length !== 1) {
+            projectPageGate = "sidebar-project-page-main";
+            return null;
+        }
+        if (headings.length !== 1) {
+            projectPageGate = "sidebar-project-page-heading";
+            return null;
+        }
+        const heading = headings[0];
+        const headingText = ownedCompactText(heading), explicit = heading.getAttribute("aria-label")?.replace(/\s+/gu, " ").trim();
+        const title = heading.getAttribute("title")?.replace(/\s+/gu, " ").trim();
+        if (!headingText || headingText !== project.title || explicit && explicit !== headingText || title && title !== headingText) {
+            projectPageGate = "sidebar-project-page-title";
+            return null;
+        }
+        if (heading.hasAttribute("aria-labelledby")) {
+            const ids = (heading.getAttribute("aria-labelledby") ?? "").trim().split(/\s+/u).filter(Boolean);
+            const values = ids.map(id => { const nodes = document.querySelectorAll('#' + CSS.escape(id)); return nodes.length === 1 && visible(nodes[0]) ? ownedCompactText(nodes[0]) : ""; });
+            if (!ids.length || new Set(ids).size !== ids.length || values.some(value => !value) || values.join(" ") !== headingText) {
+                projectPageGate = "sidebar-project-page-title";
+                return null;
+            }
+        }
         const parent = navigation.projectOwners.get(project.id);
-        if (!parent)
+        if (!parent) {
+            projectPageGate = "sidebar-project-page-owner";
             return null;
+        }
+        projectPageGate = "project-catalog";
         return { navigation, project, parent, main: main[0], tabs: projectTabs(main[0], project.id) };
     };
     const projectPageProjection = () => {
@@ -1479,7 +1511,7 @@ function providerOperation(input) {
                             const target = routeOf(node.href);
                             if (!target || projectIdOf(target) !== parent.item.projectId)
                                 continue;
-                            const title = textOf(node).replace(/\s+/gu, " ").trim();
+                            const title = ownedCompactText(node);
                             if (!title || title.length > 200 || /[\u0000-\u001f\u007f]/u.test(title))
                                 continue;
                             const id = new URL(target).pathname, child = { id, title, kind: "chat", active: false, projectId: parent.item.projectId };
@@ -1499,15 +1531,16 @@ function providerOperation(input) {
                     // panel contains no other visible text or interactive content.
                     // Do not claim source files/links are absent from other panels.
                     const controls = boundedShown(tabs.panel, 'button,a[href],input,textarea,[role="button"],[role="link"],[role="listitem"],[role="menuitem"],[contenteditable="true"],iframe', 120);
-                    const add = controls?.filter(node => node instanceof HTMLButtonElement && node.getAttribute("type") === "button" && node.getAttribute("aria-haspopup") === "menu" && /^(?:Add source|Kaynak ekle)$/iu.test(textOf(node).trim()));
-                    const empty = Boolean(controls?.length === 1 && add?.length === 1 && textOf(tabs.panel).replace(/\s+/gu, " ").trim() === textOf(add[0]).replace(/\s+/gu, " ").trim());
+                    const add = controls?.filter(node => node instanceof HTMLButtonElement && node.getAttribute("type") === "button" && node.getAttribute("aria-haspopup") === "menu" && /^(?:Add source|Kaynak ekle)$/iu.test(ownedCompactText(node, 100)));
+                    const addText = add?.length === 1 ? ownedCompactText(add[0], 100) : "";
+                    const empty = Boolean(controls?.length === 1 && addText && textOf(tabs.panel).replace(/\s+/gu, " ").trim() === addText);
                     project.sourceCatalogue = { state: empty ? "empty" : "unavailable", addAvailable: false };
                 }
             }
             else
                 navigation.sidebar.partial = true;
         }
-        const observation = { ...base(verified ? "ready" : "provider", "project-catalog", originRoute), title: project?.title ?? "Project",
+        const observation = { ...base(verified ? "ready" : "provider", projectPageGate, originRoute), title: project?.title ?? "Project",
             conversations: navigation.conversations, sidebar: navigation.sidebar, identity: verified ? JSON.stringify([docNonce, originRoute, "project-catalog", project.id]) : null };
         if (!input.action && !input.readinessOnly)
             world.__equinoxAssistantSidebarProjection = { route: originRoute, document: docNonce, owners: navigation.projectOwners, groups: navigation.groupOwners, ...(navigation.history ? { history: navigation.history } : {}), ...(context?.tabs ? { tabs: context.tabs.owners } : {}) };
@@ -1557,7 +1590,7 @@ function providerOperation(input) {
         return result("dispatched");
     }
     if (input.sidebarProject) {
-        const request = input.sidebarProject, result = (status, title) => ({ observation: base("provider", "sidebar-project", originRoute), sidebarProject: { status, ...(title ? { title } : {}) }, documentNonce: docNonce });
+        const request = input.sidebarProject, result = (status, title, reason) => ({ observation: base("provider", "sidebar-project", originRoute), sidebarProject: { status, ...(title ? { title } : {}), ...(reason ? { reason } : {}) }, documentNonce: docNonce });
         if (input.expectedRoute !== originRoute || request.document !== docNonce || !input.expiresAt || Date.now() >= input.expiresAt)
             return result("refused");
         const prior = world.__equinoxAssistantSidebarProjection, action = world.__equinoxAssistantSidebarAction;
@@ -1622,7 +1655,7 @@ function providerOperation(input) {
             const overflow = fresh.overflow;
             // A menu disclosure must be the same exact project-owned local
             // control, not an arbitrary nearby button or an external action.
-            if (fresh.item.active || !overflow || overflow !== original.overflow || !safeSidebarButton(overflow, true) || overflow.getAttribute("aria-expanded") !== "false" || overflow.getAttribute("data-state") !== "closed" || !overflow.id || !(overflow.getAttribute("aria-label") ?? "").includes(fresh.item.title))
+            if (fresh.item.active || !overflow || overflow !== original.overflow || !safeSidebarButton(overflow, true) || overflow.getAttribute("aria-expanded") !== "false" || overflow.getAttribute("data-state") !== "closed" || !overflow.id || document.querySelectorAll('#' + CSS.escape(overflow.id)).length !== 1 || !(overflow.getAttribute("aria-label") ?? "").includes(fresh.item.title))
                 return result("refused");
             world.__equinoxAssistantSidebarAction = { id: request.id, route: originRoute, document: docNonce, owner: fresh };
             if (overflow.hasAttribute("data-state"))
@@ -1644,12 +1677,16 @@ function providerOperation(input) {
         }
         const overflow = action.owner.overflow;
         if (!overflow || !overflow.isConnected || !action.owner.outer.isConnected || !action.owner.row.contains(overflow) || !(overflow.getAttribute("aria-label") ?? "").includes(action.owner.item.title))
-            return result("refused");
+            return result("refused", undefined, "sidebar-project-menu-owner");
         const menus = shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]');
         if (request.operation === "verify-close")
-            return !menus.length && overflow.getAttribute("aria-expanded") !== "true" ? result("confirmed") : result("waiting");
-        if (menus.length !== 1 || !menus[0].matches('[role="menu"]') || !(menus[0] instanceof HTMLElement) || overflow.getAttribute("aria-expanded") !== "true")
-            return result("waiting");
+            return !menus.length && overflow.getAttribute("aria-expanded") === "false" && overflow.getAttribute("data-state") === "closed" ? result("confirmed") : result("waiting");
+        if (!menus.length)
+            return result("waiting", undefined, "sidebar-project-menu-not-open");
+        if (menus.length !== 1 || !menus[0].matches('[role="menu"]') || !(menus[0] instanceof HTMLElement))
+            return result("refused", undefined, "sidebar-project-menu-conflict");
+        if (overflow.getAttribute("aria-expanded") !== "true")
+            return result("waiting", undefined, "sidebar-project-menu-not-open");
         const menu = menus[0];
         const controls = (overflow.getAttribute("aria-controls") ?? "").trim();
         const labelledBy = (menu.getAttribute("aria-labelledby") ?? "").trim();
@@ -1657,11 +1694,22 @@ function providerOperation(input) {
             overflow.matches('button[aria-haspopup="menu"][aria-expanded="true"][data-state="open"]') &&
             menu.matches('[role="menu"][data-radix-menu-content][data-state="open"]') &&
             document.querySelectorAll('#' + CSS.escape(menu.id)).length === 1 && document.querySelectorAll('#' + CSS.escape(overflow.id)).length === 1);
+        if (!linked || action.menu && action.menu !== menu)
+            return result("refused", undefined, "sidebar-project-menu-link");
+        action.menu = menu;
+        if (request.operation === "close-menu") {
+            if (action.homeDispatched || action.closed)
+                return result("refused", undefined, "sidebar-project-menu-owner");
+            action.closed = true;
+            const focus = document.activeElement, target = focus instanceof HTMLElement && menu.contains(focus) ? focus : menu;
+            target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+            return result("dispatched");
+        }
         const items = boundedShown(menu, '[role="menuitem"]', 32);
         if (!items)
-            return result("refused");
+            return result("refused", undefined, "sidebar-project-menu-items");
         const exactMenuLabel = (node, pattern) => {
-            const text = textOf(node).replace(/\s+/gu, " ").trim();
+            const text = ownedCompactText(node, 100);
             if (!pattern.test(text))
                 return false;
             const explicit = node.getAttribute("aria-label")?.replace(/\s+/gu, " ").trim();
@@ -1672,45 +1720,36 @@ function providerOperation(input) {
             const title = node.getAttribute("title")?.replace(/\s+/gu, " ").trim();
             if (title && title !== text)
                 return false;
-            if (references.length) {
-                const values = references.map(id => { const found = document.querySelectorAll('#' + CSS.escape(id)); return found.length === 1 && visible(found[0]) ? textOf(found[0]).replace(/\s+/gu, " ").trim() : ""; });
+            if (labelledBy !== null) {
+                if (!references.length || new Set(references).size !== references.length)
+                    return false;
+                const values = references.map(id => { const found = document.querySelectorAll('#' + CSS.escape(id)); return found.length === 1 && visible(found[0]) ? ownedCompactText(found[0], 100) : ""; });
                 if (values.some(value => !value) || values.join(" ") !== text)
                     return false;
             }
             return true;
         };
-        const home = items.filter(node => node.hasAttribute("data-radix-collection-item") && exactMenuLabel(node, /^(?:Project home|Proje ana sayfası)$/iu));
-        const settings = items.filter(node => node.hasAttribute("data-radix-collection-item") && exactMenuLabel(node, /^(?:Project settings|Proje ayarları)$/iu));
-        // Actual provider Radix menu has bidirectional unique owner IDs.
-        // A project-looking but unlinked popup is never treated as owned.
-        if (!linked || home.length !== 1 || settings.length !== 1)
-            return result("refused");
-        if (action.menu && action.menu !== menu)
-            return result("refused");
-        action.menu = menu;
-        if (request.operation === "close-menu") {
-            if (action.homeDispatched || action.closed)
-                return result("refused");
-            action.closed = true;
-            const focus = document.activeElement, target = focus instanceof HTMLElement && menu.contains(focus) ? focus : menu;
-            target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
-            return result("dispatched");
-        }
+        const home = items.filter(node => node.closest('[role="menu"]') === menu && node.hasAttribute("data-radix-collection-item") && exactMenuLabel(node, /^(?:Project home|Proje ana sayfası)$/iu));
+        const settings = items.filter(node => node.closest('[role="menu"]') === menu && node.hasAttribute("data-radix-collection-item") && exactMenuLabel(node, /^(?:Project settings|Proje ayarları)$/iu));
+        if (home.length !== 1)
+            return result("refused", undefined, "sidebar-project-home-label");
+        if (settings.length !== 1)
+            return result("refused", undefined, "sidebar-project-settings-label");
         if (request.operation !== "choose-home" || action.homeDispatched || action.closed || home.length !== 1 || !(home[0] instanceof HTMLElement) || !controlShown(home[0]) ||
             home[0].getAttribute("aria-disabled") === "true")
-            return result("refused");
+            return result("refused", undefined, "sidebar-project-home-control");
         const item = home[0];
         if (item instanceof HTMLAnchorElement) {
             const destination = projectRouteOf(item.href);
             if (!destination || projectIdOf(destination) !== action.owner.item.projectId || item.target && item.target !== "_self" || item.hasAttribute("download"))
-                return result("refused");
+                return result("refused", undefined, "sidebar-project-home-control");
             action.homeDispatched = true;
             location.assign(destination);
         }
         else {
             if (item.closest('a,area,[href],[role="link"],form') || item.querySelector('a[href],form') ||
                 item instanceof HTMLButtonElement && !safeSidebarButton(item))
-                return result("refused");
+                return result("refused", undefined, "sidebar-project-home-control");
             action.homeDispatched = true;
             item.click();
         }
@@ -4213,7 +4252,7 @@ export function createAssistantProviderAdapter(contents) {
             if (first?.status === "confirmed" && operation !== "open")
                 return { outcome: "confirmed" };
             if (first?.status !== "dispatched" || !first.title)
-                return uncertain("sidebar-project-unconfirmed");
+                return uncertain("sidebar-project-trigger-unconfirmed");
             if (operation !== "open") {
                 while (sameDocument() && Date.now() < deadline) {
                     const next = await probe(operation === "select" ? "verify-tab" : "verify-toggle");
@@ -4225,10 +4264,12 @@ export function createAssistantProviderAdapter(contents) {
                 }
                 return uncertain("sidebar-project-disclosure-unconfirmed");
             }
-            let clicked = false;
+            let clicked = false, menuReason = "sidebar-project-menu-unconfirmed";
             const menuDeadline = Math.min(deadline, Date.now() + 2700);
             while (sameDocument() && Date.now() < menuDeadline) {
                 const next = await probe("choose-home");
+                if (next?.reason)
+                    menuReason = next.reason;
                 if (next?.status === "dispatched" && next.title === first.title) {
                     clicked = true;
                     break;
@@ -4248,31 +4289,38 @@ export function createAssistantProviderAdapter(contents) {
                 if (sameDocument()) {
                     const closed = await probe("verify-close");
                     if (closed?.status === "confirmed")
-                        return refused("sidebar-project-home-unavailable");
+                        return refused(menuReason);
                     const close = await probe("close-menu");
                     if (close?.status === "dispatched") {
                         while (sameDocument() && Date.now() < deadline) {
                             if ((await probe("verify-close"))?.status === "confirmed")
-                                return refused("sidebar-project-home-unavailable");
+                                return refused(menuReason);
                             await delay(80);
                         }
                     }
                 }
-                return uncertain("sidebar-project-menu-unconfirmed");
+                return uncertain(menuReason);
             }
             // The actual provider action supplies the destination. Never invent
             // a project slug or navigate the guessed /g/.../project path.
+            let routeReason = "sidebar-project-home-route-unconfirmed";
             while (selected() && Date.now() < deadline) {
                 const current = canonicalRoute(contents.getURL());
                 if (current !== route && stableDocument() && current && /^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(current)) {
                     const check = await evaluate({ nonce: randomUUID(), readinessOnly: true, expiresAt: Math.min(deadline, Date.now() + WAIT_MS) });
+                    if (check?.observation.reason?.startsWith("sidebar-project-page-"))
+                        routeReason = check.observation.reason;
+                    else
+                        routeReason = "sidebar-project-home-page-unconfirmed";
                     if (selected() && canonicalRoute(contents.getURL()) === current && check?.navigationProof?.route === current &&
                         check.observation.sidebar?.projectPage?.id === id && check.observation.sidebar.projectPage.title === first.title)
                         return { outcome: "confirmed" };
                 }
+                else if (current && current !== route)
+                    routeReason = "sidebar-project-home-route-mismatch";
                 await delay(100);
             }
-            return uncertain("sidebar-project-home-unconfirmed");
+            return uncertain(routeReason);
         }
         finally {
             busy = false;
