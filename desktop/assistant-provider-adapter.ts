@@ -95,7 +95,7 @@ type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-en
 type NativeSidebarHistoryAction={route:string;document:string;owner:NativeSidebarHistoryOwner;started:number;events:number;trusted:number;observer:number;hit:boolean;frame:boolean;notified:boolean;cleanup:()=>void};
 type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"read-menu"|"read-menu-owner"|"choose-home"|"choose-settings"|"read-settings"|"settings-close"|"verify-settings-close"|"choose-rename"|"choose-pin"|"choose-unpin"|"read-rename"|"rename-save"|"rename-cancel"|"verify-rename"|"verify-transfer"|"close-menu"|"verify-close";expanded?:boolean;menuOnly?:boolean;text?:string};
 type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string;items?:AssistantProjectMenuItem[];settings?:AssistantProjectSettingsData};
-type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;menuItems?:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>;homeDispatched?:boolean;closed?:boolean;transfer?:"pinned"|"projects";settings?:{dialog?:HTMLElement;form?:HTMLFormElement;name?:HTMLInputElement;instructions?:HTMLTextAreaElement;space?:HTMLButtonElement;memory?:HTMLButtonElement;close?:HTMLButtonElement;baseline?:{name:string;instructions?:string;space:boolean;memory:string};closed?:boolean};rename?:{dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;save?:HTMLButtonElement;cancel?:HTMLButtonElement;expected?:string;dispatched?:boolean;cancelled?:boolean}};
+type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;settingsIdle?:NativeProjectCreateIdle;expanded?:boolean;menu?:HTMLElement;menuItems?:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>;homeDispatched?:boolean;closed?:boolean;transfer?:"pinned"|"projects";settings?:{dialog?:HTMLElement;form?:HTMLFormElement;name?:HTMLInputElement;instructions?:HTMLTextAreaElement;space?:HTMLButtonElement;memory?:HTMLButtonElement;close?:HTMLButtonElement;files?:HTMLInputElement[];baseline?:{name:string;instructions?:string;space:boolean;memory:string};closed?:boolean};rename?:{dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;save?:HTMLButtonElement;cancel?:HTMLButtonElement;expected?:string;dispatched?:boolean;cancelled?:boolean}};
 type ProjectComposerOwner={document:string;route:string;projectId:string;title:string;main:Element;row:Element;form:HTMLFormElement;composer:HTMLElement};
 type ProjectComposerInsertion={owner:ProjectComposerOwner;text:string};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput;nativeAttachment?:NativeAttachmentInput;sidebarProject?:NativeSidebarProjectInput;projectCreate?:NativeProjectCreateInput;sidebarHistory?:NativeSidebarHistoryInput;historyCatalogueOnly?:true;historyCatalogueOpen?:{document:string;baseline:AssistantHistoryCatalogueRow[];id:string};attachmentDelivery?:{files:readonly AssistantAttachmentFile[];text:string} };
@@ -1769,9 +1769,9 @@ function providerOperation(input:ProbeInput):ProbeResult {
     if(editors?.length!==1||!(editors[0] instanceof HTMLElement)||!emptyEditor(editors[0]))return null;
     return{sidebar,scope,form,editor:editors[0]};
   };
-  const createIdleStill=(proof:NativeProjectCreateIdle,ownDialog:HTMLElement|null)=>{
+  const createIdleStill=(proof:NativeProjectCreateIdle,ownDialog:HTMLElement|null,retainedClosedMenu?:HTMLElement)=>{
     if(!proof.sidebar.isConnected||proof.scope instanceof Element&&!proof.scope.isConnected||document.querySelector('form[data-logged-out]'))return false;
-    const own=(node:Element)=>Boolean(ownDialog&&(node===ownDialog||ownDialog.contains(node)));
+    const own=(node:Element)=>Boolean(ownDialog&&(node===ownDialog||ownDialog.contains(node))||retainedClosedMenu?.matches('[role="menu"][data-radix-menu-content][data-state="closed"]')&&(node===retainedClosedMenu||retainedClosedMenu.contains(node)));
     // Geometrically present background controls remain relevant even when
     // the verified modal temporarily aria-hides/inerts its siblings.
     const painted=(node:Element)=>{
@@ -1975,7 +1975,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
       // A menu disclosure must be the same exact project-owned local
       // control, not an arbitrary nearby button or an external action.
       if(!request.menuOnly&&fresh.item.active||request.menuOnly&&(!fresh.item.projectMenuOwner||!original.item.projectMenuOwner||shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').length>0)||!overflow||overflow!==original.overflow||!safeSidebarButton(overflow,true)||overflow.getAttribute("aria-expanded")!=="false"||overflow.getAttribute("data-state")!=="closed"||!overflow.id||document.querySelectorAll('#'+CSS.escape(overflow.id)).length!==1||!(overflow.getAttribute("aria-label")??"").includes(fresh.item.title))return result("refused",undefined,"sidebar-project-disclosure-trigger");
-      world.__equinoxAssistantSidebarAction={id:request.id,route:originRoute,document:docNonce,owner:fresh};
+      const settingsIdle=request.menuOnly?createIdleCapture(sidebar):null;
+      world.__equinoxAssistantSidebarAction={id:request.id,route:originRoute,document:docNonce,owner:fresh,...(settingsIdle&&createIdleStill(settingsIdle,null)?{settingsIdle}:{})};
       if(overflow.hasAttribute("data-state"))overflow.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,buttons:1,bubbles:true,cancelable:true}));
       else overflow.click();
       return result("dispatched",fresh.item.title);
@@ -2000,7 +2001,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return fresh&&fresh.item.title===action.owner.item.title&&fresh.item.expanded===action.expanded?result("confirmed",fresh.item.title):result("waiting");
     }
     if(request.operation==="verify-settings-close"){
-      if(!action.settings?.closed)return result("refused",undefined,"project-settings-close");
+      const state=action.settings,d=state?.dialog,oldMenu=action.menu;
+      if(!state?.closed||!d)return result("refused",undefined,"project-settings-close");
+      const retained=d.isConnected&&d.matches('[role="dialog"][data-state="closed"]')&&d.getAttribute("aria-modal")==="true";
+      const menuClosed=oldMenu?.isConnected&&oldMenu.matches('[role="menu"][data-radix-menu-content][data-state="closed"]')&&action.owner.overflow?.getAttribute("aria-expanded")==="false";
+      const foreign=all(document,'[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]').some(n=>n!==d&&!(menuClosed&&n===oldMenu)&&(visible(n)||n.getAttribute("data-state")==="open"));
+      if(d.isConnected&&!retained||foreign||!action.settingsIdle||!createIdleStill(action.settingsIdle,retained?d:null,menuClosed?oldMenu:undefined))return result("waiting",undefined,"project-settings-close-state");
       const sidebar=sidebarContext(),fresh=sidebar?sidebarProjection(sidebar).projectOwners.get(action.id):null;
       return fresh&&fresh.item.title===action.owner.item.title&&fresh.group===action.owner.group?result("confirmed",fresh.item.title):result("waiting");
     }
@@ -2012,6 +2018,9 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const popups=shown(document,'[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'),d=popups[0];
       if(!popups.length)return result("waiting",undefined,"project-settings-dialog");
       if(popups.length!==1||!(d instanceof HTMLElement)||d.getAttribute("role")!=="dialog"||d.getAttribute("aria-modal")!=="true"||d.getAttribute("data-state")!=="open"||state.dialog&&state.dialog!==d)return result("refused",undefined,"project-settings-dialog");
+      const oldMenu=action.menu,menuClosed=oldMenu?.isConnected&&oldMenu.matches('[role="menu"][data-radix-menu-content][data-state="closed"]')&&action.owner.overflow?.getAttribute("aria-expanded")==="false";
+      if(!action.settingsIdle||!createIdleStill(action.settingsIdle,d,menuClosed?oldMenu:undefined)||
+        all(document,'[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"][data-state="open"]').some(n=>n!==d&&!(menuClosed&&n===oldMenu)&&n.getAttribute("data-state")==="open"))return result("refused",undefined,"project-settings-idle");
       const normalize=(v:string)=>v.replace(/\s+/gu," ").trim();
       const labelled=(node:Element,names:string[],tag?:string)=>{
         const ids=(node.getAttribute("aria-labelledby")??"").trim().split(/\s+/u).filter(Boolean);
@@ -2026,8 +2035,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
         form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')||state.form&&state.form!==form)return result("refused",undefined,"project-settings-form");
       const allFields=form.querySelectorAll('input,textarea,select,[contenteditable="true"],[role="switch"]');
       const names=form.querySelectorAll('input[type="text"][name="project-name"]'),name=names[0],notes=form.querySelectorAll('textarea[name="project-instructions"]'),instructions=notes[0],spaces=form.querySelectorAll('button[role="switch"]'),space=spaces[0];
-      const fileInputs=form.querySelectorAll('input[type="file"]');
-      if(allFields.length!==5||names.length!==1||!(name instanceof HTMLInputElement)||notes.length!==1||!(instructions instanceof HTMLTextAreaElement)||spaces.length!==1||!(space instanceof HTMLButtonElement)||fileInputs.length!==2||
+      const fileInputs=Array.from(form.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+      if(allFields.length!==5||names.length!==1||!(name instanceof HTMLInputElement)||notes.length!==1||!(instructions instanceof HTMLTextAreaElement)||spaces.length!==1||!(space instanceof HTMLButtonElement)||fileInputs.length!==2||fileInputs.some((file,i)=>!(file instanceof HTMLInputElement)||file.files===null||file.files.length!==0||state.files&&state.files[i]!==file)||
         [name,instructions,space,...fileInputs].some(n=>(n as HTMLInputElement).form!==form)||name.value!==action.owner.item.title||!name.id||document.querySelectorAll('#'+CSS.escape(name.id)).length!==1||
         !visible(name)||!["Project name","Proje adı"].includes(name.getAttribute("aria-label")??"")||name.hasAttribute("aria-labelledby")||
         name.labels?.length!==1||name.labels[0]!.control!==name||!visible(name.labels[0]!)||!["Name","Ad"].includes(normalize(ownedCompactText(name.labels[0]!,100)||name.labels[0]!.textContent||""))||
@@ -2043,7 +2052,14 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const sources=buttons.filter(b=>safeButton(b)&&b.form===form&&b.getAttribute("aria-haspopup")==="menu"&&b.getAttribute("aria-expanded")==="false"&&b.getAttribute("data-state")==="closed"&&["Add sources","Kaynak ekle"].includes(normalize(ownedCompactText(b,100))));
       const icon=buttons.filter(b=>safeButton(b)&&b.form===form&&b.getAttribute("aria-haspopup")==="dialog"&&b.getAttribute("aria-expanded")==="false"&&b.getAttribute("data-state")==="closed");
       const remove=buttons.filter(b=>safeButton(b)&&b.form===form&&["Delete project","Projeyi sil"].includes(b.getAttribute("aria-label")??"")&&!b.hasAttribute("aria-haspopup"));
-      const close=buttons.filter(b=>safeButton(b)&&!b.form&&!form.contains(b)&&["Close dialog","İletişim kutusunu kapat"].includes(label(b))&&!b.hasAttribute("aria-haspopup"));
+      const closeName=(b:HTMLButtonElement)=>{
+        const expected=["Close dialog","İletişim kutusunu kapat"],values:string[]=[];
+        const aria=b.getAttribute("aria-label"),title=b.getAttribute("title"),refs=b.getAttribute("aria-labelledby"),rendered=normalize(ownedCompactText(b,100)),raw=normalize(b.textContent??"");
+        if(aria!==null)values.push(normalize(aria));if(title!==null)values.push(normalize(title));if(rendered)values.push(rendered);if(raw)values.push(raw);
+        if(refs!==null){const ids=refs.trim().split(/\s+/u).filter(Boolean);if(ids.length!==1)return false;const matches=document.querySelectorAll('#'+CSS.escape(ids[0]!));if(matches.length!==1||!d.contains(matches[0]!)||!visible(matches[0]!))return false;values.push(normalize(ownedCompactText(matches[0]!,100)));}
+        return values.length>0&&expected.includes(values[0]!)&&values.every(v=>v===values[0])&&Boolean(aria||rendered||refs||Array.from(b.children).filter(n=>n.matches('span.sr-only')&&normalize(n.textContent??"")===values[0]).length===1);
+      };
+      const close=buttons.filter(b=>safeButton(b)&&!b.form&&!form.contains(b)&&closeName(b)&&!b.hasAttribute("aria-haspopup"));
       if(buttons.length!==6||memory.length!==1||sources.length!==1||icon.length!==1||remove.length!==1||close.length!==1||state.memory&&state.memory!==memory[0]||state.close&&state.close!==close[0])return result("refused",undefined,"project-settings-controls");
       const selected=space.getAttribute("aria-checked")==="true",memoryText=normalize(ownedCompactText(memory[0]!,100)),memoryValue=memoryText.replace(/^(?:Memory|Bellek) /iu,"");
       // Only an actually rendered, exact owned textarea may expose its
@@ -2052,12 +2068,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const visibleInstructions=controlShown(instructions)&&!instructions.closest("details:not([open])"),instructionValue=visibleInstructions?instructions.value:undefined;
       const projectedInstructions=instructionValue!==undefined&&instructionValue.length<=12000&&!/[\u0000\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructionValue)?instructionValue:undefined;
       if(!state.dialog){
-        state.dialog=d;state.form=form;state.name=name;state.instructions=instructions;state.space=space;state.memory=memory[0]!;state.close=close[0]!;
+        state.dialog=d;state.form=form;state.name=name;state.instructions=instructions;state.space=space;state.memory=memory[0]!;state.close=close[0]!;state.files=fileInputs;
         state.baseline={name:name.value,...(projectedInstructions!==undefined?{instructions:projectedInstructions}:{}),space:selected,memory:memoryText};
       }
       if(!state.baseline||state.baseline.name!==name.value||state.baseline.instructions!==projectedInstructions||state.baseline.space!==selected||state.baseline.memory!==memoryText)return result("refused",undefined,"project-settings-changed");
       if(request.operation==="settings-close"){
-        if(!enabled(close[0]!))return result("refused",undefined,"project-settings-close");
+        if(!enabled(close[0]!)||!closeName(close[0]!)||!createIdleStill(action.settingsIdle,d,menuClosed?oldMenu:undefined)||fileInputs.some(f=>!f.isConnected||f.files===null||f.files.length!==0))return result("refused",undefined,"project-settings-close");
         state.closed=true;close[0]!.click();return result("dispatched",action.owner.item.title);
       }
       const settings:AssistantProjectSettingsData={title:"Project settings",fields:[
@@ -2355,7 +2371,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         if(selected.length!==1||action.rename||action.transfer||action.settings)return result("refused",undefined,"project-menu-choice");
         const node=selected[0]!.node;
         if(node.closest('a,area,[href],[role="link"],form')||node.querySelector('a[href],button,input,select,textarea,form')||node instanceof HTMLButtonElement&&!safeSidebarButton(node))return result("refused",undefined,"project-menu-choice");
-        if(choice==="settings")action.settings={};else if(choice==="rename")action.rename={};else action.transfer=choice==="pin"?"pinned":"projects";
+        if(choice==="settings"){if(!action.settingsIdle||!createIdleStill(action.settingsIdle,menu))return result("refused",undefined,"project-settings-idle");action.settings={};}else if(choice==="rename")action.rename={};else action.transfer=choice==="pin"?"pinned":"projects";
         node.click();return result("dispatched",action.owner.item.title);
       }
       if(!catalogue.some(row=>row.node===home[0]&&row.item.id==="home"&&!row.item.disabled))return result("refused",undefined,"sidebar-project-home-unavailable");

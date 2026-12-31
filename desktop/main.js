@@ -1745,7 +1745,7 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
                 operation === "recover" ? Object.keys(input).length === 4 && token === undefined && action === undefined && text === undefined : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.ephemeral && !view.assistantProvider.hasProjectCreate() && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
+        !tab.worker && !tab.ephemeral && (!(operation === "settings-close" || operation === "act" && action === "settings") || !tab.working && !tab.providerDraftPresent && !tab.nativeDraftPresent && !tab.actionUncertain) && !view.assistantProvider.hasProjectCreate() && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
     const terminal = view?.assistantProvider.observeProjectMenuTerminal();
     const terminalRecovery = () => Boolean(operation === "recover" && terminal && terminal.id === projectId && (route === terminal.originRoute || route === terminal.route) && view && restorableAssistantUrl(view.contents.getURL()) === terminal.route);
     const routeMatches = () => Boolean(view && (restorableAssistantUrl(view.contents.getURL()) === route || terminalRecovery()));
