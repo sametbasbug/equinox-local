@@ -1458,8 +1458,11 @@ function isCustomInstructionsItem(item) {
 }
 function assistantTextInput() { return $("assistant-native-account-text-value"); }
 function clearAssistantAccountText(menu) {
-    if (menu)
+    if (menu) {
         delete menu.editor;
+        delete menu.privacy;
+    }
+    $("assistant-native-account-privacy-confirmation").hidden = true;
     assistantTextInput().value = "";
     assistantTextInput().removeAttribute("maxlength");
     $("assistant-native-account-text-editor").hidden = true;
@@ -1495,18 +1498,24 @@ async function recoverAssistantAccountText(menu, restoreFocus = true) {
         return false;
     menu.busy = false;
     if (receipt?.outcome === "confirmed" && !receipt.menu) {
+        const notice = menu.accountRecoveryNotice;
         forgetAssistantMenu(restoreFocus, true);
         invalidateAssistantPresentation(true);
+        if (notice) {
+            assistantNativeNotice = notice;
+            showToast(notice);
+            renderAssistantPresentation();
+        }
         return true;
     }
-    menu.notice = "The settings editor could not be released. Retry recovery before continuing. No save will be repeated.";
+    menu.notice = "The settings could not be released. Retry recovery before continuing. No change will be repeated.";
     renderAssistantMenu(true);
     renderAssistantPresentation();
     return false;
 }
 async function invokeAssistantAccountText(menu, operation, restoreFocus = true) {
     const bridge = window.equinoxShell;
-    if (!bridge?.assistantAccountText || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.accountTextRecovery)
+    if (!bridge?.assistantAccountText || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.accountTextRecovery || menu.privacy)
         return false;
     const editor = menu.editor, token = operation === "open" ? menu.menu?.token : editor?.token;
     if (!token || operation === "open" && (editor || !menu.menu?.items.some(isCustomInstructionsItem)))
@@ -1587,6 +1596,83 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
     }
     return released;
 }
+function modelImprovementItem(item) {
+    return item.id === "model-improvement" && item.label === "Improve the model for everyone" && item.kind === "choice" && item.control === "privacy-switch" && typeof item.selected === "boolean" && !item.disabled;
+}
+function renderAssistantPrivacyConfirmation(menu) {
+    const confirmation = menu.privacy;
+    if (!confirmation)
+        return;
+    setText("assistant-native-account-privacy-from", confirmation.from ? "On" : "Off");
+    setText("assistant-native-account-privacy-to", confirmation.to ? "On" : "Off");
+    setText("assistant-native-account-privacy-consequence", confirmation.to ?
+        "Turning this on allows eligible chats from your account to be used to improve models." : "Turning this off opts your account out of eligible chats being used to improve models.");
+    setText("assistant-native-account-privacy-confirm", confirmation.to ? "Turn on" : "Turn off");
+    $("assistant-native-account-privacy-confirm").disabled = menu.busy || !!menu.accountTextRecovery;
+    $("assistant-native-account-privacy-cancel").disabled = menu.busy;
+}
+async function invokeAssistantAccountPrivacy(menu, operation, restoreFocus = true) {
+    const bridge = window.equinoxShell;
+    if (!bridge?.assistantAccountPrivacy || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.editor || menu.accountTextRecovery)
+        return false;
+    const selected = operation === "prepare" ? menu.menu?.items.filter(modelImprovementItem) : undefined;
+    const expected = selected?.length === 1 ? selected[0].selected : undefined;
+    const before = menu.privacy, token = operation === "prepare" ? menu.menu?.token : before?.token;
+    if (!token || operation === "prepare" && (before || typeof expected !== "boolean") || operation !== "prepare" && !before)
+        return false;
+    menu.busy = true;
+    menu.notice = "";
+    delete menu.reasonCode;
+    renderAssistantMenu();
+    renderAssistantPresentation();
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    let receipt = null;
+    try {
+        receipt = await bridge.assistantAccountPrivacy({ tabId: menu.tabId, route: menu.route, operation, token, ...(operation === "prepare" ? { id: "model-improvement" } : {}) });
+    }
+    catch { /* No replay of any lost confirmation receipt. */ }
+    if (!sameAssistantMenu(menu))
+        return false;
+    menu.busy = false;
+    const next = receipt?.confirmation;
+    if (receipt?.outcome === "confirmed" && operation === "prepare" && next && typeof next.token === "string" && next.token.length > 0 && next.token.length <= 256 && next.token !== token &&
+        next.label === "Improve the model for everyone" && next.from === expected && next.to === !expected) {
+        menu.privacy = { token: next.token, label: "Improve the model for everyone", from: next.from, to: next.to };
+        delete menu.menu;
+        renderAssistantMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    if (receipt?.outcome === "confirmed" && operation !== "prepare" && !next) {
+        const fresh = freshAccountTextMenu(receipt.menu, token);
+        const row = fresh?.items.filter(modelImprovementItem);
+        if (operation === "cancel" || fresh && row?.length === 1 && row[0].selected === before.to) {
+            delete menu.privacy;
+            if (operation === "confirm")
+                showToast("Model improvement preference updated.");
+            if (fresh) {
+                menu.menu = fresh;
+                menu.notice = "";
+                renderAssistantMenu(true);
+                renderAssistantPresentation();
+                return false;
+            }
+            forgetAssistantMenu(restoreFocus, true);
+            invalidateAssistantPresentation(true);
+            return true;
+        }
+    }
+    // Unknown prepare or confirm may have consumed its token. Release the
+    // exact hidden settings view, never replay the consent change. A refused
+    // release retains the recovery UI, with no confirm control remaining.
+    delete menu.privacy;
+    delete menu.menu;
+    const notice = operation === "confirm" ? "The privacy preference change could not be verified. No change was repeated. Reopen settings to check the current value." : "The privacy confirmation could not be completed. Reopen settings to try again.";
+    menu.notice = notice;
+    menu.accountRecoveryNotice = notice;
+    return recoverAssistantAccountText(menu, restoreFocus);
+}
 function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     const popup = $("assistant-native-menu"), menu = assistantMenuState, account = menu?.kind === "account";
     const shell = document.querySelector(".app-shell");
@@ -1614,7 +1700,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         return;
     const heading = $("assistant-native-menu-title"), items = $("assistant-native-menu-items"), status = $("assistant-native-menu-status"), categories = $("assistant-native-account-categories");
     const categoryHeading = $("assistant-native-account-category-title"), scrollHost = $("assistant-native-menu-main");
-    const category = localizeUiText(menu.editor ? "Custom Instructions" : menu.menu?.title || ({ model: "Choose model", effort: "Thinking options", files: "Files and tools", account: "Account settings", history: "All history and search" }[menu.kind]));
+    const category = localizeUiText(menu.privacy ? "Confirm model improvement preference" : menu.editor ? "Custom Instructions" : menu.menu?.title || ({ model: "Choose model", effort: "Thinking options", files: "Files and tools", account: "Account settings", history: "All history and search" }[menu.kind]));
     const sameCategory = categoryHeading.textContent === category;
     const previousScroll = sameCategory ? scrollHost.scrollTop : 0;
     heading.textContent = account ? localizeUiText("Account settings") : category;
@@ -1645,7 +1731,24 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     $("assistant-native-history-empty").hidden = !history || menu.busy || !menu.queried || !menu.menu || menu.menu.items.length > 0;
     const textEditor = $("assistant-native-account-text-editor");
     textEditor.hidden = !menu.editor;
-    items.hidden = !!menu.editor;
+    const privacyPanel = $("assistant-native-account-privacy-confirmation");
+    privacyPanel.hidden = !menu.privacy;
+    items.hidden = !!menu.editor || !!menu.privacy;
+    if (menu.privacy) {
+        categories.replaceChildren();
+        categories.hidden = true;
+        items.replaceChildren();
+        $("assistant-native-account-empty").hidden = true;
+        $("assistant-native-account-partial").hidden = true;
+        renderAssistantPrivacyConfirmation(menu);
+        positionAssistantMenu();
+        if (menu.busy)
+            popup.focus();
+        else if (focus)
+            requestAnimationFrame(() => { if (sameAssistantMenu(menu) && menu.privacy)
+                $("assistant-native-account-privacy-cancel").focus(); });
+        return;
+    }
     if (menu.editor) {
         categories.replaceChildren();
         categories.hidden = true;
@@ -1666,7 +1769,8 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "assistant-native-menu-item";
-        const accountSwitch = account && !categoryRow && option.control === "switch" && typeof option.selected === "boolean";
+        const privacySwitch = account && !categoryRow && modelImprovementItem(option) && !!window.equinoxShell?.assistantAccountPrivacy;
+        const accountSwitch = account && !categoryRow && (option.control === "switch" && typeof option.selected === "boolean" || privacySwitch);
         if (account) {
             if (categoryRow)
                 button.classList.add("assistant-native-account-category");
@@ -1687,7 +1791,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
             button.tabIndex = -1;
         }
         const accountText = account && isCustomInstructionsItem(option) && !!window.equinoxShell?.assistantAccountText;
-        button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText;
+        button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText || option.control === "privacy-switch" && !privacySwitch;
         const content = document.createElement("span");
         content.className = "assistant-native-menu-content";
         const label = document.createElement("strong");
@@ -1709,7 +1813,14 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
             mark.append(knob);
         }
         button.append(content, mark);
-        button.addEventListener("click", () => void (accountText ? invokeAssistantAccountText(menu, "open") : invokeAssistantMenu(menu, "select", option.id)));
+        button.addEventListener("click", event => {
+            if (privacySwitch) {
+                if (event.isTrusted)
+                    void invokeAssistantAccountPrivacy(menu, "prepare");
+                return;
+            }
+            void (accountText ? invokeAssistantAccountText(menu, "open") : invokeAssistantMenu(menu, "select", option.id));
+        });
         return button;
     }
     for (const option of menu.menu?.items ?? []) {
@@ -1763,14 +1874,14 @@ function forgetAssistantMenu(restoreFocus = false, verifiedClosed = false) {
 }
 async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, query) {
     const bridge = window.equinoxShell;
-    if (!bridge?.assistantNativeMenu || !sameAssistantMenu(menu) || menu.busy || menu.editor)
+    if (!bridge?.assistantNativeMenu || !sameAssistantMenu(menu) || menu.busy || menu.editor || menu.privacy)
         return false;
     const token = menu.menu?.token;
     if (operation !== "open" && operation !== "recover" && !token)
         return false;
     if (operation === "recover" && menu.kind === "account")
         return false;
-    if (operation === "select" && !menu.menu?.items.some(item => item.id === id && !item.disabled && item.kind !== "dialog"))
+    if (operation === "select" && !menu.menu?.items.some(item => item.id === id && !item.disabled && item.kind !== "dialog" && item.control !== "privacy-switch"))
         return false;
     if (operation === "query") {
         if (menu.kind !== "history" || typeof query !== "string" || query.length > 160 || query.includes("\0") || hasAssistantTabDraft(menu.tabId))
@@ -1858,6 +1969,14 @@ async function dismissAssistantMenu(restoreFocus = true) {
         return false;
     if (menu.accountTextRecovery)
         return recoverAssistantAccountText(menu, restoreFocus);
+    if (menu.privacy) {
+        const closed = await invokeAssistantAccountPrivacy(menu, "cancel", restoreFocus);
+        if (closed)
+            return true;
+        if (menu.privacy || menu.accountTextRecovery)
+            return false;
+        return dismissAssistantMenu(restoreFocus);
+    }
     if (menu.editor) {
         if (menu.editor.failed)
             return recoverAssistantAccountText(menu, restoreFocus);
@@ -1966,7 +2085,7 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
     if (snap.reason === "sign-in") {
         assistantDisplaySnapshot = null;
         assistantSendKeyPreference = null;
-        if (assistantMenuState?.editor)
+        if (assistantMenuState?.editor || assistantMenuState?.privacy)
             forgetAssistantMenu(false, true);
     }
     const providerIdentity = snap.userName ?? snap.user?.name ?? null;
@@ -2423,6 +2542,10 @@ function bindAssistantPresentation() {
         updateAssistantAccountTextControls(menu); });
     $("assistant-native-account-text-save").addEventListener("click", () => { const menu = assistantMenuState; if (menu?.editor)
         void invokeAssistantAccountText(menu, "save"); });
+    $("assistant-native-account-privacy-confirm").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.privacy)
+        void invokeAssistantAccountPrivacy(menu, "confirm"); });
+    $("assistant-native-account-privacy-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.privacy)
+        void invokeAssistantAccountPrivacy(menu, "cancel"); });
     $("assistant-native-account-text-cancel").addEventListener("click", () => { const menu = assistantMenuState; if (menu?.editor) {
         if (menu.editor.failed)
             void dismissAssistantMenu();
@@ -2486,7 +2609,7 @@ function bindAssistantPresentation() {
             (next ?? $("assistant-native-menu")).focus();
             return;
         }
-        if (assistantMenuState?.editor)
+        if (assistantMenuState?.editor || assistantMenuState?.privacy)
             return;
         const rows = [...(account ? $("assistant-native-menu") : $("assistant-native-menu-items")).querySelectorAll(account ? ".assistant-native-menu-item:not(:disabled)" : "button:not(:disabled)")];
         if (!rows.length)

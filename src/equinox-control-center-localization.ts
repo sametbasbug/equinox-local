@@ -10,6 +10,20 @@ export function localeForLanguage(language:unknown):"tr-TR"|"en-US" {
 }
 
 const TR_UI = Object.freeze({
+  "On": "Açık",
+  "Current value": "Geçerli değer",
+  "New value": "Yeni değer",
+  "Turn on": "Aç",
+  "Turn off": "Kapat",
+  "Confirm model improvement preference": "Model geliştirme tercihini onayla",
+  "Improve the model for everyone": "Modeli herkes için iyileştir",
+  "Turning this on allows eligible chats from your account to be used to improve models.": "Bu ayarı açman, hesabındaki uygun sohbetlerin modelleri iyileştirmek için kullanılmasına izin verir.",
+  "Turning this off opts your account out of eligible chats being used to improve models.": "Bu ayarı kapatman, hesabındaki uygun sohbetlerin modelleri iyileştirmek için kullanılmasını devre dışı bırakır.",
+  "This changes your connected ChatGPT account, not just this app.": "Bu işlem yalnızca uygulamayı değil, bağlı ChatGPT hesabını da etkiler.",
+  "Model improvement preference updated.": "Model geliştirme tercihi güncellendi.",
+  "The privacy preference change could not be verified. No change was repeated. Reopen settings to check the current value.": "Gizlilik tercihi değişikliği doğrulanamadı. Değişiklik tekrarlanmadı. Geçerli değeri kontrol etmek için ayarları yeniden aç.",
+  "The privacy confirmation could not be completed. Reopen settings to try again.": "Gizlilik onayı tamamlanamadı. Yeniden denemek için ayarları yeniden aç.",
+
   "Remove selected tool": "Seçili aracı kaldır",
   "Removing selected tool…": "Seçili araç kaldırılıyor…",
   "Selected tool removed.": "Seçili araç kaldırıldı.",
@@ -18,7 +32,7 @@ const TR_UI = Object.freeze({
   "Tell ChatGPT what it should keep in mind when responding. Changes apply to your connected account.": "ChatGPT’nin yanıt verirken neleri dikkate alması gerektiğini yaz. Değişiklikler bağlı hesabına uygulanır.",
   "Clearing this setting is not available in Assistant yet.": "Bu ayarı tamamen temizleme işlemi henüz Asistan’da kullanılamıyor.",
   "Custom instructions saved.": "Özel talimatlar kaydedildi.",
-  "The settings editor could not be released. Retry recovery before continuing. No save will be repeated.": "Ayar düzenleyicisi kapatılamadı. Devam etmeden önce kurtarmayı yeniden dene. Kaydetme işlemi tekrarlanmayacak.",
+  "The settings could not be released. Retry recovery before continuing. No change will be repeated.": "Ayarlar kapatılamadı. Devam etmeden önce kurtarmayı yeniden dene. Değişiklik tekrarlanmayacak.",
   "Retry recovery": "Kurtarmayı yeniden dene",
   "Custom instructions could not be opened.": "Özel talimatlar açılamadı.",
   "The save could not be verified. No save was repeated. Copy your text if needed, then close and reopen settings to check the current value.": "Kaydetme işlemi doğrulanamadı. Yeniden kaydetme yapılmadı. Gerekirse metnini kopyala, ardından geçerli değeri kontrol etmek için ayarları kapatıp yeniden aç.",

@@ -69,13 +69,18 @@ let assistantProjectionActive = false;
 let assistantSelectionEpoch = 0;
 let assistantHumanActionId = null;
 let accountSettingsView = null;
-function accountTextTarget(settings, receipt) {
+function accountSettingTargets(settings, receipt) {
     delete settings.textTarget;
+    delete settings.privacyTarget;
     if (receipt.outcome !== "confirmed" || !receipt.menu)
         return;
     const rows = receipt.menu.items.filter(item => item.id === "custom-instructions" && item.label === "Custom Instructions" && item.kind === "dialog" && item.control === "text" && !item.disabled);
     if (rows.length === 1)
         settings.textTarget = { token: receipt.menu.token, id: rows[0].id };
+    const privacy = receipt.menu.items.filter(item => item.id === "model-improvement" && item.label === "Improve the model for everyone" &&
+        item.kind === "choice" && item.control === "privacy-switch" && typeof item.selected === "boolean" && !item.disabled);
+    if (privacy.length === 1)
+        settings.privacyTarget = { token: receipt.menu.token, from: privacy[0].selected };
 }
 function accountSettingsRoute(value) {
     try {
@@ -1457,8 +1462,8 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
         return refuse("selection_changed");
     if (tab.actionUncertain)
         return refuse("action_uncertain");
-    if (accountSettingsView?.textEditor)
-        return refuse("account-text-editor-active");
+    if (accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation)
+        return refuse("account-setting-confirmation-active");
     if (action.kind === "open" && (tab.nativeDraftPresent || tab.providerDraftPresent))
         return refuse("native_draft");
     if (assistantHumanActionId)
@@ -1529,10 +1534,10 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
         return await view.workerContinuity.withProviderMutation(async () => {
             if (!compatible())
                 return refuse("selection_changed");
-            if (accountSettingsView?.textEditor && !(kind === "account" && operation === "recover"))
-                return refuse("account-text-editor-active");
+            if ((accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation) && !(kind === "account" && operation === "recover"))
+                return refuse("account-setting-confirmation-active");
             if (kind === "account") {
-                if (operation === "query" || operation === "select" && optionId === "custom-instructions")
+                if (operation === "query" || operation === "select" && (optionId === "custom-instructions" || optionId === "model-improvement"))
                     return refuse("account-settings-unavailable");
                 if (operation === "recover") {
                     if (accountSettingsView?.tabId === id && accountSettingsView.route === route)
@@ -1548,7 +1553,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
                 if ((operation === "close" || receipt.outcome !== "confirmed" && !receipt.menu) && accountSettingsView === settings)
                     closeAccountSettingsView();
                 else if (accountSettingsView === settings)
-                    accountTextTarget(settings, receipt);
+                    accountSettingTargets(settings, receipt);
                 return receipt;
             }
             if (operation === "open")
@@ -1580,7 +1585,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
         tab && !tab.worker && !tab.actionUncertain && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
         restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings &&
         settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
-    if (!shape || !bounded(token, 256) || !settings?.adapter.actText || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
+    if (!shape || !bounded(token, 256) || !settings?.adapter.actText || settings.privacyConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
         return refuse("account-text-selection-changed");
     if (operation === "open" ? (!!settings.textEditor || settings.textTarget?.token !== token || settings.textTarget.id !== fieldId) :
         settings.textEditor?.token !== token || operation === "save" && (typeof text !== "string" || text.length > settings.textEditor.maxLength))
@@ -1591,6 +1596,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
             if (!compatible())
                 return refuse("account-text-selection-changed");
             delete settings.textTarget;
+            delete settings.privacyTarget;
             delete settings.textEditor;
             const result = await settings.adapter.actText(operation, token, typeof fieldId === "string" ? fieldId : undefined, typeof text === "string" ? text : undefined, compatible)
                 .catch(() => ({ outcome: "uncertain", reason: "account-text-unavailable" }));
@@ -1607,7 +1613,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
             }
             if (result.outcome === "confirmed" && operation !== "open" && !result.editor) {
                 if (result.menu)
-                    accountTextTarget(settings, result);
+                    accountSettingTargets(settings, result);
                 else
                     closeAccountSettingsView();
                 return { outcome: "confirmed", ...(result.menu ? { menu: result.menu } : {}) };
@@ -1616,6 +1622,73 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
             // local editor can retain its unsaved text only for user copy/close.
             closeAccountSettingsView();
             return { outcome: result.outcome === "refused" ? "refused" : "uncertain", reason: "account-text-unverified" };
+        }, refuse("composer_busy"));
+    }
+    finally {
+        if (assistantHumanActionId === tabIdNow)
+            assistantHumanActionId = null;
+    }
+});
+// Model improvement is the only admitted privacy control. A verified menu
+// row permits preparation, not mutation. Only the local confirmation token
+// for its exact observed old/new boolean may dispatch the single consent
+// change. There is no agent command, generic menu click or renderer value.
+ipcMain.handle("equinox-shell:assistant-account-privacy", async (event, value) => {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value))
+        return refuse("account-privacy-unavailable");
+    const input = value, { tabId, route, operation, token, id: fieldId } = input;
+    const tabIdNow = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = tabIdNow ? assistantTabs.get(tabIdNow) : null, settings = accountSettingsView;
+    const bounded = (v) => typeof v === "string" && v.length > 0 && v.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(v);
+    const shape = operation === "prepare" ? Object.keys(input).length === 5 && fieldId === "model-improvement" :
+        operation === "confirm" || operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined : false;
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
+        tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
+        tab && !tab.worker && !tab.actionUncertain && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
+        restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings &&
+        settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
+    if (!shape || !bounded(token) || !settings?.adapter.actPrivacy || settings.textEditor || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
+        return refuse("account-privacy-selection-changed");
+    const target = settings.privacyTarget, confirmation = settings.privacyConfirmation;
+    if (operation === "prepare" ? !!confirmation || target?.token !== token : confirmation?.token !== token)
+        return refuse("account-privacy-token-changed");
+    assistantHumanActionId = tabIdNow;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!compatible())
+                return refuse("account-privacy-selection-changed");
+            delete settings.textTarget;
+            delete settings.privacyTarget;
+            delete settings.privacyConfirmation;
+            const result = await settings.adapter.actPrivacy(operation, token, typeof fieldId === "string" ? fieldId : undefined, compatible)
+                .catch(() => ({ outcome: "uncertain", reason: "account-privacy-unavailable" }));
+            if (!compatible()) {
+                if (accountSettingsView === settings)
+                    closeAccountSettingsView();
+                return { outcome: "uncertain", reason: "account-privacy-selection-changed" };
+            }
+            if (result.outcome === "confirmed" && operation === "prepare" && target && result.confirmation && bounded(result.confirmation.token) && result.confirmation.token !== token &&
+                result.confirmation.label === "Improve the model for everyone" && result.confirmation.from === target.from && result.confirmation.to === !target.from) {
+                const next = { token: result.confirmation.token, label: "Improve the model for everyone", from: target.from, to: !target.from };
+                settings.privacyConfirmation = next;
+                return { outcome: "confirmed", confirmation: next };
+            }
+            if (result.outcome === "confirmed" && operation !== "prepare" && !result.confirmation) {
+                const rows = result.menu?.items.filter(item => item.id === "model-improvement" && item.label === "Improve the model for everyone" && item.kind === "choice" &&
+                    item.control === "privacy-switch" && typeof item.selected === "boolean" && !item.disabled);
+                const postcondition = operation === "cancel" || confirmation && result.menu && result.menu.token !== token && rows?.length === 1 && rows[0].selected === confirmation.to;
+                if (postcondition) {
+                    if (result.menu)
+                        accountSettingTargets(settings, result);
+                    else
+                        closeAccountSettingsView();
+                    return { outcome: "confirmed", ...(result.menu ? { menu: result.menu } : {}) };
+                }
+            }
+            // Discard this exact hidden settings owner after an uncertain dispatch.
+            // Neither preparation nor confirmation will ever be replayed here.
+            closeAccountSettingsView();
+            return { outcome: result.outcome === "refused" ? "refused" : "uncertain", reason: "account-privacy-unverified" };
         }, refuse("composer_busy"));
     }
     finally {

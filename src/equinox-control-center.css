@@ -1733,6 +1733,14 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-account-switch[aria-checked="true"] .assistant-native-switch-thumb {transform:translateX(14px);background:white;}
 [dir="rtl"] .assistant-native-account-switch[aria-checked="true"] .assistant-native-switch-thumb {transform:translateX(-14px);}
 .assistant-native-account-empty {font-size:13px;line-height:1.5;color:var(--muted);margin:12px 0;}
+.assistant-native-account-privacy-confirmation { display:flex;flex-direction:column;gap:16px;max-width:540px;margin:0 auto; }
+.assistant-native-account-privacy-confirmation[hidden] { display:none; }
+.assistant-native-account-privacy-confirmation p { margin:0;font-size:14px;line-height:1.55; }
+.assistant-native-privacy-label { font-weight:600;color:var(--text); }
+.assistant-native-privacy-change { display:flex;align-items:center;gap:12px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--sidebar); }
+.assistant-native-privacy-change > div { flex:1;min-width:0;display:grid;gap:6px; }
+.assistant-native-privacy-change > div > span,.assistant-native-privacy-scope { color:var(--muted);font-size:12px; }
+.assistant-native-privacy-change > div > strong { color:var(--text);font-size:18px; }
 .assistant-native-account-text-editor { display:flex; flex-direction:column; gap:14px; min-width:0; }
 .assistant-native-account-text-editor[hidden],.assistant-native-menu-items[hidden] { display:none; }
 .assistant-native-account-text-editor > p { margin:0; font-size:13px; line-height:1.5; color:var(--muted); }
