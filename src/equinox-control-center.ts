@@ -1180,7 +1180,7 @@ function renderAssistantPresentation(){
     :uncertain?.kind==="open"
       ?"Conversation navigation could not be confirmed. It will not be repeated."
       :"The last action could not be confirmed. It will not be repeated.";
-  setText("assistant-native-reconcile-note",reconcileNote);
+  setText("assistant-native-reconcile-note",localizeUiText(reconcileNote)+(uncertain&&snapshot?.eligibilityReason==="provider-approval-button"?" "+localizeUiText("An approval is pending, but cannot be opened until the action outcome is verified."):""));
   setText("assistant-native-verify-outcome",assistantReconcileBusy?"Checking action outcome…":"Verify action outcome");
   positionAssistantMenu();
 }

@@ -64,8 +64,9 @@ type AssistantReadyEvidence={token:string;route:string;lastUserId:string|null;wo
 type AssistantActionReview={token:string;kind:AssistantProviderAction["kind"];route:string;prior:AssistantReadyEvidence|null;
   outcome:AssistantProviderReceipt["outcome"];textHash?:string;targetRoute?:string};
 type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"refused"|"unresolved"};
+type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
 type AssistantTab={id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;saved?:SavedAssistantTab;
-  readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;providerDraftPresent?:boolean};
+  readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;providerDraftPresent?:boolean};
 let embeddedChat: AssistantView | null = null;
 const assistantTabs=new Map<string,AssistantTab>();
 let selectedAssistantTab:string|null=null;
@@ -1174,6 +1175,8 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async(event,value:unk
     return await view.workerContinuity.withProviderMutation(async()=>{
       if(!compatible())return refuse("selection_changed");
       const route=restorableAssistantUrl(view.contents.getURL()),prior=tab.readyEvidence?.token===action.token&&tab.readyEvidence.route===route?tab.readyEvidence:null;
+      if(tab.terminalReview&&!prior)return refuse("selection_changed");
+      if(prior)delete tab.terminalReview;
       delete tab.readyEvidence;
       const result=await view.assistantProvider.act(action,compatible).catch(():AssistantProviderReceipt=>({outcome:"uncertain",reason:"provider_unavailable"}));
       if(assistantTabs.get(tab.id)===tab){
@@ -1286,7 +1289,15 @@ ipcMain.handle("equinox-shell:assistant-presentation-reconcile",async(event,valu
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&assistantBounds===null&&
     id===input.tabId&&selectedAssistantTab===id&&embeddedChat===view&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&
     tab?.actionReview===review&&!view?.isProviderPresented()&&view&&restorableAssistantUrl(view.contents.getURL())===input.route);
-  if(!id||!tab||tab.worker||!view||!review||!compatible()||
+  if(!id||!tab||tab.worker||!view||!compatible())return unresolved;
+  // A positive proof remains available even if IPC delivery or selection
+  // changed after recording it. Keep one bounded terminal result per tab,
+  // tied to the proof route and exact action token (hash only).
+  const terminal=tab.terminalReview;
+  if(!review&&terminal&&terminal.route===input.route&&
+    (typeof input.actionToken==="string"?terminal.tokenHash===createHash("sha256").update(input.actionToken).digest("hex"):terminal.tokenless))
+    return {outcome:terminal.outcome};
+  if(!review||
     (input.actionToken!==undefined?input.actionToken!==review.token:!tab.actionUncertain))return unresolved;
   assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
@@ -1299,6 +1310,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-reconcile",async(event,valu
     if(!observed||!compatible()||observed.route!==input.route)return unresolved;
     const outcome=assistantReviewOutcome(review,observed);
     if(outcome==="unresolved")return unresolved;
+    tab.terminalReview={tokenHash:createHash("sha256").update(review.token).digest("hex"),route:observed.route!,tokenless:input.actionToken===undefined,outcome};
     tab.actionUncertain=false;delete tab.actionReview;delete tab.readyEvidence;
     return {outcome};
   },unresolved);}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}

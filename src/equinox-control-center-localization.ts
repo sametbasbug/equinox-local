@@ -15,6 +15,7 @@ const TR_UI = Object.freeze({
   "The provider draft is preserved.": "Sağlayıcı taslağı korundu.",
   "Assistant cannot safely inspect or change this prepared draft or attachment. It has been left untouched. You can check again or use another tab.": "Asistan bu hazırlanmış taslağı veya eki güvenle inceleyemez ya da değiştiremez. Olduğu gibi korundu. Tekrar kontrol edebilir veya başka bir sekme kullanabilirsin.",
   "Check draft state": "Taslağın durumunu kontrol et",
+  "An approval is pending, but cannot be opened until the action outcome is verified.": "Onay bekleniyor, ancak işlem sonucu doğrulanana kadar açılamaz.",
   "Unconfirmed action": "Doğrulanmamış işlem",
   "Verify action outcome": "İşlemin sonucunu doğrula",
   "Checking action outcome…": "İşlem sonucu doğrulanıyor…",
