@@ -81,22 +81,20 @@ function sidebarOperation(input:Input):Probe{
     if(state.dispatched==="rename"){
       if(state.renameSaved&&candidates.length===1&&label(candidates[0]!.anchor)===state.text&&popups().length===0){delete world.__equinoxNativeSidebarAction;return {status:"confirmed"};}
       if(state.renameSaved||input.op==="verify-read")return {status:"waiting"};
-      // A rename is allowed only in a positively linked, same-row inline form
-      // with exact accessible input and Save/Cancel controls. Unknown provider
-      // dialogs are deliberately not touched.
-      const row=current(state);if(!row||popups().length)return {status:"waiting"};
-      const fields=shown(row.row,'input[type="text"]'),forms=shown(row.row,'form');
-      if(fields.length!==1||forms.length!==1||!(fields[0] instanceof HTMLInputElement)||!(forms[0] instanceof HTMLFormElement))return {status:"waiting"};
-      const field=fields[0],form=forms[0];
-      const buttons=shown(form,'button');const save=buttons.filter(b=>/^(?:Save|Kaydet)$/iu.test(label(b))),cancel=buttons.filter(b=>/^(?:Cancel|İptal)$/iu.test(label(b)));
-      if(save.length!==1||cancel.length!==1||!(save[0] instanceof HTMLButtonElement))return {status:"waiting"};
-      const saveButton=save[0];
-      const exactForm=(value:string|undefined)=>field.isConnected&&form.isConnected&&field.form===form&&form.contains(field)&&field.value===value&&field.type==="text"&&!field.disabled&&!field.readOnly&&/^(?:Rename|Rename chat|Chat name|Yeniden adlandır|Sohbet adı)$/iu.test(tidy(field.getAttribute("aria-label")??""))&&buttons.length===2&&shown(form,'button').every((b,i)=>b===buttons[i])&&shown(form,'button').length===2&&form.contains(saveButton)&&saveButton.type==="button"&&!saveButton.disabled&&!saveButton.hasAttribute("formaction")&&!saveButton.hasAttribute("formtarget")&&/^(?:Save|Kaydet)$/iu.test(label(saveButton))&&/^(?:Cancel|İptal)$/iu.test(label(cancel[0]!))&&!form.hasAttribute("action")&&!form.hasAttribute("target")&&row.row.querySelectorAll('input,textarea,[contenteditable="true"]').length===1;
-      if(!exactForm(state.baseline))return {status:"waiting"};
-      field.focus();if(document.activeElement!==field||!exactForm(state.baseline)||current(state)?.row!==row.row||popups().length||Date.now()>=input.expires||routeOf(location.href)!==input.route)return no("sidebar-rename-changed");
+      // The genuine provider inline rename replaces the row anchor with one
+      // focused input. Rebind only to the original physical row, not another
+      // equal-title/ID row, and refuse every other editor or modal.
+      const row=state.row.row,sidebar=document.querySelectorAll('#app-shell-sidebar');
+      const nav=sidebar.length===1?shown(sidebar[0]!, 'nav,[role="navigation"]').filter(n=>/^(?:Chat history|Sohbet geçmişi)$/iu.test(n.getAttribute("aria-label")??"")):[];
+      if(nav.length!==1||!row.isConnected||!nav[0]!.contains(row)||popups().length||!row.matches('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]')||row.getAttribute("data-sidebar-archive-chatgpt-id")!==input.id.split("/").at(-1)||shown(nav[0]!, '[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]').filter(n=>n.getAttribute("data-sidebar-archive-chatgpt-id")===input.id.split("/").at(-1)).length!==1)return {status:"waiting"};
+      const fields=shown(row,'input[data-inline-rename-input][data-codex-escape-boundary][aria-label]');
+      if(fields.length!==1||!(fields[0] instanceof HTMLInputElement))return {status:"waiting"};
+      const field=fields[0];
+      const exactInput=(value:string|undefined)=>field.isConnected&&row.contains(field)&&row.isConnected&&nav[0]!.contains(row)&&row.getAttribute("data-sidebar-archive-chatgpt-id")===input.id.split("/").at(-1)&&document.activeElement===field&&field.value===value&&field.type==="text"&&!field.disabled&&!field.readOnly&&!field.form&&!field.closest('form,a[href],[role="dialog"],[role="alertdialog"]')&&field.matches('[data-inline-rename-input][data-codex-escape-boundary][aria-label]')&&/^(?:Rename|Rename chat|Rename conversation|Chat name|Chat title|Yeniden adlandır|Sohbeti yeniden adlandır|Sohbet adı|Sohbet başlığı)$/iu.test(tidy(field.getAttribute("aria-label")??""))&&row.querySelectorAll('input,textarea,[contenteditable="true"]').length===1&&shown(row,'a[data-interactive-row-link][href]').length===0&&!popups().length&&routeOf(location.href)===input.route&&Date.now()<input.expires;
+      if(!exactInput(state.baseline))return {status:"waiting"};
       const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;if(!setter)return no("sidebar-rename-input");setter.call(field,state.text);field.dispatchEvent(new Event("input",{bubbles:true}));
-      if(!exactForm(state.text)||popups().length||current(state)?.row!==row.row||Date.now()>=input.expires||routeOf(location.href)!==input.route)return no("sidebar-rename-changed");
-      state.renameSaved=true;saveButton.click();return {status:"dispatched"};
+      if(!exactInput(state.text))return no("sidebar-rename-changed");
+      state.renameSaved=true;field.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));return {status:"dispatched"};
     }
     if((state.dispatched==="pin"||state.dispatched==="unpin")&&candidates.length===1&&popups().length===0){const group=groupOf(candidates[0]!);const pinned=/^(?:Pinned|Pinned chats|Sabitlenenler|Sabitlenmiş sohbetler)$/iu.test(group);const wasPinned=/^(?:Pinned|Pinned chats|Sabitlenenler|Sabitlenmiş sohbetler)$/iu.test(state.group??"");if(group&&state.group&&pinned!==wasPinned&&pinned===(state.dispatched==="pin")){delete world.__equinoxNativeSidebarAction;return {status:"confirmed"};}}
     return {status:"waiting"};
