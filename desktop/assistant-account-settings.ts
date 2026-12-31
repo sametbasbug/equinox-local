@@ -399,6 +399,56 @@ function pageSettings(input:PageInput):PageResult {
     return{field,form,save};
 
   };
+  // Connected-app structure diagnostics only. Prior QA confirmed a real
+  // Plugins directory and per-app settings, not its list/permission DOM.
+  // The existing connector-refresh module independently admits the exact
+  // development-app settings URL family. Count only bounded visible
+  // semantic rows attached to an exact catalog label, never serialize
+  // app names, IDs, permission values, links, or arbitrary account text.
+  function pluginCatalogDiagnostics(){
+    const counts={region:0,lists:0,labelled:0,rows:0,linked:0,permissionLabels:0,ambiguous:0};
+    const diagnostic=()=>`plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}`;
+    if(category!=="Plugins"||popup||!region||!region.contains(heading)||!visible(heading))return diagnostic();
+    counts.region=1;
+    const catalogLabel=(value:string)=>/^(?:Connected apps|Installed apps|Connected plugins|Bağlı uygulamalar|Yüklü uygulamalar|Bağlı eklentiler)$/u.test(value);
+    const permissionLabel=(value:string)=>/^(?:Permission|Permissions|İzin|İzinler)$/u.test(value);
+    const containers=shown(region,'ul,ol,[role="list"],table,[role="table"]').filter(outsideNav);
+    counts.lists=Math.min(containers.length,99);
+    if(containers.length>60){counts.ambiguous=1;return diagnostic();}
+    const labelled=containers.filter(container=>{
+      const ids=(container.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean);
+      if(ids.length!==1)return false;
+      const matches=document.querySelectorAll('#'+CSS.escape(ids[0]!)),label=matches.length===1?matches[0]:null;
+      return Boolean(label&&region!.contains(label)&&outsideNav(label)&&visible(label)&&catalogLabel(display(label)));
+    });
+    counts.labelled=labelled.length;
+    if(labelled.length!==1){counts.ambiguous=labelled.length>1?1:0;return diagnostic();}
+    const container=labelled[0]!;
+    const rowSelector=container.matches('table,[role="table"]')?'tr,[role="row"]':'li,[role="listitem"]';
+    const rows=shown(container,rowSelector).filter(row=>outsideNav(row)&&row.closest('ul,ol,[role="list"],table,[role="table"]')===container&&
+      !row.parentElement?.closest(rowSelector)&&!row.matches('tr:has(th),[role="row"]:has([role="columnheader"])'));
+    counts.rows=Math.min(rows.length,99);
+    if(rows.length>80){counts.ambiguous=1;return diagnostic();}
+    const linksFor=(row:Element)=>shown(row,'a[href]').filter(link=>{
+      if(!(link instanceof HTMLAnchorElement)||link.hasAttribute("download")||link.target&&link.target!=="_self")return false;
+      try{const u=new URL(link.href);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&
+        /^\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(u.pathname);}catch{return false;}
+    });
+    const seenLinks=new Set<string>();
+    for(const row of rows){
+      const links=linksFor(row);
+      if(links.length!==1){if(links.length>1)counts.ambiguous=1;continue;}
+      const href=(links[0] as HTMLAnchorElement).href;
+      if(seenLinks.has(href)){counts.ambiguous=1;continue;}
+      seenLinks.add(href);counts.linked++;
+      // Only the presence of an exact field label on the same semantic row
+      // is counted; connection status/permission choices are not inferred.
+      const labels=shown(row,'dt,label,[data-setting-label]').filter(node=>outsideNav(node)&&permissionLabel(display(node)));
+      if(labels.length===1)counts.permissionLabels++;
+      else if(labels.length>1)counts.ambiguous=1;
+    }
+    return diagnostic();
+  }
   const languageField=(name:string)=>(category==="General"||category==="Voice")&&/^(?:App language|Language|Display language|Spoken language|Uygulama dili|Dil|Görüntüleme dili|Konuşma dili)$/iu.test(name);
   const stripLanguageDirection=(value:string)=>{
     // Direction isolates and embeddings are ordinary wrappers around
@@ -721,6 +771,7 @@ function pageSettings(input:PageInput):PageResult {
       if(editor&&disabled(editor.save))rows.push({node:editor.field,action:"edit-text",item:{id:"custom-instructions",label:"Custom Instructions",kind:"dialog",control:"text"}});
       else {partial=true;rows.push({node:null,action:"unavailable",item:{id:"custom-instructions",label:"Custom Instructions",detail:`Explicit text field and Save ownership not verified (${textDiagnostic}${textStructureDiagnostic()})`,kind:"dialog",control:"text",disabled:true}});}
     }
+    if(category==="Plugins"){partial=true;rows.push({node:null,action:"unavailable",item:{id:"plugin-catalog-diagnostic",label:"Connected app catalog unavailable",detail:pluginCatalogDiagnostics(),disabled:true,kind:"dialog"}});}
     if(rows.length===contentStart){partial=true;rows.push({node:null,action:"unavailable",item:{id:"unavailable",label:"No supported controls in this section",detail:`settings-controls: region=${region?1:0}; scopes=${scopeCount}; depth=${scopeDepth}; shared=${scopeShared?1:0}; raw=${scopeRaw}; labels=${scopeLabels}; controls=${total}; popup=${popups}; closed=${closedTriggers}; generic=${generic}; switch=${switches}; select=${selects}; known=${known}`,kind:"dialog",disabled:true}});}
 
   }
