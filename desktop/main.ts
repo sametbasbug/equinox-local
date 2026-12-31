@@ -131,7 +131,7 @@ async function openAccountSettingsView(tabId:string,source:AssistantView,route:s
   const contents=settings.webContents;
   contents.setWindowOpenHandler(()=>({action:"deny"}));
   const entry:AccountSettingsView={tabId,route,view:settings,adapter:createAssistantAccountSettings(contents,process.platform==="darwin"&&window&&assistantAttachmentStaging?{parent:window,staging:assistantAttachmentStaging,language:language==="tr"?"tr":"en"}:undefined)};
-  const allowedRoute=(url:string)=>accountSettingsRoute(url)&&(!/\/settings\/plugins-settings\/plugin_asdk_app_/u.test(new URL(url).pathname)||entry.adapter.allowsPluginRoute(url));
+  const allowedRoute=(url:string)=>entry.adapter.allowsInstructionRoute(url)||accountSettingsRoute(url)&&(!/\/settings\/plugins-settings\/plugin_asdk_app_/u.test(new URL(url).pathname)||entry.adapter.allowsPluginRoute(url));
   contents.on("will-navigate",event=>{if(!allowedRoute(event.url))event.preventDefault();});
   contents.on("will-redirect",event=>{if(!allowedRoute(event.url))event.preventDefault();});
   accountSettingsView=entry;
@@ -1637,7 +1637,7 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
     if(assistantBounds!==null||view.isProviderPresented())return "provider-visible";
     if(typeof route!=="string"||restorableAssistantUrl(route)!==route||restorableAssistantUrl(view.contents.getURL())!==route)return "conversation-route";
     if(!settings||accountSettingsView!==settings||settings.tabId!==tabIdNow||settings.route!==route)return settings?.closeCause?"settings-owner-"+settings.closeCause:"settings-owner";
-    if(settings.view.webContents.isDestroyed()||!accountSettingsRoute(settings.view.webContents.getURL()))return "settings-document";
+    if(settings.view.webContents.isDestroyed()||!accountSettingsRoute(settings.view.webContents.getURL())&&!settings.adapter.allowsInstructionRoute(settings.view.webContents.getURL()))return "settings-document";
     return null;
   };
   const compatible=()=>ownershipGate()===null;

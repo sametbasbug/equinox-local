@@ -43,7 +43,7 @@ type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"
 type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupScroll?:number;popupDiagnostic:string;instructionView?:true;pluginEntries?:Array<{id:string;label:string;destination:string}>;pluginDetailOpen?:true;archiveRestorable?:string[];navigation:Array<{id:string;label:string;category:string;destination?:string}>};
 type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"pet-file-admitted";lease:string}|{status:"pet-file-verified"}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"instruction-opened"}|{status:"instruction-fields";fields:InstructionEditorField[]}|{status:"instruction-saved"}|{status:"instruction-verified"}|{status:"instruction-cancelled"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"shortcut-opened"}|{status:"shortcut-editor";label:string;current?:string}|{status:"shortcut-applied"}|{status:"shortcut-verified"}|{status:"shortcut-cancelled"}|{status:"plugin-tool-prepared";app:string;tool:string;from:boolean;to:boolean}|{status:"plugin-tool-dispatched"}|{status:"plugin-tool-confirmed"}|{status:"refused"|"waiting";reason:string};
 type PluginDetailTarget={route:string;label:string;catalogRoute:string};
-type PageInput = {pluginDetail?:PluginDetailTarget;pluginTool?:string;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify"|"shortcut-open"|"shortcut-read"|"shortcut-apply"|"shortcut-verify"|"shortcut-cancel"|"shortcut-return"|"pet-file-check"|"pet-file-confirm"|"plugin-tool-prepare"|"plugin-tool-confirm"|"plugin-tool-cancel"|"plugin-tool-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string;shortcut?:string;chord?:KeyboardChord;petPicker?:boolean;petLease?:string;petFile?:PetSpriteFile};
+type PageInput = {instructionQuery?:true;pluginDetail?:PluginDetailTarget;pluginTool?:string;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify"|"shortcut-open"|"shortcut-read"|"shortcut-apply"|"shortcut-verify"|"shortcut-cancel"|"shortcut-return"|"pet-file-check"|"pet-file-confirm"|"plugin-tool-prepare"|"plugin-tool-confirm"|"plugin-tool-cancel"|"plugin-tool-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string;shortcut?:string;chord?:KeyboardChord;petPicker?:boolean;petLease?:string;petFile?:PetSpriteFile};
 
 // The renderer can choose only an opaque item from a previously observed
 // settings menu. There is no CSS/URL/text input or generalized DOM action IPC.
@@ -53,7 +53,7 @@ type PageInput = {pluginDetail?:PluginDetailTarget;pluginTool?:string;owner:stri
 function pageSettings(input:PageInput):PageResult {
   const refuse=(reason="page-unrecognized"):PageResult=>({status:"refused",reason});
   const waiting=(reason="page-hydrating"):PageResult=>({status:"waiting",reason});
-  const route=(()=>{try{const u=new URL(location.href);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}})();
+  const route=(()=>{try{const u=new URL(location.href);if(input.instructionQuery&&input.operation.startsWith("instruction-")&&u.href==="https://chatgpt.com/settings/personalization?instructions=chatgpt")return "https://chatgpt.com/settings/personalization";return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}})();
   if(!route)return refuse("route-unrecognized");
   if(Date.now()>=input.expiresAt)return refuse("operation-expired");
   if(input.route&&input.route!==route)return refuse("route-changed");
@@ -86,7 +86,18 @@ function pageSettings(input:PageInput):PageResult {
     if(node instanceof HTMLButtonElement&&["submit","reset"].includes((node.getAttribute("type")||"").trim().toLowerCase()))return false;
     if(node instanceof HTMLInputElement&&!node.matches('input[type="radio"],input[type="checkbox"]'))return false;
     const actionable='button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
-    return !node.querySelector(actionable+',[tabindex]:not([tabindex="-1"])')&&!node.parentElement?.closest(actionable);
+    const decorativeUse=(candidate:Element)=>{
+      if(candidate.namespaceURI!=="http://www.w3.org/2000/svg"||candidate.localName!=="use"||!candidate.hasAttribute("href"))return false;
+      const svg=candidate.closest('svg[aria-hidden="true"]');
+      if(!svg||!node.contains(svg)||candidate.children.length||candidate.hasAttribute("xlink:href"))return false;
+      for(let part:Element|null=candidate;part;part=part.parentElement){
+        if(part.hasAttribute("tabindex")||part.hasAttribute("role")||part.hasAttribute("target")||part.hasAttribute("contenteditable")||
+          Array.from(part.attributes).some(a=>/^on/iu.test(a.name))||part!==candidate&&part.hasAttribute("href"))return false;
+        if(part===svg)break;
+      }
+      try{const u=new URL(candidate.getAttribute("href")!,location.href);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&/\.svg$/iu.test(u.pathname)&&/^#[A-Za-z0-9_.:-]{1,120}$/u.test(u.hash);}catch{return false;}
+    };
+    return Array.from(node.querySelectorAll(actionable+',[tabindex]:not([tabindex="-1"])')).every(decorativeUse)&&!node.parentElement?.closest(actionable);
   };
   const shown=(root:ParentNode,selector:string)=>Array.from(root.querySelectorAll(selector)).filter(visible);
   const display=(n:Element)=>n.matches("textarea,[contenteditable]")||n.querySelector("textarea,[contenteditable]")?"":bounded((n as HTMLElement).innerText||"");
@@ -338,7 +349,7 @@ function pageSettings(input:PageInput):PageResult {
     {id:"occupation",name:"role_user_message",labels:["Meslek","Occupation"],label:"Occupation"},
     {id:"about",name:"other_user_message",labels:["Hakkında daha fazlası","More about you"],label:"More about you"},
   ];
-  const instructionCurrent=()=>{try{return route===instructionRoute&&location.href.replace(/\/$/u,"")===instructionRoute&&Date.now()<input.expiresAt&&livePopups().length===0;}catch{return false;}};
+  const instructionCurrent=()=>{try{return route===instructionRoute&&(location.href.replace(/\/$/u,"")===instructionRoute||input.instructionQuery===true&&location.href===instructionRoute+"?instructions=chatgpt")&&Date.now()<input.expiresAt&&livePopups().length===0;}catch{return false;}};
   const instructionButton=(node:Element):node is HTMLButtonElement=>node instanceof HTMLButtonElement&&node.type==="button"&&!node.form&&visible(node)&&localAction(node)&&node.getAttribute("aria-busy")!=="true"&&!node.hasAttribute("aria-expanded")&&(!node.getAttribute("aria-haspopup")||node.getAttribute("aria-haspopup")==="false");
   const instructionAction=(node:Element,kind:"edit"|"save"|"cancel"|"back",scope:Element)=>{
     const names:Record<typeof kind,string[]>={
@@ -366,7 +377,7 @@ function pageSettings(input:PageInput):PageResult {
   let instructionGate="not-observed";
   const instructionFail=(gate:string)=>{instructionGate=gate;return null;};
   const instructionTrigger=()=>{
-    if(!instructionCurrent())return instructionFail("route-or-popup");
+    if(!instructionCurrent()||location.href.replace(/\/$/u,"")!==instructionRoute)return instructionFail("route-or-popup");
     const heads=shown(document,'h1,[role="heading"][aria-level="1"]').filter(n=>["Personalization","Kişiselleştirme"].includes(display(n)));
     if(heads.length!==1)return instructionFail("parent-heading");
     const sub=shown(document,'h2,[role="heading"][aria-level="2"]').filter(n=>["Özel talimatlar","Custom instructions","Custom Instructions"].includes(display(n)));
@@ -2494,7 +2505,7 @@ const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
 export function createAssistantAccountSettings(contents:WebContents,petContext?:PetUploadContext) {
   const petTransport=petContext?createPetUploadHandoff(contents,petContext):null;let petFile:PetSpriteFile|null=null;
-  const owner=randomUUID();let disposed=false,busy=false;let textEditor:{token:string;route:string;document:string;maxLength:number;fields?:Record<InstructionFieldId,number>}|null=null;let privacyGrant:{token:string;route:string;document:string;from:boolean;to:boolean;expires:number}|null=null;
+  const owner=randomUUID();let disposed=false,busy=false,instructionQueryLease=false;let textEditor:{token:string;route:string;document:string;maxLength:number;fields?:Record<InstructionFieldId,number>}|null=null;let privacyGrant:{token:string;route:string;document:string;from:boolean;to:boolean;expires:number}|null=null;
   let archiveGrant:{token:string;route:string;document:string;title:string;group?:string;expires:number}|null=null;let pluginToolGrant:{token:string;route:string;document:string;app:string;tool:string;from:boolean;to:boolean;expires:number}|null=null;let detailTarget:PluginDetailTarget|null=null;let shortcutEditor:{token:string;route:string;document:string;expires:number}|null=null;let current:{token:string;view:PageRead;mode:PageInput["mode"]}|null=null;
   const refuse=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"refused",reason});
   const uncertain=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"uncertain",reason});
@@ -2728,12 +2739,15 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
     const prior=current,editor=textEditor;current=null;textEditor=null;busy=true;
     const deadline=Date.now()+7000;
     const route=prior?.view.route??editor?.route,document=prior?.view.document??editor?.document;
-    const compatible=()=>Boolean(route&&document&&alive()&&stillSelected()&&Date.now()<deadline&&canonicalSettingsRoute(contents.getURL())===route&&!contents.isLoadingMainFrame());
+    const instructionOwned=route==="https://chatgpt.com/settings/personalization"&&(prior?.view.instructionView===true||Boolean(editor?.fields));
+    if(instructionOwned)instructionQueryLease=true;
+    const exactInstructionQuery=()=>instructionOwned&&instructionQueryLease&&contents.getURL()==="https://chatgpt.com/settings/personalization?instructions=chatgpt";
+    const compatible=()=>Boolean(route&&document&&alive()&&stillSelected()&&Date.now()<deadline&&(canonicalSettingsRoute(contents.getURL())===route||exactInstructionQuery())&&!contents.isLoadingMainFrame());
     async function call(request:Omit<PageInput,"owner"|"nonce"|"expiresAt"|"route"|"document"|"mode">):Promise<PageResult|null>{
       if(!compatible())return null;
       const expiresAt=Math.min(deadline,Date.now()+1000);let timer:ReturnType<typeof setTimeout>|undefined;
       try{
-        const script=`(${pageSettings.toString()})(${JSON.stringify({...request,owner,nonce:randomUUID(),route,document,mode:"section",expiresAt})})`;
+        const script=`(${pageSettings.toString()})(${JSON.stringify({...request,...(instructionOwned&&instructionQueryLease?{instructionQuery:true}:{}),owner,nonce:randomUUID(),route,document,mode:"section",expiresAt})})`;
         const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004,[{code:script}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expiresAt-Date.now()));})]);
         return compatible()&&result&&typeof result.status==="string"?result as PageResult:null;
       }catch{return null;}finally{if(timer)clearTimeout(timer);}
@@ -2819,7 +2833,7 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
         await sleep(120);
       }
       return uncertain("text-save-unconfirmed");
-    }finally{busy=false;}
+    }finally{busy=false;if(!textEditor&&alive()&&canonicalSettingsRoute(contents.getURL())===route)instructionQueryLease=false;}
   }
   async function actPrivacy(operation:PrivacyOperation,token:string,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountPrivacyReceipt>{
     if(!alive()||!stillSelected()||busy||textEditor||archiveGrant||shortcutEditor||pluginToolGrant)return refuse("settings-unavailable");
@@ -3026,5 +3040,5 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
       return uncertain("plugin-tool-value-unconfirmed");
     }finally{busy=false;}
   }
-  return{act,actText,actPrivacy,actArchive,actShortcut,actPluginTool,allowsPluginRoute(value:string){return !disposed&&detailTarget!==null&&canonicalSettingsRoute(value)===detailTarget.route;},dispose(){disposed=true;current=null;textEditor=null;privacyGrant=null;archiveGrant=null;shortcutEditor=null;pluginToolGrant=null;detailTarget=null;petTransport?.dispose();}};
+  return{act,actText,actPrivacy,actArchive,actShortcut,actPluginTool,allowsInstructionRoute(value:string){return !disposed&&instructionQueryLease&&value==="https://chatgpt.com/settings/personalization?instructions=chatgpt";},allowsPluginRoute(value:string){return !disposed&&detailTarget!==null&&canonicalSettingsRoute(value)===detailTarget.route;},dispose(){disposed=true;instructionQueryLease=false;current=null;textEditor=null;privacyGrant=null;archiveGrant=null;shortcutEditor=null;pluginToolGrant=null;detailTarget=null;petTransport?.dispose();}};
 }

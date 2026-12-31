@@ -10,6 +10,8 @@ function pageSettings(input) {
     const waiting = (reason = "page-hydrating") => ({ status: "waiting", reason });
     const route = (() => { try {
         const u = new URL(location.href);
+        if (input.instructionQuery && input.operation.startsWith("instruction-") && u.href === "https://chatgpt.com/settings/personalization?instructions=chatgpt")
+            return "https://chatgpt.com/settings/personalization";
         return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
     }
     catch {
@@ -60,7 +62,28 @@ function pageSettings(input) {
         if (node instanceof HTMLInputElement && !node.matches('input[type="radio"],input[type="checkbox"]'))
             return false;
         const actionable = 'button,a,area,[href],[target],input,select,textarea,form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable="true"]';
-        return !node.querySelector(actionable + ',[tabindex]:not([tabindex="-1"])') && !node.parentElement?.closest(actionable);
+        const decorativeUse = (candidate) => {
+            if (candidate.namespaceURI !== "http://www.w3.org/2000/svg" || candidate.localName !== "use" || !candidate.hasAttribute("href"))
+                return false;
+            const svg = candidate.closest('svg[aria-hidden="true"]');
+            if (!svg || !node.contains(svg) || candidate.children.length || candidate.hasAttribute("xlink:href"))
+                return false;
+            for (let part = candidate; part; part = part.parentElement) {
+                if (part.hasAttribute("tabindex") || part.hasAttribute("role") || part.hasAttribute("target") || part.hasAttribute("contenteditable") ||
+                    Array.from(part.attributes).some(a => /^on/iu.test(a.name)) || part !== candidate && part.hasAttribute("href"))
+                    return false;
+                if (part === svg)
+                    break;
+            }
+            try {
+                const u = new URL(candidate.getAttribute("href"), location.href);
+                return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && /\.svg$/iu.test(u.pathname) && /^#[A-Za-z0-9_.:-]{1,120}$/u.test(u.hash);
+            }
+            catch {
+                return false;
+            }
+        };
+        return Array.from(node.querySelectorAll(actionable + ',[tabindex]:not([tabindex="-1"])')).every(decorativeUse) && !node.parentElement?.closest(actionable);
     };
     const shown = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(visible);
     const display = (n) => n.matches("textarea,[contenteditable]") || n.querySelector("textarea,[contenteditable]") ? "" : bounded(n.innerText || "");
@@ -430,7 +453,7 @@ function pageSettings(input) {
         { id: "about", name: "other_user_message", labels: ["Hakkında daha fazlası", "More about you"], label: "More about you" },
     ];
     const instructionCurrent = () => { try {
-        return route === instructionRoute && location.href.replace(/\/$/u, "") === instructionRoute && Date.now() < input.expiresAt && livePopups().length === 0;
+        return route === instructionRoute && (location.href.replace(/\/$/u, "") === instructionRoute || input.instructionQuery === true && location.href === instructionRoute + "?instructions=chatgpt") && Date.now() < input.expiresAt && livePopups().length === 0;
     }
     catch {
         return false;
@@ -468,7 +491,7 @@ function pageSettings(input) {
     let instructionGate = "not-observed";
     const instructionFail = (gate) => { instructionGate = gate; return null; };
     const instructionTrigger = () => {
-        if (!instructionCurrent())
+        if (!instructionCurrent() || location.href.replace(/\/$/u, "") !== instructionRoute)
             return instructionFail("route-or-popup");
         const heads = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => ["Personalization", "Kişiselleştirme"].includes(display(n)));
         if (heads.length !== 1)
@@ -3538,7 +3561,7 @@ export function createAssistantAccountSettings(contents, petContext) {
     const petTransport = petContext ? createPetUploadHandoff(contents, petContext) : null;
     let petFile = null;
     const owner = randomUUID();
-    let disposed = false, busy = false;
+    let disposed = false, busy = false, instructionQueryLease = false;
     let textEditor = null;
     let privacyGrant = null;
     let archiveGrant = null;
@@ -3900,14 +3923,18 @@ export function createAssistantAccountSettings(contents, petContext) {
         busy = true;
         const deadline = Date.now() + 7000;
         const route = prior?.view.route ?? editor?.route, document = prior?.view.document ?? editor?.document;
-        const compatible = () => Boolean(route && document && alive() && stillSelected() && Date.now() < deadline && canonicalSettingsRoute(contents.getURL()) === route && !contents.isLoadingMainFrame());
+        const instructionOwned = route === "https://chatgpt.com/settings/personalization" && (prior?.view.instructionView === true || Boolean(editor?.fields));
+        if (instructionOwned)
+            instructionQueryLease = true;
+        const exactInstructionQuery = () => instructionOwned && instructionQueryLease && contents.getURL() === "https://chatgpt.com/settings/personalization?instructions=chatgpt";
+        const compatible = () => Boolean(route && document && alive() && stillSelected() && Date.now() < deadline && (canonicalSettingsRoute(contents.getURL()) === route || exactInstructionQuery()) && !contents.isLoadingMainFrame());
         async function call(request) {
             if (!compatible())
                 return null;
             const expiresAt = Math.min(deadline, Date.now() + 1000);
             let timer;
             try {
-                const script = `(${pageSettings.toString()})(${JSON.stringify({ ...request, owner, nonce: randomUUID(), route, document, mode: "section", expiresAt })})`;
+                const script = `(${pageSettings.toString()})(${JSON.stringify({ ...request, ...(instructionOwned && instructionQueryLease ? { instructionQuery: true } : {}), owner, nonce: randomUUID(), route, document, mode: "section", expiresAt })})`;
                 const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004, [{ code: script }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
                 return compatible() && result && typeof result.status === "string" ? result : null;
             }
@@ -4035,6 +4062,8 @@ export function createAssistantAccountSettings(contents, petContext) {
         }
         finally {
             busy = false;
+            if (!textEditor && alive() && canonicalSettingsRoute(contents.getURL()) === route)
+                instructionQueryLease = false;
         }
     }
     async function actPrivacy(operation, token, id, stillSelected) {
@@ -4388,5 +4417,5 @@ export function createAssistantAccountSettings(contents, petContext) {
             busy = false;
         }
     }
-    return { act, actText, actPrivacy, actArchive, actShortcut, actPluginTool, allowsPluginRoute(value) { return !disposed && detailTarget !== null && canonicalSettingsRoute(value) === detailTarget.route; }, dispose() { disposed = true; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; shortcutEditor = null; pluginToolGrant = null; detailTarget = null; petTransport?.dispose(); } };
+    return { act, actText, actPrivacy, actArchive, actShortcut, actPluginTool, allowsInstructionRoute(value) { return !disposed && instructionQueryLease && value === "https://chatgpt.com/settings/personalization?instructions=chatgpt"; }, allowsPluginRoute(value) { return !disposed && detailTarget !== null && canonicalSettingsRoute(value) === detailTarget.route; }, dispose() { disposed = true; instructionQueryLease = false; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; shortcutEditor = null; pluginToolGrant = null; detailTarget = null; petTransport?.dispose(); } };
 }

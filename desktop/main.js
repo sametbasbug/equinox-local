@@ -127,7 +127,7 @@ async function openAccountSettingsView(tabId, source, route) {
     const contents = settings.webContents;
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
     const entry = { tabId, route, view: settings, adapter: createAssistantAccountSettings(contents, process.platform === "darwin" && window && assistantAttachmentStaging ? { parent: window, staging: assistantAttachmentStaging, language: language === "tr" ? "tr" : "en" } : undefined) };
-    const allowedRoute = (url) => accountSettingsRoute(url) && (!/\/settings\/plugins-settings\/plugin_asdk_app_/u.test(new URL(url).pathname) || entry.adapter.allowsPluginRoute(url));
+    const allowedRoute = (url) => entry.adapter.allowsInstructionRoute(url) || accountSettingsRoute(url) && (!/\/settings\/plugins-settings\/plugin_asdk_app_/u.test(new URL(url).pathname) || entry.adapter.allowsPluginRoute(url));
     contents.on("will-navigate", event => { if (!allowedRoute(event.url))
         event.preventDefault(); });
     contents.on("will-redirect", event => { if (!allowedRoute(event.url))
@@ -2134,7 +2134,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
             return "conversation-route";
         if (!settings || accountSettingsView !== settings || settings.tabId !== tabIdNow || settings.route !== route)
             return settings?.closeCause ? "settings-owner-" + settings.closeCause : "settings-owner";
-        if (settings.view.webContents.isDestroyed() || !accountSettingsRoute(settings.view.webContents.getURL()))
+        if (settings.view.webContents.isDestroyed() || !accountSettingsRoute(settings.view.webContents.getURL()) && !settings.adapter.allowsInstructionRoute(settings.view.webContents.getURL()))
             return "settings-document";
         return null;
     };
