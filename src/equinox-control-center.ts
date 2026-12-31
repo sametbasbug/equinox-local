@@ -47,7 +47,7 @@ type AssistantProviderBlock = {kind:"paragraph"|"heading"|"code"|"quote"|"list"|
 type AssistantSidebarItem={id:string;title:string;kind:"chat"|"project";active:boolean;projectId?:string;actionable?:boolean;children?:AssistantSidebarItem[];expanded?:boolean};
 type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:AssistantSidebarItem[];expanded?:boolean;actionable?:boolean};
 type AssistantProjectTab={id:"project-tab:chats"|"project-tab:sources";label:string;selected:boolean};
-type AssistantProjectPage={id:string;title:string;tabs?:AssistantProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}};
+type AssistantProjectPage={id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:AssistantProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}};
 type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
 type AssistantSidebarRowAction="pin"|"unpin"|"rename"|"archive"|"share"|"copy-link"|"lock"|"move-project"|"delete";
 type AssistantSidebarProjectTarget={id:string;label:string;disabled:boolean};
@@ -69,7 +69,7 @@ type AssistantProviderSnapshot = {
   conversations:Array<{id:string;title:string;active:boolean;group?:string}>;sidebar?:AssistantSidebar;
   user?:{name:string;avatar:string|null};userName?:string;userAvatar?:string|null;modelLabel?:string;effortLabel?:string;toolLabel?:string;toolOwned?:boolean;toolMode?:"web-search"|"image";toolRemovable?:boolean;activity?:AssistantProviderActivity[];reason?:string;eligibilityReason?:string;
 };
-type AssistantProviderAction = {kind:"send";token:string;text:string}|{kind:"stop";token:string}|{kind:"remove-tool";token:string;mode:"web-search"|"image"}|{kind:"open";token:string;id:string};
+type AssistantProviderAction = {kind:"send";token:string;text:string;projectId?:string}|{kind:"stop";token:string}|{kind:"remove-tool";token:string;mode:"web-search"|"image"}|{kind:"open";token:string;id:string};
 type AssistantProviderReceipt = {outcome:"confirmed"|"refused"|"uncertain";reason?:string};
 type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"tool-removed"|"refused"|"unresolved"};
 type AssistantTabSnapshot={activeId:string|null;tabs:Array<{id:string;title:string;working:boolean;worker:boolean}>};
@@ -1841,6 +1841,7 @@ function renderAssistantMessages(snapshot:AssistantProviderSnapshot|undefined){
   const home=messages.length===0&&!nativeProject&&!transcriptBlocksTab(assistantSelectedTab);
   const main=$("assistant-native-layout").querySelector(".assistant-native-main");
   main?.classList.toggle("is-project-home",nativeProject);
+  main?.classList.toggle("has-project-compose",!!(snapshot?.sidebar?.projectPage?.canCompose&&snapshot.canSend));
   if(main&&main.classList.contains("is-home")!==home){
     main.classList.toggle("is-home",home);
     resizeAssistantInput();
@@ -1857,7 +1858,12 @@ function renderAssistantMessages(snapshot:AssistantProviderSnapshot|undefined){
   if(projectPage)$("assistant-native-welcome").textContent=projectPage.title;
   $("assistant-native-empty-note").hidden=displayReady&&!projectPage;
   setText("assistant-native-empty-note",signedOut?"Sign in securely to continue.":unsupported?"This conversation cannot be verified for display in Assistant. Your draft is preserved.":unavailable?"ChatGPT could not be opened. Try reconnecting.":"Connecting to your ChatGPT session.");
-  if(projectPage)setText("assistant-native-empty-note","Choose a displayed conversation in this project. Starting a project chat is not yet available in Assistant.");
+  if(projectPage){
+    const composeReady=projectPage.canCompose&&snapshot?.canSend;
+    const notice=composeReady?"Start a new conversation in this project or choose an existing one.":"Choose a displayed conversation in this project. The new-chat composer is unavailable.";
+    const code=!composeReady&&typeof projectPage.composeReason==="string"&&/^project-compose-[a-z0-9-]{1,80}$/u.test(projectPage.composeReason)?projectPage.composeReason:null;
+    setText("assistant-native-empty-note",code?localizeUiText(notice)+" ("+code+")":notice);
+  }
   $("assistant-native-retry").hidden=!!projectPage||signedOut||!unavailable&&!unsupported;
   $("assistant-native-sign-in").hidden=!signedOut;
   $("assistant-native-sign-in").disabled=assistantSignInBusy||!window.equinoxShell?.assistantSignIn;
@@ -2072,7 +2078,7 @@ function renderAssistantPresentation(){
   const attachment=currentAssistantAttachment(true);
   const attachmentReady=attachment?.state==="ready"&&!assistantAttachmentPending.has(assistantSelectedTab??"");
   const projectPage=!!snapshot?.sidebar?.projectPage;
-  input.disabled=assistantAuxiliaryBlocksTab(assistantSelectedTab)||projectOperationBlocked(assistantSelectedTab)||projectPage||!assistantPresentationActive||(!ready&&!attachmentReady)||attachmentLocked&&!attachmentReady||!!assistantNativeAction||!!uncertain||assistantProviderOpen||!!assistantMenuState;
+  input.disabled=assistantAuxiliaryBlocksTab(assistantSelectedTab)||projectOperationBlocked(assistantSelectedTab)||projectPage&&!(snapshot?.sidebar?.projectPage?.canCompose&&snapshot.canSend)||!assistantPresentationActive||(!ready&&!attachmentReady)||attachmentLocked&&!attachmentReady||!!assistantNativeAction||!!uncertain||assistantProviderOpen||!!assistantMenuState;
   renderAssistantAttachment();
   const working=snapshot?.working===true||(!ready&&display?.working===true);
   $("assistant-native-send").hidden=working;
@@ -2092,7 +2098,7 @@ function renderAssistantPresentation(){
     button.setAttribute("aria-expanded",String(assistantMenuState?.kind===kind));
   }
   renderAssistantSendShortcut(input);
-  const placeholder=attachmentReady?localizeUiText("Add a message to your files…"):localizeUiText("Message {name}…").replace("{name}",assistantAgentIdentity.name);
+  const placeholder=attachmentReady?localizeUiText("Add a message to your files…"):projectPage&&snapshot?.sidebar?.projectPage?.canCompose?localizeUiText("New chat in {name}…").replace("{name}",snapshot.sidebar.projectPage.title):localizeUiText("Message {name}…").replace("{name}",assistantAgentIdentity.name);
   input.placeholder=placeholder;
   if(assistantSelectedTab&&assistantPresentationActive)syncAssistantDraftPresence(assistantSelectedTab);
   const recovery=exactAssistantMenuRecovery();
@@ -2935,8 +2941,9 @@ async function actAssistantPresentation(kind:AssistantProviderAction["kind"],id?
   const key=currentAssistantDraftKey(),text=kind==="send"?($("assistant-native-input") as unknown as HTMLTextAreaElement).value:undefined;
   let action:AssistantProviderAction;
   if(kind==="send"){
-    if(snapshot!.sidebar?.projectPage||!snapshot!.canSend||snapshot!.toolLabel&&!snapshot!.toolOwned||snapshot!.working||!text?.trim()||text.length>12000)return;
-    action={kind,token,text};
+    const page=snapshot!.sidebar?.projectPage;
+    if(page&&!page.canCompose||!snapshot!.canSend||snapshot!.toolLabel&&!snapshot!.toolOwned||snapshot!.working||!text?.trim()||text.length>12000)return;
+    action={kind,token,text,...(page?{projectId:page.id}:{})};
   }else if(kind==="stop"){
     if(!snapshot!.canStop)return;
     action={kind,token};

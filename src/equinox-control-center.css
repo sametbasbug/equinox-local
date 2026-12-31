@@ -1839,7 +1839,7 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-transcript-footer { display:flex;justify-content:flex-end;align-items:center;gap:7px;flex-wrap:wrap; }
 .assistant-native-message[data-role="user"] .assistant-native-transcript-host { min-width:min(350px,100%); }
 /* Project home is its own workspace, not a disabled chat composer. */
-.assistant-native-main.is-project-home .assistant-native-composer { display:none; }
+.assistant-native-main.is-project-home:not(.has-project-compose) .assistant-native-composer { display:none; }
 .assistant-native-main.is-project-home .assistant-native-feed { padding-top:clamp(24px,5vh,50px); }
 .assistant-native-project-home { flex:0 0 auto;display:flex;flex-direction:column;gap:20px;width:100%;max-width:var(--assistant-content-width);min-width:0; }
 .assistant-native-project-home[hidden],.assistant-native-project-tabs[hidden],.assistant-native-project-sources[hidden],.assistant-native-project-list[hidden] { display:none; }
