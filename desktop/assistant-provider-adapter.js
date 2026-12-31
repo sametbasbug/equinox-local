@@ -823,7 +823,23 @@ function providerOperation(input) {
             return matches.length === 1;
         };
         const same = Boolean(current && current.route === originRoute && current.session === request.session && current.kind === request.kind);
+        const historyInput = (popup) => {
+            const inputs = shown(popup, 'input[type="text"],input[type="search"],input:not([type])').filter(node => [node.getAttribute("placeholder"), node.getAttribute("aria-label")].some(value => /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)(?:…|\.\.\.)?$/iu.test(value?.trim() ?? "")));
+            return inputs.length === 1 && inputs[0] instanceof HTMLInputElement ? inputs[0] : null;
+        };
         function popupFor(state) {
+            if (state.kind === "history") {
+                if (!state.anchor.isConnected)
+                    return null;
+                const matching = menus().filter(node => node.matches('[role="dialog"]') && historyInput(node));
+                if (matching.length !== 1 || menus().length !== 1 || !(matching[0] instanceof HTMLElement))
+                    return null;
+                const found = matching[0];
+                if (state.historyPopup && state.historyPopup !== found)
+                    return null;
+                state.historyPopup = found;
+                return found;
+            }
             if (!state.anchor.isConnected || state.anchor.getAttribute("aria-expanded") !== "true")
                 return null;
             const controls = state.anchor.getAttribute("aria-controls"), popup = controls ? document.getElementById(controls) : null;
@@ -873,18 +889,24 @@ function providerOperation(input) {
                 shown(form, 'button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]') :
                 request.kind === "files" ? shown(form, 'button').filter(node => node.getAttribute("type") !== "submit" && (node.matches('[data-testid="composer-plus-btn"],[data-testid="composer-plus-button"],[data-composer-navigation-target="add-attachments"]') ||
                     /^(?:Add files and more|Dosya ve daha fazlasını ekle)$/iu.test(label(node)))) : request.kind === "account" ?
-                    shown(sidebar, 'button[aria-label="Open profile menu" i],button[aria-label="Profil menüsünü aç" i]') : []; // History stays in the app-owned conversation list.
+                    shown(sidebar, 'button[aria-label="Open profile menu" i],button[aria-label="Profil menüsünü aç" i]') :
+                    shown(sidebar, 'button,[role="button"],a').filter(node => node.matches('[data-initial-home-action="search"],[data-testid="search-chats-button"]') ||
+                        /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(label(node)));
             if (candidates.length !== 1)
                 return result({ status: "refused" });
             const anchor = candidates[0];
             if (!(anchor instanceof HTMLElement) || anchor.getAttribute("aria-expanded") === "true" || anchor.getAttribute("aria-disabled") === "true" ||
-                anchor instanceof HTMLButtonElement && anchor.disabled || !controlShown(anchor))
+                anchor instanceof HTMLButtonElement && anchor.disabled || !controlShown(anchor) ||
+                request.kind === "history" && anchor instanceof HTMLAnchorElement && Boolean(anchor.getAttribute("href")) && anchor.getAttribute("href") !== "#" && routeOf(anchor.href) !== originRoute)
                 return result({ status: "refused" });
             // Preserve exact owner across the provider's Radix modal. The real
             // trigger opens on pointerdown, also in a hidden unfocused tab.
             const state = { route: originRoute, session: request.session, kind: request.kind, anchor, ...(request.kind === "files" ? { activeModes: ["web-search", "deep-research", "image", "study"].filter(modeInComposer) } : {}) };
             world.__equinoxAssistantNativeMenu = state;
-            anchor.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+            if (request.kind === "history")
+                anchor.click();
+            else
+                anchor.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, bubbles: true, cancelable: true }));
             return result({ status: "dispatched" });
         }
         if (!same || !current)
@@ -962,6 +984,63 @@ function providerOperation(input) {
             for (let n = min; n <= max; n++)
                 rows.push({ node: slider, value: n, item: { id: "level:" + n, label: ticks.get(n) || (n === value && valueText ? valueText : `${n - min + 1} / ${max - min + 1}`), selected: n === value, disabled: isDisabled(slider), kind: "choice" } });
         }
+        else if (request.kind === "history") {
+            const input = historyInput(popup);
+            if (!input)
+                return result({ status: "waiting" });
+            if (request.operation === "query") {
+                const value = request.query, last = current.last;
+                if (typeof value !== "string" || value.length > 160 || /[\u0000-\u001f\u007f]/u.test(value) || !last || request.expected !== last.fingerprint ||
+                    last.popup !== popup)
+                    return result({ status: "refused" });
+                if (input.value === value) {
+                    current.historyQuery = value;
+                    delete current.historyBefore;
+                    return result({ status: "dispatched" });
+                }
+                current.historyBefore = last.rows.map(row => ({ node: row.node, destination: row.destination }));
+                current.historyQuery = value;
+                delete current.last;
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+                if (!setter)
+                    return result({ status: "refused" });
+                input.focus({ preventScroll: true });
+                setter.call(input, value);
+                input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+                return result({ status: "dispatched" });
+            }
+            if (request.operation === "read" || request.operation === "select") {
+                const links = boundedShown(popup, 'a[href]', 96);
+                if (!links || input.value !== (current.historyQuery ?? input.value))
+                    return result({ status: "waiting" });
+                for (const node of links) {
+                    if (!(node instanceof HTMLAnchorElement) || !eligible(node) || node.hasAttribute("download") ||
+                        node.getAttribute("target") && node.getAttribute("target") !== "_self")
+                        continue;
+                    const destination = routeOf(node.href);
+                    if (!destination || destination === "https://chatgpt.com/")
+                        continue;
+                    const name = tidy(textOf(node).split(/\n/u)[0] || label(node), 160);
+                    if (!name)
+                        continue;
+                    rows.push({ node, destination, item: { id: "history:" + rows.length, label: name, selected: destination === originRoute, disabled: destination === originRoute, kind: "choice" } });
+                }
+                if (rows.length > 48 || new Set(rows.map(row => row.destination)).size !== rows.length)
+                    return result({ status: "waiting" });
+                if (popup.matches('[aria-busy="true"]') || shown(popup, '[aria-busy="true"]').length)
+                    return result({ status: "waiting" });
+                const before = current.historyBefore;
+                if (before) {
+                    // Never publish stale result identity after a changed query. A
+                    // new/missing row or explicit genuine empty state is needed.
+                    const changed = rows.length !== before.length || rows.some((row, i) => row.node !== before[i]?.node || row.destination !== before[i]?.destination);
+                    const empty = !rows.length && shown(popup, 'p,div,[role="status"]').some(node => /^(?:No results|No results found|No conversations found|No chats found|Sonuç yok|Sonuç bulunamadı|Sohbet bulunamadı)$/iu.test(tidy(textOf(node), 100)));
+                    if (!changed && !empty || !rows.length && !empty)
+                        return result({ status: "waiting" });
+                    delete current.historyBefore;
+                }
+            }
+        }
         else if (request.kind === "files" || request.kind === "account") {
             // Show only bounded, allowlisted labels. Provider-owned dialogs,
             // authentication, subscription, approvals, external actions and
@@ -981,7 +1060,7 @@ function providerOperation(input) {
                 rows.push({ node, item: { id: (mode ? "mode:" : "dialog:") + rows.length, label: name, disabled: !mode || isDisabled(node), kind: mode ? "choice" : "dialog", ...(mode ? { selected: modeSelected } : {}) } });
             }
         }
-        const fingerprints = JSON.stringify([docNonce, originRoute, request.session, request.kind, rows.map(row => [row.item.id, row.item.label, row.item.detail ?? "", row.item.disabled ?? false, row.item.selected ?? false, row.value ?? null])]);
+        const fingerprints = JSON.stringify([docNonce, originRoute, request.session, request.kind, rows.map(row => [row.item.id, row.item.label, row.item.detail ?? "", row.item.disabled ?? false, row.item.selected ?? false, row.value ?? null, row.destination ?? null])]);
         if (request.operation === "close") {
             // Close the exact owned popup; unrelated modals never receive Escape.
             delete current.last;
@@ -990,10 +1069,10 @@ function providerOperation(input) {
             return result({ status: "dispatched" });
         }
         if (request.operation === "read") {
-            if (!rows.length || rows.length > 48 || new Set(rows.map(row => row.item.label)).size !== rows.length)
+            if ((!rows.length && request.kind !== "history") || rows.length > 48 || request.kind !== "history" && new Set(rows.map(row => row.item.label)).size !== rows.length)
                 return result({ status: "waiting" });
             current.last = { fingerprint: fingerprints, rows, popup };
-            return result({ status: "open", fingerprint: fingerprints, items: rows.map(row => row.item), ...(request.kind === "effort" && sliders.length === 1 ? { current: Number(sliders[0].getAttribute("aria-valuenow")) } : {}) });
+            return result({ status: "open", fingerprint: fingerprints, items: rows.map(row => row.item), ...(request.kind === "history" ? { destinations: Object.fromEntries(rows.map(row => [row.item.id, row.destination])) } : {}), ...(request.kind === "effort" && sliders.length === 1 ? { current: Number(sliders[0].getAttribute("aria-valuenow")) } : {}) });
         }
         if (request.operation !== "select" || request.expected !== fingerprints || current.last?.fingerprint !== fingerprints || current.last.popup !== popup ||
             rows.length !== current.last.rows.length || rows.some((row, i) => row.node !== current.last.rows[i].node))
@@ -1014,7 +1093,12 @@ function providerOperation(input) {
             row.node.dispatchEvent(new KeyboardEvent("keyup", { key: arrow, code: arrow, bubbles: true }));
             return result({ status: "dispatched", current: value, target: row.value });
         }
-        if (request.kind === "files") {
+        if (request.kind === "history") {
+            if (!(row.node instanceof HTMLAnchorElement) || !row.destination || routeOf(row.node.href) !== row.destination || row.destination === originRoute)
+                return result({ status: "refused" });
+            row.node.click();
+        }
+        else if (request.kind === "files") {
             const mode = toolModeName(row.item.label);
             if (!mode)
                 return result({ status: "refused" });
@@ -1888,7 +1972,7 @@ export function createAssistantProviderAdapter(contents) {
         const generation = runnerGeneration;
         // Never install a replacement world to perform an already admitted
         // mutation. A missing old document/runner is an uncertain/refused action.
-        const nativeMutation = Boolean(input.nativeMenu && ["trigger", "reveal", "select", "close"].includes(input.nativeMenu.operation));
+        const nativeMutation = Boolean(input.nativeMenu && ["trigger", "reveal", "select", "close", "query"].includes(input.nativeMenu.operation));
         if ((input.action || nativeMutation) && !installed)
             return null;
         if (!await ensureRunner(deadline) || !stableDocument() || Date.now() >= deadline || generation !== runnerGeneration)
@@ -2126,11 +2210,11 @@ export function createAssistantProviderAdapter(contents) {
             cached = null;
         }
     }
-    async function nativeMenu(kind, route, operation, token, id, stillSelected) {
+    async function nativeMenu(kind, route, operation, token, id, stillSelected, query) {
         const refused = (reason) => ({ outcome: "refused", reason });
         const uncertain = (reason) => ({ outcome: "uncertain", reason });
-        if (!["model", "effort", "files", "account", "history"].includes(kind) || !["open", "select", "close"].includes(operation) ||
-            kind === "history" || !stableDocument() || !stillSelected() || canonicalRoute(contents.getURL()) !== route || busy)
+        if (!["model", "effort", "files", "account", "history"].includes(kind) || !["open", "select", "close", "query"].includes(operation) ||
+            operation === "query" && (kind !== "history" || typeof query !== "string" || query.length > 160 || /[\u0000-\u001f\u007f]/u.test(query)) || !stableDocument() || !stillSelected() || canonicalRoute(contents.getURL()) !== route || busy)
             return refused("native-menu-unavailable");
         const start = epoch;
         const compatible = () => stableDocument() && stillSelected() && epoch === start && canonicalRoute(contents.getURL()) === route;
@@ -2150,11 +2234,11 @@ export function createAssistantProviderAdapter(contents) {
         capture = null;
         modelCache = null;
         const deadline = Date.now() + 6500;
-        const probe = async (session, step, expected, choice) => {
+        const probe = async (session, step, expected, choice, search) => {
             if (!compatible() || Date.now() >= deadline)
                 return null;
             const value = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), nativeMenu: {
-                    kind: session.kind, session: session.id, operation: step, ...(session.document ? { document: session.document } : {}), ...(expected ? { expected } : {}), ...(choice ? { id: choice } : {})
+                    kind: session.kind, session: session.id, operation: step, ...(session.document ? { document: session.document } : {}), ...(expected ? { expected } : {}), ...(choice ? { id: choice } : {}), ...(search !== undefined ? { query: search } : {})
                 } });
             if (!compatible() || !value?.documentNonce)
                 return null;
@@ -2177,12 +2261,16 @@ export function createAssistantProviderAdapter(contents) {
             return null;
         };
         const present = (session, value) => {
-            if (value.status !== "open" || !value.fingerprint || !value.items?.length)
+            if (value.status !== "open" || !value.fingerprint || !value.items || !value.items.length && kind !== "history")
                 return refused("native-menu-content");
             session.token = randomUUID();
             session.fingerprint = value.fingerprint;
             session.items = value.items;
-            const title = kind === "model" ? "Model" : kind === "effort" ? "Thinking" : kind === "files" ? "Files and tools" : "Account";
+            if (value.destinations)
+                session.destinations = value.destinations;
+            else
+                delete session.destinations;
+            const title = kind === "model" ? "Model" : kind === "effort" ? "Thinking" : kind === "files" ? "Files and tools" : kind === "history" ? "Search chats" : "Account";
             return { outcome: "confirmed", menu: { token: session.token, title, items: value.items } };
         };
         const close = async (session) => {
@@ -2262,10 +2350,51 @@ export function createAssistantProviderAdapter(contents) {
             const session = prior;
             if (operation === "close")
                 return await close(session) ? { outcome: "confirmed" } : uncertain("native-menu-close");
+            if (operation === "query") {
+                const dispatched = await probe(session, "query", session.fingerprint, undefined, query);
+                if (dispatched?.status !== "dispatched")
+                    return dispatched?.status === "refused" ? refused("native-history-query-stale") : uncertain("native-history-query-unconfirmed");
+                // Provider search renders results asynchronously. Require positive
+                // post-query result identity and never retry an uncertain input.
+                const fresh = await readUntil(session, value => value.status === "open", 2500);
+                if (fresh)
+                    return present(session, fresh);
+                await close(session); // Close only the exact owned search dialog.
+                return uncertain("native-history-query-unconfirmed");
+            }
             const selected = session.items.find(item => item.id === id);
             // Re-read is not used to expand admission: the exact original menu,
             // label, selection state and node identity must match on dispatch.
+            const destination = kind === "history" && id ? session.destinations?.[id] : undefined;
+            if (kind === "history" && (!destination || destination === route || canonicalRoute(destination) !== destination))
+                return refused("native-history-stale");
             let step = await probe(session, "select", session.fingerprint, id);
+            if (kind === "history") {
+                if (step?.status === "refused") {
+                    await close(session);
+                    return refused("native-history-stale");
+                }
+                // SPA or document navigation can invalidate the dispatch reply.
+                // Exact route and fresh provider navigation proof confirm only the
+                // admitted destination, not another conversation. No second click.
+                const until = Math.min(deadline, Date.now() + 3500);
+                while (stillSelected() && alive() && Date.now() < until) {
+                    const currentRoute = canonicalRoute(contents.getURL());
+                    if (currentRoute !== route && currentRoute !== destination)
+                        return uncertain("native-history-route-changed");
+                    if (currentRoute === destination && stableDocument()) {
+                        const proof = await evaluate({ nonce: randomUUID(), readinessOnly: true, expiresAt: Math.min(until, Date.now() + WAIT_MS) });
+                        if (stillSelected() && canonicalRoute(contents.getURL()) === destination && proof?.navigationProof?.route === destination) {
+                            nativeSession = null;
+                            return { outcome: "confirmed" };
+                        }
+                    }
+                    await delay(80);
+                }
+                if (compatible())
+                    await close(session);
+                return uncertain("native-history-navigation-unconfirmed");
+            }
             if (!step)
                 return uncertain("native-menu-selection");
             if (step.status === "refused") {
