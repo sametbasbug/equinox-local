@@ -22,6 +22,7 @@ import { openAssistantAttachmentStaging, assistantAttachmentStagingDiagnostic } 
 import { createAssistantAttachmentSession } from "./assistant-attachment-session.js";
 import { createAssistantSidebarActions } from "./assistant-sidebar-actions.js";
 import { createAssistantProjectSources } from "./assistant-project-sources.js";
+import { createAssistantProjectSourceUpload } from "./assistant-project-source-upload.js";
 import { createAssistantAccountSettings } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions, parseAssistantTranscriptRequest } from "./assistant-transcript-actions.js";
 import { installContextMenu } from "./context-menu.js";
@@ -1707,7 +1708,7 @@ ipcMain.handle("equinox-shell:assistant-project-sources", async (event, value) =
     const { tabId, route, id: projectId, operation, token } = value;
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const shape = operation === "recover" ? Object.keys(value).length === 4 && token === undefined :
-        (operation === "open" || operation === "close") && Object.keys(value).length === 5 && typeof token === "string" && token.length > 0 && token.length <= 256;
+        (operation === "open" || operation === "close" || operation === "choose-files" || operation === "upload-files" || operation === "cancel-files") && Object.keys(value).length === 5 && typeof token === "string" && token.length > 0 && token.length <= 256;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
         !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !view.assistantProvider.hasProjectMenu() && !tab.transcriptSession &&
@@ -1716,10 +1717,14 @@ ipcMain.handle("equinox-shell:assistant-project-sources", async (event, value) =
         (/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(route)?.[1] !== projectId.slice(8)) || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("project-source-stale");
     const prior = tab.readyEvidence;
+    if ((operation === "choose-files" || operation === "upload-files") && (tab.providerDraftPresent || tab.working))
+        return refuse("project-source-draft");
     if (operation === "open") {
         if (tab.providerDraftPresent || tab.working || tab.projectSources?.isOpen() || !prior || prior.token !== token || prior.route !== route || prior.working || prior.projectSource?.id !== projectId)
             return refuse("project-source-stale");
-        tab.projectSources ??= createAssistantProjectSources(view.contents);
+        const parent = window, staging = assistantAttachmentStaging;
+        tab.projectSources ??= createAssistantProjectSources(view.contents, process.platform === "darwin" && parent && staging ?
+            (exactRoute, checkAdmission) => createAssistantProjectSourceUpload({ parent, contents: view.contents, staging, route: exactRoute, checkAdmission, language: language === "tr" ? "tr" : "en" }) : undefined);
     }
     const source = tab.projectSources;
     if (!source)
@@ -1739,6 +1744,12 @@ ipcMain.handle("equinox-shell:assistant-project-sources", async (event, value) =
                 return source.recover(route, projectId, compatible);
             if (operation === "close" && typeof token === "string")
                 return source.close(route, projectId, token, compatible);
+            if (operation === "choose-files" && typeof token === "string")
+                return source.chooseFiles(route, projectId, token, compatible);
+            if (operation === "upload-files" && typeof token === "string")
+                return source.uploadFiles(route, projectId, token, compatible);
+            if (operation === "cancel-files" && typeof token === "string")
+                return source.cancelFiles(route, projectId, token, compatible);
             return refuse("project-source-unavailable");
         }, refuse("composer_busy"));
     }

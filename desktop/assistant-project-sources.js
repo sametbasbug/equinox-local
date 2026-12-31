@@ -145,21 +145,66 @@ function sourceOperation(input) {
             return null;
         return { sidebar, project, outer, main, heading: headings[0], sourceTab, chatTab, panel, trigger };
     };
+    const composerClean = () => {
+        const forms = shown(document, 'form[data-chatgpt-composer]', 8);
+        return Boolean(forms && !forms.some(form => Array.from(form.querySelectorAll('[contenteditable="true"],textarea,input[type="file"]')).some(node => node instanceof HTMLInputElement ? Boolean(node.files?.length) : node instanceof HTMLTextAreaElement ? Boolean(node.value.trim()) : Boolean(name(node)))) &&
+            !forms.some(form => form.querySelector('[class*="composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="attachment-chip"],[class*="resource-card"],[data-testid="stop-button"]')));
+    };
+    const uploadInput = (current) => {
+        if (!composerClean())
+            return null;
+        const all = Array.from(document.querySelectorAll('input[type="file"]'));
+        if (all.length < 2 || all.length > 16 || all.some(node => !(node instanceof HTMLInputElement) || !node.isConnected || !node.files || node.files.length !== 0))
+            return null;
+        const inputs = all, inside = inputs.filter(node => current.panel.contains(node));
+        const named = inputs.filter(node => node.name === "project-source-files");
+        if (inside.length !== 2 || named.length !== 1 || !inside.includes(named[0]))
+            return null;
+        const input = named[0], drop = inside.find(node => node !== input);
+        const plain = (node) => node.multiple && node.hidden && node.tabIndex === -1 && !node.hasAttribute("accept") && !node.form && !node.disabled && !node.matches(":disabled");
+        if (!plain(input) || !drop || !plain(drop) || drop.name || input.parentElement !== current.trigger.parentElement ||
+            !(input.previousElementSibling === current.trigger || input.nextElementSibling === current.trigger) ||
+            !drop.parentElement?.matches('section[role="presentation"][data-chatgpt-file-drop-target]'))
+            return null;
+        const outside = inputs.filter(node => !inside.includes(node));
+        if (outside.length) {
+            const form = outside[0].form;
+            if (!form?.matches('form[data-chatgpt-composer]:not([data-logged-out])') || outside.some(node => node.form !== form || !form.contains(node)))
+                return null;
+        }
+        return { input, inputs };
+    };
     const world = window;
     const same = (a, b) => a.project === b.project && a.outer === b.outer && a.main === b.main && a.heading === b.heading && a.sourceTab === b.sourceTab && a.chatTab === b.chatTab && a.panel === b.panel && a.trigger === b.trigger && a.sidebar === b.sidebar;
     const popups = () => shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]', 64);
     const finish = (state) => { world.__equinoxAssistantProjectSourceTerminal = { key: state.key, route: state.route, id: state.id }; delete world.__equinoxAssistantProjectSourceMenu; return { status: "closed" }; };
+    if (input.operation === "verify-upload" || input.operation === "cancel-upload") {
+        const proof = world.__equinoxAssistantProjectSourceUpload, fresh = owner(), menus = popups();
+        if (!proof || proof.key !== input.key || proof.route !== input.route || proof.id !== input.id)
+            return refused("project-source-upload-owner");
+        if (input.operation === "cancel-upload") {
+            delete world.__equinoxAssistantProjectSourceUpload;
+            return { status: "admitted" };
+        }
+        if (!fresh || !same(fresh, proof.owner) || !menus || menus.length ||
+            fresh.trigger.getAttribute("aria-expanded") !== "false" || fresh.trigger.getAttribute("data-state") !== "closed")
+            return refused("project-source-upload-owner");
+        const actual = uploadInput(fresh);
+        if (!actual || actual.input !== proof.input || actual.inputs.length !== proof.inputs.length || !actual.inputs.every((node, i) => node === proof.inputs[i]))
+            return refused("project-source-upload-input");
+        return { status: "admitted" };
+    }
     if (input.operation === "open") {
         if (world.__equinoxAssistantProjectSourceMenu?.route !== input.route)
             delete world.__equinoxAssistantProjectSourceMenu;
+        if (world.__equinoxAssistantProjectSourceUpload?.route !== input.route)
+            delete world.__equinoxAssistantProjectSourceUpload;
         const fresh = owner(), menus = popups();
-        if (world.__equinoxAssistantProjectSourceMenu || !fresh || !menus || menus.length || fresh.trigger.getAttribute("aria-expanded") !== "false")
+        if (world.__equinoxAssistantProjectSourceMenu || world.__equinoxAssistantProjectSourceUpload || !fresh || !menus || menus.length || fresh.trigger.getAttribute("aria-expanded") !== "false")
             return refused("project-source-owner");
         // On open the main trusted snapshot has also verified the absence of
         // a dirty composer. Check again for any visible provider draft/editor.
-        const forms = shown(document, 'form[data-chatgpt-composer]', 8);
-        if (!forms || forms.some(form => Array.from(form.querySelectorAll('[contenteditable="true"],textarea,input[type="file"]')).some(node => node instanceof HTMLInputElement ? Boolean(node.files?.length) : node instanceof HTMLTextAreaElement ? Boolean(node.value.trim()) : Boolean(name(node)))) ||
-            forms.some(form => form.querySelector('[class*="composer-attachment"],[data-testid*="attachment"],[data-testid="stop-button"]')))
+        if (!composerClean())
             return refused("project-source-draft");
         delete world.__equinoxAssistantProjectSourceTerminal;
         world.__equinoxAssistantProjectSourceMenu = { key: input.key, route: input.route, id: input.id, owner: fresh };
@@ -189,6 +234,22 @@ function sourceOperation(input) {
         fresh.trigger.getAttribute("aria-controls") !== menu.id || menu.getAttribute("aria-labelledby") !== fresh.trigger.id || state.menu && state.menu !== menu)
         return refused("project-source-menu-link");
     state.menu = menu;
+    if (input.operation === "admit-upload") {
+        if (!input.allowUpload || state.closing || world.__equinoxAssistantProjectSourceUpload)
+            return refused("project-source-upload-stale");
+        const all = shown(menu, '[role="menuitem"]', 16);
+        const leaf = all?.filter(node => node.closest('[role="menu"]') === menu && node.hasAttribute("data-radix-collection-item") && /^(?:Upload files?|Dosya yükle)$/iu.test(name(node)) && exactName(node, name(node)));
+        const actual = uploadInput(fresh);
+        if (leaf?.length !== 1 || leaf[0].getAttribute("aria-disabled") === "true" || leaf[0].hasAttribute("disabled") || leaf[0].hasAttribute("data-disabled") || !actual)
+            return refused("project-source-upload-input");
+        world.__equinoxAssistantProjectSourceUpload = { key: state.key, route: state.route, id: state.id, owner: fresh, input: actual.input, inputs: actual.inputs };
+        // The user chose our native file picker, NOT the provider leaf. Capture
+        // its positive exact input proof and close the menu without selecting it.
+        state.closing = true;
+        const focus = document.activeElement, target = focus instanceof HTMLElement && menu.contains(focus) ? focus : menu;
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+        return { status: "dispatched" };
+    }
     if (input.operation === "close") {
         if (state.closing)
             return refused("project-source-close-pending");
@@ -214,14 +275,30 @@ function sourceOperation(input) {
         const text = name(node), matching = definitions.filter(([, pattern]) => pattern.test(text));
         if (matching.length !== 1 || !exactName(node, text) || items.some(item => item.id === matching[0][0]))
             return refused("project-source-menu-items");
-        items.push({ id: matching[0][0], label: text, disabled: true });
+        const id = matching[0][0], available = id === "upload-file" && input.allowUpload && Boolean(uploadInput(fresh)) &&
+            node.getAttribute("aria-disabled") !== "true" && !node.hasAttribute("disabled") && !node.hasAttribute("data-disabled");
+        items.push({ id, label: text, disabled: !available });
     }
     return { status: "open", items };
 }
-export function createAssistantProjectSources(contents) {
+export function createAssistantProjectSources(contents, createUpload) {
+    let upload = null;
     let session = null, terminal = null, busy = false, disposed = false, generation = 0;
-    const invalidate = (details) => { if (details && !details.isMainFrame)
-        return; generation++; session = null; terminal = null; };
+    const invalidate = (details) => {
+        if (details && !details.isMainFrame)
+            return;
+        generation++;
+        session = null;
+        terminal = null;
+        if (upload) {
+            if (upload.presentation.state === "staged" || upload.presentation.state === "choosing") {
+                upload.transport.dispose();
+                upload = null;
+            }
+            else
+                upload.presentation.state = "uncertain";
+        }
+    };
     const gone = () => invalidate();
     contents.on("did-start-navigation", invalidate);
     contents.on("render-process-gone", gone);
@@ -233,7 +310,7 @@ export function createAssistantProjectSources(contents) {
         const started = generation;
         let timer;
         try {
-            const input = { operation, key: a.key, route: a.route, id: a.id, title: a.title, expires };
+            const input = { operation, key: a.key, route: a.route, id: a.id, title: a.title, expires, allowUpload: Boolean(createUpload) };
             const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1003, [{ code: `(${sourceOperation.toString()})(${JSON.stringify(input)})` }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expires - Date.now())); })]);
             return started === generation && !disposed && selected() && result && typeof result.status === "string" ? result : null;
         }
@@ -257,7 +334,7 @@ export function createAssistantProjectSources(contents) {
     const menu = (a, items) => { a.pending = false; a.phase = "menu"; a.items = items; return { outcome: "confirmed", menu: { token: a.token, items } }; };
     const closed = (a) => { terminal = { route: a.route, id: a.id }; session = null; return { outcome: "confirmed" }; };
     async function open(route, id, title, selected) {
-        if (busy || session || !selected() || !title || title.length > 200)
+        if (busy || session || upload || !selected() || !title || title.length > 200)
             return refused("project-source-busy");
         busy = true;
         const a = { key: randomUUID(), route, id, title, token: randomUUID(), items: [], pending: true, phase: "open" };
@@ -299,9 +376,122 @@ export function createAssistantProjectSources(contents) {
             busy = false;
         }
     }
+    const uploadPresentation = () => upload ? { ...upload.presentation, files: upload.presentation.files.map(file => ({ ...file })) } : undefined;
+    const uploadReceipt = (outcome, reason) => {
+        const presentation = uploadPresentation();
+        return { outcome, ...(reason ? { reason } : {}), ...(presentation ? { upload: presentation } : {}), menuClosed: true };
+    };
+    async function chooseFiles(route, id, token, selected) {
+        const a = session;
+        if (busy || upload || !createUpload || !a || a.pending || a.phase !== "menu" || a.route !== route || a.id !== id || a.token !== token || !selected() || !a.items.some(item => item.id === "upload-file" && !item.disabled))
+            return refused("project-source-upload-stale");
+        busy = true;
+        a.pending = true;
+        a.phase = "upload-close";
+        try {
+            const expires = Date.now() + 3000, first = await exec(a, "admit-upload", selected, expires);
+            if (first?.status === "refused") {
+                a.pending = false;
+                a.phase = "menu";
+                return refused(first.reason ?? "project-source-upload-input");
+            }
+            const proof = first?.status === "dispatched" ? await poll(a, "close-proof", selected, expires) : null;
+            if (proof?.status !== "closed" || session !== a)
+                return uncertain("project-source-upload-close-unconfirmed");
+            closed(a);
+            // The exact private input proof survives this verified menu closure.
+            let checkSelected = selected;
+            const check = async () => checkSelected() && (await exec(a, "verify-upload", checkSelected, Date.now() + 2000))?.status === "admitted";
+            if (!await check()) {
+                await exec(a, "cancel-upload", selected, Date.now() + 1000);
+                return { ...refused("project-source-upload-input"), menuClosed: true };
+            }
+            let transport;
+            try {
+                transport = createUpload(route, check);
+            }
+            catch {
+                await exec(a, "cancel-upload", selected, Date.now() + 1000);
+                return { ...refused("project-source-stage-unavailable"), menuClosed: true };
+            }
+            const current = { owner: a, transport, setSelected: value => { checkSelected = value; }, presentation: { token: randomUUID(), route, id, state: "choosing", files: [] } };
+            upload = current;
+            const picked = await transport.pick();
+            if (upload !== current)
+                return { ...refused("project-source-selection-stale"), menuClosed: true };
+            if (picked.outcome !== "staged") {
+                transport.dispose();
+                upload = null;
+                await exec(a, "cancel-upload", selected, Date.now() + 1000);
+                return { outcome: picked.outcome, ...(picked.outcome === "refused" ? { reason: picked.reason } : {}), menuClosed: true };
+            }
+            current.presentation.files = picked.files.map(file => ({ ...file }));
+            current.presentation.state = "staged";
+            return uploadReceipt("confirmed");
+        }
+        catch {
+            if (upload) {
+                upload.transport.dispose();
+                upload = null;
+            }
+            await exec(a, "cancel-upload", selected, Date.now() + 1000);
+            return session === a ? uncertain("project-source-upload-close-unconfirmed") : { ...refused("project-source-stage-failed"), menuClosed: true };
+        }
+        finally {
+            busy = false;
+        }
+    }
+    async function uploadFiles(route, id, token, selected) {
+        const current = upload;
+        if (busy || !current || current.presentation.state !== "staged" || current.presentation.route !== route || current.presentation.id !== id || current.presentation.token !== token || !selected())
+            return refused("project-source-stage-stale");
+        busy = true;
+        current.setSelected(selected);
+        current.presentation.state = "uploading";
+        try {
+            const result = await current.transport.upload();
+            if (result.outcome === "refused") {
+                if (selected() && upload === current && current.presentation.state === "uploading") {
+                    current.presentation.state = "staged";
+                    return uploadReceipt("refused", result.reason);
+                }
+                current.presentation.state = "uncertain";
+                return uploadReceipt("uncertain", "project-source-upload-owner");
+            }
+            current.presentation.state = "uncertain";
+            return uploadReceipt("uncertain", result.reason);
+        }
+        catch {
+            current.presentation.state = "uncertain";
+            return uploadReceipt("uncertain", "project-source-upload-unverified");
+        }
+        finally {
+            busy = false;
+        }
+    }
+    async function cancelFiles(route, id, token, selected) {
+        const current = upload;
+        if (busy || !current || current.presentation.state !== "staged" || current.presentation.route !== route || current.presentation.id !== id || current.presentation.token !== token || !selected())
+            return refused("project-source-stage-stale");
+        busy = true;
+        current.setSelected(selected);
+        try {
+            if (!current.transport.cancel()) {
+                current.presentation.state = "uncertain";
+                return uploadReceipt("uncertain", "project-source-cleanup-pending");
+            }
+            current.transport.dispose();
+            upload = null;
+            await exec(current.owner, "cancel-upload", selected, Date.now() + 1000);
+            return { outcome: "cancelled", menuClosed: true };
+        }
+        finally {
+            busy = false;
+        }
+    }
     async function close(route, id, token, selected) {
         const a = session;
-        if (busy || !a || a.pending || a.phase !== "menu" || a.route !== route || a.id !== id || a.token !== token || !selected())
+        if (busy || upload || !a || a.pending || a.phase !== "menu" || a.route !== route || a.id !== id || a.token !== token || !selected())
             return refused("project-source-close-stale");
         busy = true;
         a.pending = true;
@@ -319,6 +509,8 @@ export function createAssistantProjectSources(contents) {
         const a = session;
         if (busy || !selected())
             return refused("project-source-recovery-stale");
+        if (upload)
+            return upload.presentation.route === route && upload.presentation.id === id ? uploadReceipt(upload.presentation.state === "staged" ? "confirmed" : "uncertain") : refused("project-source-recovery-stale");
         if (!a)
             return terminal?.route === route && terminal.id === id ? { outcome: "confirmed" } : refused("project-source-recovery-stale");
         if (a.route !== route || a.id !== id)
@@ -327,18 +519,25 @@ export function createAssistantProjectSources(contents) {
             return { outcome: "confirmed", menu: { token: a.token, items: a.items } };
         busy = true;
         try {
-            const expires = Date.now() + 2500, probe = await exec(a, a.phase === "close" ? "close-proof" : "read", selected, expires);
+            const expires = Date.now() + 2500, probe = await exec(a, (a.phase === "close" || a.phase === "upload-close") ? "close-proof" : "read", selected, expires);
             if (session !== a)
                 return uncertain("project-source-owner");
             if (probe?.status === "open" && probe.items && a.phase === "open")
                 return menu(a, probe.items);
-            if (probe?.status === "closed")
-                return closed(a);
+            if (probe?.status === "closed") {
+                const notPicked = a.phase === "upload-close";
+                closed(a);
+                if (notPicked) {
+                    await exec(a, "cancel-upload", selected, Date.now() + 1000);
+                    return { outcome: "cancelled", reason: "project-source-selection-not-started", menuClosed: true };
+                }
+                return { outcome: "confirmed" };
+            }
             return uncertain("project-source-recovery-unconfirmed");
         }
         finally {
             busy = false;
         }
     }
-    return { open, close, recover, isOpen: () => Boolean(session), observe: () => session ? { route: session.route, id: session.id, pending: session.pending } : null, dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", invalidate); contents.removeListener("render-process-gone", gone); } };
+    return { open, close, recover, chooseFiles, uploadFiles, cancelFiles, isOpen: () => Boolean(session || upload), observe: () => upload ? { route: upload.presentation.route, id: upload.presentation.id, pending: upload.presentation.state !== "staged", upload: uploadPresentation() } : session ? { route: session.route, id: session.id, pending: session.pending } : null, dispose() { disposed = true; upload?.transport.dispose(); invalidate(); contents.removeListener("did-start-navigation", invalidate); contents.removeListener("render-process-gone", gone); } };
 }

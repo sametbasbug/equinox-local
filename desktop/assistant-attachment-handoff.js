@@ -35,7 +35,7 @@ async function bounded(operation) {
             clearTimeout(timer);
     }
 }
-async function stageFiles(selected, staging, owned, current) {
+export async function stageAssistantFiles(selected, staging, owned, current) {
     if (!constants.O_NOFOLLOW || selected.length < 1 || selected.length > LIMIT_FILES || selected.some(path => !isAbsolute(path)))
         throw Error("unsupported-selection");
     const names = selected.map(path => basename(path));
@@ -207,7 +207,7 @@ export function createAssistantAttachmentHandoff(options) {
                 return { outcome: "cancelled" };
             if (!await verify(expected, generation, token))
                 return refused("attachment-stale");
-            staged = await stageFiles(selection.filePaths, staging, ownedDirectories, () => valid(expected, generation));
+            staged = await stageAssistantFiles(selection.filePaths, staging, ownedDirectories, () => valid(expected, generation));
             if (!await verify(expected, generation, token) || contents.debugger.isAttached())
                 return refused("attachment-stale");
             contents.debugger.attach("1.3");
