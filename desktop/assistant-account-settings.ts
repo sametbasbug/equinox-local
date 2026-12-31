@@ -656,13 +656,13 @@ function pageSettings(input:PageInput):PageResult {
     return button;
   };
   const dictionaryProof=()=>{
-    if(route!==dictionaryRoute)return null;
+    if(route!==dictionaryRoute||location.href!==dictionaryRoute)return null;
     const dialogs=livePopups(),dialog=dialogs[0];
     if(dialogs.length!==1||!(dialog instanceof HTMLElement)||dialog.getAttribute("role")!=="dialog"||dialog.getAttribute("aria-modal")!=="true"||dialog.hasAttribute("aria-label"))return null;
     const ids=(dialog.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean),label=ids.length===1?document.getElementById(ids[0]!):null;
     if(!label||!dialog.contains(label)||document.querySelectorAll('#'+CSS.escape(ids[0]!)).length!==1||!["Sesli iletişim sözlüğü","Voice dictionary"].includes(display(label)))return null;
     const forms=shown(dialog,"form"),form=forms[0];
-    if(forms.length!==1||!(form instanceof HTMLFormElement)||form.hasAttribute("action")||form.hasAttribute("target")||form.hasAttribute("method")||form.getAttribute("aria-busy")==="true"||form.children.length!==2)return null;
+    if(forms.length!==1||!(form instanceof HTMLFormElement)||!exactSettingsDialogForm(form,dictionaryRoute)||document.querySelector("base[target]")||form.getAttribute("aria-busy")==="true"||form.children.length!==2)return null;
     const section=form.children[1];
     if(!(section instanceof HTMLDivElement)||section.children.length!==5)return null;
     const addLabel=section.children[0],addRow=section.children[1],countRow=section.children[2],search=section.children[3],list=section.children[4];
@@ -719,7 +719,7 @@ function pageSettings(input:PageInput):PageResult {
       return{status:"dictionary-verified"};
     }
     if(input.operation==="dictionary-close"){
-      if(grant.phase!=="editing"&&grant.phase!=="saved"||!owned()&&grant.phase==="editing"||grant.phase==="saved"&&(!grant.expected||grant.before===undefined||proof.count!==grant.before+1||!dictionaryContains(proof.list,grant.expected)))return refuse("dictionary-editor-stale");
+      if(Date.now()>=input.expiresAt||Date.now()>=grant.expires||grant.phase!=="editing"&&grant.phase!=="saved"||grant.phase==="editing"&&(!owned()||proof.field.value!==""||proof.count!==grant.before||!proof.submit.disabled)||grant.phase==="saved"&&(!grant.expected||grant.before===undefined||proof.count!==grant.before+1||!dictionaryContains(proof.list,grant.expected)))return refuse("dictionary-editor-stale");
       grant.phase="closed";proof.close.click();return{status:"dictionary-closed"};
     }
     if(input.operation!=="dictionary-save"||grant.phase!=="editing"||!owned()||proof.count!==grant.before||proof.field.value!==""||!proof.submit.disabled||!dictionaryWord(input.text)||dictionaryContains(proof.list,input.text))return refuse("dictionary-editor-stale");
@@ -727,7 +727,7 @@ function pageSettings(input:PageInput):PageResult {
     if(!setter)return refuse("dictionary-editor-unverified");
     setter.call(proof.field,input.text);proof.field.dispatchEvent(new Event("input",{bubbles:true}));
     const fresh=dictionaryProof();
-    if(!fresh||location.href!==dictionaryRoute||fresh.dialog!==proof.dialog||fresh.form!==proof.form||fresh.field!==proof.field||fresh.submit!==proof.submit||fresh.list!==proof.list||fresh.count!==grant.before||fresh.field.value!==input.text||fresh.submit.disabled||fresh.submit.getAttribute("aria-disabled")==="true")return refuse("dictionary-save-unconfirmed");
+    if(Date.now()>=input.expiresAt||Date.now()>=grant.expires||!fresh||location.href!==dictionaryRoute||!exactSettingsDialogForm(fresh.form,dictionaryRoute)||document.querySelector("base[target]")||fresh.dialog!==proof.dialog||fresh.form!==proof.form||fresh.field!==proof.field||fresh.submit!==proof.submit||fresh.list!==proof.list||fresh.count!==grant.before||fresh.field.value!==input.text||fresh.submit.disabled||fresh.submit.getAttribute("aria-disabled")==="true")return refuse("dictionary-save-unconfirmed");
     grant.phase="saved";grant.expected=input.text;fresh.submit.click();return{status:"dictionary-saved"};
   }
   const activePopups=livePopups();
