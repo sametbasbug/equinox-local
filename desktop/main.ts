@@ -220,11 +220,6 @@ function loadChatAvatar(): void {
 function chatIdentity() {
   return {name: shellPreferences?.read().chatAgentName ?? "Equinox", avatar: chatAgentAvatar};
 }
-function publishChatIdentity() {
-  const identity = chatIdentity();
-  for(const tab of assistantTabs.values())tab.view.setIdentity(identity);
-  return identity;
-}
 function trustedSender(event: IpcMainInvokeEvent): boolean {
   return Boolean(window && !window.isDestroyed()
     && event.sender === window.webContents
@@ -706,7 +701,7 @@ function selectAssistantTab(id:string){
     cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;
     const contents=window.webContents;
     if(!contents.isDestroyed()&&isControlDocument(contents.getURL())){
-      contents.send("equinox-shell:assistant-conversation-changed");
+      contents.send("equinox-shell:assistant-conversation-changed",{tabId:id,route:restorableAssistantUrl(tab.view.contents.getURL())});
       contents.send("equinox-shell:native-turn-budget",null);
     }
   }
@@ -719,7 +714,6 @@ function selectAssistantTab(id:string){
 function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:string;tabId?:number;canonicalUrl:string},title?:string,reviewer=false){
   if(!window||window.isDestroyed()||assistantTabs.has(id)||assistantTabs.size>=24)return null;
   const host=window.webContents;
-  const composition=shellPreferences?.read().assistantHome??"portrait";
   // Ordinary tabs own durable IDs, independent of Chromium's process-local
   // WebContents counter. Worker identity remains owned by its Task Capsule.
   const saved:SavedAssistantTab|undefined=worker?undefined:{
@@ -727,13 +721,13 @@ function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:
     tabId:binding?.tabId??randomInt(1,2**48-1),
     url:restorableAssistantUrl(binding?.canonicalUrl)??"https://chatgpt.com/",
   };
-  const view=createEmbeddedChat(window,language==="tr"?"tr":"en",chatIdentity(),chatAccent,composition,value=>{
+  const view=createEmbeddedChat(window,language==="tr"?"tr":"en",chatAccent,value=>{
     const tab=assistantTabs.get(id);if(tab)tab.loadState=value;
     if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:embedded-chat-status",value);
   },remaining=>{
     if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:native-turn-budget",remaining);
-  },runtimeRole==="source",activityHistory,()=>{
-    if(selectedAssistantTab===id){cancelAssistantDraftContext();if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed");}
+  },runtimeRole==="source",activityHistory,(nextUrl)=>{
+    if(selectedAssistantTab===id){cancelAssistantDraftContext();if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed",{tabId:id,route:typeof nextUrl==="string"?restorableAssistantUrl(nextUrl):null});}
   },{worker,reviewer,hasNativeDraft:()=>{const current=assistantTabs.get(id);return Boolean(current&&(current.nativeDraftPresent||current.actionUncertain));},...(saved?{initialUrl:saved.url,savedIdentity:{instanceId:saved.instanceId,tabId:saved.tabId}}:
     binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),
     onTabLocation:url=>{
@@ -1086,9 +1080,15 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
   const snapshot=tab.worker?presentationUnavailable("provider","worker"):
     tab.loadState==="failed"||tab.loadState==="offline"?presentationUnavailable("provider","load_failed"):
     await view.assistantProvider.snapshot().catch(()=>presentationUnavailable("provider","unavailable"));
-  if(!trustedSender(event)||quitting||!assistantProjectionActive||window?.isMinimized()||!window?.isVisible()||
-    epoch!==assistantSelectionEpoch||selectedAssistantTab!==id||embeddedChat!==view||assistantTabs.get(id)!==tab)return null;
-  return {tabId:id,snapshot:tab.actionUncertain?{...snapshot,status:"provider",reason:"action_uncertain",canSend:false,canStop:false,token:null}:snapshot};
+  const stillCurrent=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&!window?.isMinimized()&&window?.isVisible()&&
+    epoch===assistantSelectionEpoch&&selectedAssistantTab===id&&embeddedChat===view&&assistantTabs.get(id)===tab);
+  if(!stillCurrent())return null;
+  const turnIds=[...new Set(snapshot.messages.map(m=>m.turnId).filter((v):v is string=>typeof v==="string"))];
+  const activity=snapshot.status==="ready"&&snapshot.route&&turnIds.length?
+    await view.readProjectedActivity(snapshot.route,turnIds):[];
+  if(!stillCurrent()||snapshot.route&&restorableAssistantUrl(view.contents.getURL())!==snapshot.route)return null;
+  const presentation=activity.length?{...snapshot,activity}:snapshot;
+  return {tabId:id,snapshot:tab.actionUncertain?{...presentation,status:"provider",reason:"action_uncertain",canSend:false,canStop:false,token:null}:presentation};
 });
 function parseAssistantProviderAction(value:unknown):AssistantProviderAction|null{
   if(!value||typeof value!=="object"||Array.isArray(value))return null;
@@ -1124,6 +1124,28 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async(event,value:unk
       return result;
     },refuse("composer_busy"));
   }finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
+});
+// A human's explicit feature click reveals the genuine provider pane and may
+// open its one verified menu. It never picks a model, file, approval or send.
+ipcMain.handle("equinox-shell:assistant-presentation-feature",async(event,value:unknown):Promise<AssistantProviderReceipt>=>{
+  const refuse=(reason:string):AssistantProviderReceipt=>({outcome:"refused",reason});
+  if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value))return refuse("unavailable");
+  const input=value as Record<string,unknown>;
+  const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch;
+  const tab=id?assistantTabs.get(id):null;
+  const kind=input.kind,route=input.route;
+  const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&
+    id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&view?.isProviderPresented());
+  if(Object.keys(input).length!==3||input.tabId!==id||!tab||tab.worker||!view||tab.actionUncertain||
+    typeof route!=="string"||restorableAssistantUrl(route)!==route||
+    (kind!=="model"&&kind!=="files"&&kind!=="history")||!compatible()||assistantHumanActionId!==null)
+    return refuse("selection_changed");
+  assistantHumanActionId=id;
+  try{return await view.workerContinuity.withProviderMutation(async()=>{
+    if(!compatible())return refuse("selection_changed");
+    return view.assistantProvider.openFeature(kind,route,compatible).catch(():AssistantProviderReceipt=>({outcome:"uncertain",reason:"provider_unavailable"}));
+  },refuse("composer_busy"));}
+  finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });
 // Uncertain results are quarantined in main until a human inspects the
 // actual provider pane for this same tab. Reconciliation never sends.
@@ -1422,7 +1444,7 @@ ipcMain.handle("equinox-shell:chat-identity", (event) => {
 ipcMain.handle("equinox-shell:chat-agent-name", (event, value: unknown) => {
   if (!trustedSender(event) || quitting || typeof value !== "string" || value.length > 48 || /[\u0000-\u001f\u007f]/u.test(value)) throw new Error("Invalid agent name.");
   if (!shellPreferences?.write({chatAgentName: value.trim()})) throw new Error("Could not save the agent name.");
-  return publishChatIdentity();
+  return chatIdentity();
 });
 ipcMain.handle("equinox-shell:chat-avatar-choose", async (event) => {
   if (!trustedSender(event) || quitting || !window || !shellPreferences?.available() || pickerPending) throw new Error("Avatar picker is unavailable.");
@@ -1455,14 +1477,14 @@ ipcMain.handle("equinox-shell:chat-avatar-choose", async (event) => {
       await fs.promises.rename(temporary, file);
     } finally { await fs.promises.rm(temporary, {force:true}); }
     chatAgentAvatar = image.toDataURL();
-    return publishChatIdentity();
+    return chatIdentity();
   } finally { pickerPending = false; }
 });
 ipcMain.handle("equinox-shell:chat-avatar-remove", async (event) => {
   if (!trustedSender(event) || quitting || !shellPreferences?.available()) throw new Error("Chat identity is unavailable.");
   await fs.promises.rm(chatAvatarPath(), {force:true});
   chatAgentAvatar = null;
-  return publishChatIdentity();
+  return chatIdentity();
 });
 ipcMain.handle("equinox-shell:brain-web-open",async(event)=>{
   if(!trustedSender(event)||quitting)throw new Error("Brain web view unavailable.");
@@ -1566,7 +1588,6 @@ ipcMain.handle("equinox-shell:command-history-clear", async event => {
 ipcMain.handle("equinox-shell:assistant-home", (event, value: unknown) => {
   if (!trustedSender(event) || quitting || (value !== "portrait" && value !== "type")) throw new Error("Unsupported Assistant home.");
   if (!shellPreferences?.write({assistantHome:value})) throw new Error("Could not save Assistant home.");
-  for(const tab of assistantTabs.values())tab.view.setComposition(value);
   return value;
 });
 ipcMain.on("equinox-shell:assistant-home-snapshot", event => {

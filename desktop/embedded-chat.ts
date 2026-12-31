@@ -527,7 +527,7 @@ const providerDownloads=new Map<number,(event:Electron.Event,item:Electron.Downl
 const providerDownloadSessions=new WeakSet<Session>();
 
 export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "tr" = "en", initialAccent = "#8B6CF0",
-  onLoadState: (value: EmbeddedChatLoadState) => void = () => {}, onBudget: (remainingMs: number | null) => void = () => {}, diagnoseActivity = false, history?: NativeActivityHistory, onConversationChanged:()=>void=()=>{}, options:{worker?:boolean;reviewer?:boolean;savedIdentity?:{instanceId:string;tabId:number};initialUrl?:string;onTabLocation?:(url:string)=>void;onTabState?:(state:{title:string;working:boolean})=>void;hasNativeDraft?:()=>boolean}={}) {
+  onLoadState: (value: EmbeddedChatLoadState) => void = () => {}, onBudget: (remainingMs: number | null) => void = () => {}, diagnoseActivity = false, history?: NativeActivityHistory, onConversationChanged:(nextUrl?:string)=>void=()=>{}, options:{worker?:boolean;reviewer?:boolean;savedIdentity?:{instanceId:string;tabId:number};initialUrl?:string;onTabLocation?:(url:string)=>void;onTabState?:(state:{title:string;working:boolean})=>void;hasNativeDraft?:()=>boolean}={}) {
   let language = initialLanguage;
   const isolated = session.fromPartition("persist:equinox-chatgpt-web-pilot");
   // Electron's default UA adds a non-browser product token to the actual
@@ -825,12 +825,12 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
     }
     // An optional enhancement must not make the provider's original controls
     // inaccessible. Gate and route identity alone decide whether to reveal.
-    await Promise.all([composerReady,activityReady]);
+    void Promise.allSettled([composerReady,activityReady]);
     return !disposed&&!providerContents.isDestroyed()&&providerContents.getURL()===url&&presentationGeneration===revision&&documentGeneration===documentRevision;
   };
   providerContents.on("did-navigate", (_event,url)=>{if(isChatGPTOrigin(url))options.onTabLocation?.(url);});
   providerContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
-    if (isMainFrame) {onBudget(null);onConversationChanged();if(isChatGPTOrigin(url))options.onTabLocation?.(url);}
+    if (isMainFrame) {onBudget(null);onConversationChanged(url);if(isChatGPTOrigin(url))options.onTabLocation?.(url);}
     if(isMainFrame&&projectedPresentation&&!chatVisible)refreshProjectedActivity();
     if (isMainFrame && chatVisible && isChatGPTOrigin(url)) {
       if(new URL(url).pathname!==presentedPath)void applyProviderPresentation(true,url);
@@ -880,8 +880,8 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   }
   providerContents.on("dom-ready", documentLoaded);
   providerContents.on("did-finish-load", documentLoaded);
-  providerContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame) {onBudget(null);onConversationChanged();}
+  providerContents.on("did-start-navigation", ({ isMainFrame, isSameDocument, url }) => {
+    if (isMainFrame) {onBudget(null);onConversationChanged(url);}
     if (isMainFrame && !isSameDocument) beginLoading();
   });
   providerContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
@@ -1089,6 +1089,42 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   openProvider();
   return {
     assistantProvider,
+    async readProjectedActivity(route:string,turnIds:readonly string[]){
+      if(disposed||providerContents.isDestroyed()||!isChatGPTOrigin(route)||providerContents.getURL().replace(/\/$/u,"")!==route.replace(/\/$/u,"")||!turnIds.length)return [];
+      const pathname=new URL(route).pathname,revision=documentGeneration;
+      // Read only the already-verified Local timeline for the current provider
+      // document. No global logs, generic DOM scraping or extra provider calls.
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      let raw:unknown;
+      try{raw=await Promise.race([
+        providerContents.executeJavaScriptInIsolatedWorld(1002,[{code:"window.__equinoxRunTimeline?.project?.("+JSON.stringify(pathname)+") ?? []"}]),
+        new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),500);})
+      ]);}catch{return [];}finally{if(timer)clearTimeout(timer);}
+      if(disposed||providerContents.isDestroyed()||revision!==documentGeneration||providerContents.getURL().replace(/\/$/u,"")!==route.replace(/\/$/u,"")||!Array.isArray(raw)||raw.length>24)return [];
+      const allowed=new Set(turnIds),seen=new Set<string>();
+      let total=0;
+      const rows:Array<{id:string;turnId:string;scopeId:string;state:string;operation:string;command:string;stdout:string;stderr:string;result:string;error:string;exit:number|null;duration:number|null;truncated:boolean;order:number;placement:"before"|"after"}>=[];
+      for(const value of raw){
+        if(!value||typeof value!=="object"||Array.isArray(value))continue;
+        const r=value as Record<string,unknown>;
+        const identity=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&v.length<=200&&!/[\x00-\x1f\x7f]/u.test(v);
+        if(!identity(r.id)||!identity(r.turnId)||!allowed.has(r.turnId)||!identity(r.scopeId)||
+          typeof r.operation!=="string"||!/^[a-z][a-z0-9_]{0,79}$/u.test(r.operation)||
+          typeof r.state!=="string"||!["running","success","complete","failed","cancelled","background"].includes(r.state)||
+          typeof r.command!=="string"||typeof r.stdout!=="string"||typeof r.stderr!=="string"||typeof r.result!=="string"||typeof r.error!=="string"||
+          !(r.exit===null||Number.isSafeInteger(r.exit))||!(r.duration===null||typeof r.duration==="number"&&Number.isFinite(r.duration)&&r.duration>=0)||
+          typeof r.truncated!=="boolean"||!Number.isSafeInteger(r.order)||Number(r.order)<=0||(r.placement!=="before"&&r.placement!=="after"))continue;
+        const key=JSON.stringify([r.turnId,r.scopeId,r.id]);
+        if(seen.has(key))continue;
+        total+=r.command.length+r.stdout.length+r.stderr.length+r.result.length+r.error.length;
+        if(total>24_000)break;
+        seen.add(key);
+        rows.push({id:r.id,turnId:r.turnId,scopeId:r.scopeId,state:r.state,operation:r.operation,command:r.command,
+          stdout:r.stdout,stderr:r.stderr,result:r.result,error:r.error,exit:r.exit as number|null,duration:r.duration as number|null,
+          truncated:r.truncated,order:Number(r.order),placement:r.placement});
+      }
+      return rows;
+    },
     isProviderPresented:()=>chatVisible&&Boolean(bounds)&&!disposed&&win.isVisible()&&!win.isMinimized(),
     setProjectedPresentation(value:boolean){
       const next=value&&!options.worker;
