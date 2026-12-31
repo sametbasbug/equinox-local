@@ -22,7 +22,8 @@ export type AssistantAttachmentHandoffReceipt=
   // adapter's exact stable provider card proof may confirm an upload.
   | {outcome:"dispatched"|"uncertain";lease:string;files:AssistantAttachmentFile[]};
 
-type Staged={reservation:AssistantAttachmentReservation;paths:string[];files:AssistantAttachmentFile[]};
+export type AssistantStagedSelection={reservation:AssistantAttachmentReservation;paths:string[];files:AssistantAttachmentFile[]};
+type Staged=AssistantStagedSelection;
 const WORLD=1005;
 const LIMIT_FILES=20;
 const LIMIT_BYTES=512*1024*1024;
@@ -45,7 +46,7 @@ async function bounded<T>(operation:Promise<T>):Promise<T>{
     timer=setTimeout(()=>reject(Error("attachment-timeout")),PROBE_MS);
   })]);}finally{if(timer)clearTimeout(timer);}
 }
-async function stageFiles(selected:readonly string[],staging:AssistantAttachmentStaging,owned:Set<AssistantAttachmentReservation>,current:()=>boolean):Promise<Staged>{
+export async function stageAssistantFiles(selected:readonly string[],staging:AssistantAttachmentStaging,owned:Set<AssistantAttachmentReservation>,current:()=>boolean):Promise<Staged>{
   if(!constants.O_NOFOLLOW||selected.length<1||selected.length>LIMIT_FILES||selected.some(path=>!isAbsolute(path)))throw Error("unsupported-selection");
   const names=selected.map(path=>basename(path));
   if(names.some(name=>!name||name==="."||name===".."||name.length>255||/[\u0000-\u001f\u007f]/u.test(name))||
@@ -182,7 +183,7 @@ export function createAssistantAttachmentHandoff(options:{
         buttonLabel:tr?"ChatGPT'ye yükle":"Upload to ChatGPT",properties:["openFile","multiSelections","noResolveAliases","dontAddToRecent"]});
       if(selection.canceled||selection.filePaths.length===0)return {outcome:"cancelled"};
       if(!await verify(expected,generation,token))return refused("attachment-stale");
-      staged=await stageFiles(selection.filePaths,staging,ownedDirectories,()=>valid(expected,generation));
+      staged=await stageAssistantFiles(selection.filePaths,staging,ownedDirectories,()=>valid(expected,generation));
       if(!await verify(expected,generation,token)||contents.debugger.isAttached())return refused("attachment-stale");
       contents.debugger.attach("1.3");attached=true;
       const backend=await readBackend();

@@ -1,6 +1,9 @@
 import { localeForLanguage, normalizeLanguage, SUPPORTED_LANGUAGES, translateDoctorDetail, translateRuntimeEventMessage, translateUiText, } from "./equinox-control-center-localization.js";
 const instructionFieldIds = ["instructions", "nickname", "occupation", "about"];
 const instructionFieldLabels = { instructions: "ChatGPT instructions", nickname: "Nickname", occupation: "Occupation", about: "More about you" };
+const pluginPermissionLevel = (id) => /^plugin-permission:[0-3]$/u.test(id) ? Number(id.slice(-1)) : null;
+const narrowerPluginPermission = (from, to) => from > 0 && to === 0 || from === 3 && to < 3;
+const pluginPermissionLabels = ["Always ask", "Allow read-only tools", "Allow low-risk tools (Default)", "Allow all tools (High risk)"];
 const $ = (id) => document.getElementById(id);
 const LANGUAGE_STORAGE_KEY = "equinox-local-control-center-language";
 const THEME_STORAGE_KEY = "equinox-local-control-center-theme";
@@ -603,7 +606,7 @@ function assistantMenuReasonCode(reason) {
     // These diagnostics come from our fixed local adapter, not the provider.
     // Admit only its bounded static namespaces and the known main codes.
     return typeof reason === "string" && reason.length <= 100 && /^[a-z0-9_:-]+$/u.test(reason) &&
-        (assistantMenuReasonCodes.has(reason) || /^(?:settings-|native-menu-|native-history-)[a-z0-9_:-]+$/u.test(reason)) ? reason : "unknown-menu-receipt";
+        (assistantMenuReasonCodes.has(reason) || /^(?:settings-|native-menu-|native-history-|pet-|voice-|project-menu-|sidebar-project-|project-rename-|project-pin-)[a-z0-9_:-]+$/u.test(reason)) ? reason : "unknown-menu-receipt";
 }
 function exactAssistantMenuRecovery() {
     const value = assistantPresentationSnapshot ?? assistantDisplaySnapshot, tabId = assistantSelectedTab;
@@ -1029,7 +1032,7 @@ function sidebarSafeActionReason(value) {
         "sidebar-unavailable", "sidebar-selection-changed", "sidebar-row-unavailable", "sidebar-token-unavailable", "sidebar-action-unavailable", "composer_busy",
         "sidebar-action-changed", "sidebar-action-pending", "sidebar-action-unadmitted", "sidebar-menu-shape", "sidebar-popup-conflict", "sidebar-rename-changed", "sidebar-rename-input",
         "sidebar-route", "sidebar-row-changed", "sidebar-row-identity", "sidebar-session", "sidebar-trigger-state", "sidebar-busy", "sidebar-close-unadmitted", "sidebar-recovery-unadmitted",
-        "sidebar-menu-unavailable", "sidebar-action-refused", "sidebar-copy-failed", "sidebar-copy-not-performed"
+        "sidebar-menu-unavailable", "sidebar-action-refused", "sidebar-copy-failed", "sidebar-copy-not-performed", "sidebar-archive-source-unverified", "sidebar-archive-result-unverified"
     ]).has(value) ? value : "";
 }
 function sidebarSafeProjectionReason(value) {
@@ -1133,7 +1136,7 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
         menu.projectMenu = fresh;
         menu.uncertain = false;
         menu.projectReviewPolling = false;
-        menu.notice = "";
+        menu.notice = fresh.items.length ? "" : "No verified project actions are currently available. (" + assistantMenuReasonCode(receipt.reason) + ")";
         renderSidebarRowMenu(true);
         renderAssistantPresentation();
         return false;
@@ -1183,7 +1186,7 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
     }
     menu.uncertain = true;
     menu.projectReviewPolling = !!menu.projectReview;
-    menu.notice = "The project action could not be verified. Recover the menu before continuing. No action will be repeated.";
+    menu.notice = "The project action could not be verified. Recover the menu before continuing. No action will be repeated. (" + assistantMenuReasonCode(receipt?.reason) + ")";
     renderSidebarRowMenu(true);
     renderAssistantPresentation();
     if (menu.projectReviewPolling)
@@ -1213,21 +1216,57 @@ function projectSourceMenuAvailable(id) {
 function verifiedProjectSourceMenu(menu) {
     return menu && typeof menu.token === "string" && menu.token.length > 0 && menu.token.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(menu.token) &&
         Array.isArray(menu.items) && menu.items.length === 5 && menu.items.every(item => item && ["upload-file", "paste-text", "space", "slack", "google-drive"].includes(item.id) &&
-        typeof item.label === "string" && item.label.length > 0 && item.label.length <= 120 && item.disabled === true) && new Set(menu.items.map(item => item.id)).size === 5 ? menu : null;
+        typeof item.label === "string" && item.label.length > 0 && item.label.length <= 120 && typeof item.disabled === "boolean" && (item.id === "upload-file" || item.disabled === true)) && new Set(menu.items.map(item => item.id)).size === 5 ? menu : null;
+}
+function verifiedProjectSourceUpload(upload, target) {
+    if (!upload || upload.route !== target.route || upload.id !== target.id || typeof upload.token !== "string" || !upload.token || upload.token.length > 256 ||
+        /[\u0000-\u001f\u007f]/u.test(upload.token) || !["choosing", "staged", "uploading", "uncertain"].includes(upload.state) ||
+        !Array.isArray(upload.files) || upload.files.length > 20 || (upload.state === "choosing" ? upload.files.length !== 0 : upload.files.length === 0))
+        return null;
+    const names = new Set();
+    let total = 0;
+    for (const file of upload.files) {
+        if (!file || typeof file.name !== "string" || !file.name || file.name.length > 255 || /[\u0000-\u001f\u007f/\\]/u.test(file.name) ||
+            !Number.isSafeInteger(file.size) || file.size < 0 || file.size > 512 * 1024 * 1024)
+            return null;
+        const key = file.name.normalize("NFC").toLocaleLowerCase("en-US");
+        if (names.has(key))
+            return null;
+        names.add(key);
+        total += file.size;
+    }
+    return total <= 512 * 1024 * 1024 ? upload : null;
+}
+function sameProjectSourceFiles(a, b) {
+    return a.files.length === b.files.length && a.files.every((file, index) => file.name === b.files[index]?.name && file.size === b.files[index]?.size);
+}
+function canDispatchProjectSourceUpload(menu) {
+    return menu.projectSources === true && menu.sourceUpload?.state === "staged" && !menu.busy && !menu.uncertain && !menu.sourceUploadAttempted;
 }
 async function invokeAssistantProjectSources(menu, operation) {
     const bridge = window.equinoxShell, current = assistantPresentationSnapshot;
     if (!bridge?.assistantProjectSources || menu.projectSources !== true || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab ||
         !assistantPresentationEligible() || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) ||
-        assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) || projectOperationBlocked(menu.tabId) || current?.snapshot.route !== menu.route)
+        assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) || projectOperationBlocked(menu.tabId) || current?.tabId !== menu.tabId || current.snapshot.route !== menu.route)
         return false;
-    if (operation === "open" && (menu.uncertain || menu.sourceMenu || !currentProjectSourceOwner(menu.id) || current?.snapshot.token !== menu.projectSnapshotToken))
+    if (operation === "open" && (menu.uncertain || menu.sourceMenu || menu.sourceUpload || !currentProjectSourceOwner(menu.id) || current?.snapshot.token !== menu.projectSnapshotToken))
         return false;
-    if (operation === "close" && (menu.uncertain || !menu.sourceMenu?.token))
+    if (operation === "close" && (menu.uncertain || menu.sourceUpload || !menu.sourceMenu?.token))
         return false;
-    const token = operation === "open" ? menu.projectSnapshotToken : operation === "close" ? menu.sourceMenu?.token : undefined;
+    if (operation === "choose-files" && (menu.uncertain || menu.sourceUpload || !menu.sourceMenu?.items.some(item => item.id === "upload-file" && !item.disabled)))
+        return false;
+    if ((operation === "upload-files" || operation === "cancel-files") && !canDispatchProjectSourceUpload(menu))
+        return false;
+    const priorUpload = menu.sourceUpload;
+    const token = operation === "open" ? menu.projectSnapshotToken : operation === "close" || operation === "choose-files" ? menu.sourceMenu?.token :
+        operation === "upload-files" || operation === "cancel-files" ? priorUpload?.token : undefined;
+    if (operation !== "recover" && !token)
+        return false;
     menu.busy = true;
     menu.notice = "";
+    menu.sourceOperation = operation;
+    if (operation === "upload-files")
+        menu.sourceUploadAttempted = true;
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
     renderSidebarRowMenu();
@@ -1236,12 +1275,13 @@ async function invokeAssistantProjectSources(menu, operation) {
     try {
         receipt = await bridge.assistantProjectSources({ tabId: menu.tabId, route: menu.route, id: menu.id, operation, ...(token ? { token } : {}) });
     }
-    catch { /* Never repeat a lost provider popup action. */ }
+    catch { /* A lost chooser or upload receipt cannot authorize a second action. */ }
     if (assistantSidebarRowMenu !== menu)
         return false;
     menu.busy = false;
-    const fresh = verifiedProjectSourceMenu(receipt?.menu);
-    if (receipt?.outcome === "confirmed" && fresh && (operation === "open" || operation === "recover")) {
+    delete menu.sourceOperation;
+    const fresh = verifiedProjectSourceMenu(receipt?.menu), upload = verifiedProjectSourceUpload(receipt?.upload, menu);
+    if (receipt?.outcome === "confirmed" && fresh && !receipt.upload && !menu.sourceUpload && !menu.sourceUploadAttempted && (operation === "open" || operation === "recover")) {
         menu.sourceMenu = fresh;
         menu.uncertain = false;
         menu.notice = "";
@@ -1249,7 +1289,53 @@ async function invokeAssistantProjectSources(menu, operation) {
         renderAssistantPresentation();
         return false;
     }
-    if (receipt?.outcome === "confirmed" && !receipt.menu && operation !== "open") {
+    if (upload && !receipt?.menu && (operation === "choose-files" || operation === "recover" || operation === "upload-files" || operation === "cancel-files")) {
+        // A stage is admitted only by a verified native chooser receipt or
+        // an exact read-only recovery. The provider is never sent a local path.
+        const same = !priorUpload || priorUpload.token === upload.token && (sameProjectSourceFiles(priorUpload, upload) ||
+            priorUpload.state === "choosing" && priorUpload.files.length === 0 && upload.state === "staged");
+        if (same && (receipt?.outcome === "confirmed" && upload.state === "staged" && (operation === "recover" || operation === "choose-files" && receipt.menuClosed === true) ||
+            receipt?.outcome === "refused" && upload.state === "staged" && !!priorUpload && (operation === "upload-files" || operation === "cancel-files"))) {
+            menu.sourceUpload = upload;
+            delete menu.sourceMenu;
+            if (receipt.outcome === "refused" && operation === "upload-files") {
+                // The main process expressly refused before any provider dispatch.
+                menu.sourceUploadAttempted = false;
+            }
+            menu.uncertain = !!menu.sourceUploadAttempted;
+            menu.notice = menu.uncertain ? "Files may have been uploaded; the result is unverified. No upload will be repeated." :
+                receipt.outcome === "refused" ? (operation === "cancel-files" ? "The selected files could not be cancelled." : "The upload was not started.") : "";
+            renderSidebarRowMenu(true);
+            renderAssistantPresentation();
+            return false;
+        }
+        if (same && (upload.state === "choosing" || upload.state === "uploading" || upload.state === "uncertain")) {
+            menu.sourceUpload = upload;
+            delete menu.sourceMenu;
+            if (upload.state === "uploading" || upload.state === "uncertain" && !(operation === "cancel-files" && receipt?.reason === "project-source-cleanup-pending"))
+                menu.sourceUploadAttempted = true;
+            menu.uncertain = true;
+            menu.notice = menu.sourceUploadAttempted ? "Files may have been uploaded; the result is unverified. No upload will be repeated." :
+                receipt?.reason === "project-source-cleanup-pending" ? "Selected file cleanup could not be verified. Close this tab if recovery remains unavailable." : "The file chooser is not yet verified. Recover the source controls before continuing.";
+            renderSidebarRowMenu(true);
+            renderAssistantPresentation();
+            return false;
+        }
+    }
+    if (!receipt?.menu && !receipt?.upload && receipt?.menuClosed === true &&
+        (receipt.outcome === "cancelled" && (operation === "choose-files" || operation === "cancel-files" || operation === "recover") ||
+            receipt.outcome === "refused" && (operation === "choose-files" || operation === "recover")) && !menu.sourceUploadAttempted) {
+        if (receipt.outcome === "refused")
+            assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "No project source files were selected." };
+        forgetSidebarRowMenu();
+        invalidateAssistantPresentation(true);
+        syncEmbeddedChatLayout();
+        return true;
+    }
+    if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.upload && !menu.sourceUploadAttempted &&
+        (operation === "close" && !menu.sourceUpload || operation === "recover" && menu.sourceUpload?.state !== "uploading")) {
+        // The exact owner reports no retained stage. This can settle a lost
+        // local cancellation, but can never establish that an attempted upload succeeded.
         forgetSidebarRowMenu();
         invalidateAssistantPresentation(true);
         syncEmbeddedChatLayout();
@@ -1268,7 +1354,7 @@ async function invokeAssistantProjectSources(menu, operation) {
         return false;
     }
     menu.uncertain = true;
-    menu.notice = "The source menu could not be verified. Recover the menu before continuing.";
+    menu.notice = menu.sourceUploadAttempted ? "Files may have been uploaded; the result is unverified. No upload will be repeated." : "The source menu could not be verified. Recover the menu before continuing.";
     renderSidebarRowMenu(true);
     renderAssistantPresentation();
     return false;
@@ -1278,12 +1364,17 @@ async function openAssistantProjectSources(id, anchor) {
     if (!current?.snapshot.route || !current.snapshot.token || !page || !projectSourceMenuAvailable(id))
         return;
     assistantSidebarRowRefusal = null;
-    assistantSidebarRowMenu = { tabId: current.tabId, route: current.snapshot.route, id, title: localizeUiText("Add source"), anchor, busy: false, uncertain: false, notice: "", projectSources: true, projectSnapshotToken: current.snapshot.token };
+    assistantSidebarRowMenu = { tabId: current.tabId, route: current.snapshot.route, id, title: localizeUiText("Add source"), anchor, busy: false, uncertain: false, notice: "", projectSources: true, projectSnapshotToken: current.snapshot.token, sourceProjectTitle: page.title };
     renderSidebarRowMenu();
     await invokeAssistantProjectSources(assistantSidebarRowMenu, "open");
 }
 function closeOrRecoverSidebarMenu(menu) {
-    return menu.projectSources ? invokeAssistantProjectSources(menu, menu.uncertain ? "recover" : "close") : menu.project ? invokeAssistantProjectMenu(menu, menu.uncertain ? "recover" : menu.projectEditor ? "rename-cancel" : "close") : invokeSidebarRowMenu(menu, menu.uncertain ? "recover" : "close");
+    if (menu.archiveConfirm && !menu.busy && !menu.uncertain) {
+        menu.archiveConfirm = false;
+        renderSidebarRowMenu(true);
+        return;
+    }
+    return menu.projectSources ? menu.sourceUpload && !menu.uncertain ? Promise.resolve(false) : invokeAssistantProjectSources(menu, menu.uncertain ? "recover" : "close") : menu.project ? invokeAssistantProjectMenu(menu, menu.uncertain ? "recover" : menu.projectEditor ? "rename-cancel" : "close") : invokeSidebarRowMenu(menu, menu.uncertain ? "recover" : "close");
 }
 function verifiedSidebarRowMenu(value) {
     const allowed = ["pin", "unpin", "rename", "archive", "share", "copy-link", "lock", "move-project", "delete"];
@@ -1295,7 +1386,7 @@ function verifiedSidebarRowMenu(value) {
             new Set(value.projectTargets.map(target => target.id)).size === value.projectTargets.length) ? value : null;
 }
 function sidebarRowActionEnabled(item) {
-    return !item.disabled && (item.id === "pin" || item.id === "unpin" || item.id === "rename" || item.id === "move-project" || item.id === "copy-link") && !item.confirmation;
+    return !item.disabled && (item.id === "archive" ? item.confirmation === true : (item.id === "pin" || item.id === "unpin" || item.id === "rename" || item.id === "move-project" || item.id === "copy-link") && !item.confirmation);
 }
 function sidebarRenameInput() { return $("assistant-native-sidebar-rename-value"); }
 function placeSidebarRowMenu() {
@@ -1318,13 +1409,14 @@ function renderSidebarRowMenu(focus = false) {
         rename.hidden = true;
         return;
     }
-    $("assistant-native-sidebar-menu-title").textContent = menu.menu?.projectTargets !== undefined ? localizeUiText("Move to project") : menu.title;
+    $("assistant-native-sidebar-menu-title").textContent = menu.sourceUpload ? localizeUiText("Project source files") : menu.menu?.projectTargets !== undefined ? localizeUiText("Move to project") : menu.title;
     popup.setAttribute("aria-busy", String(menu.busy));
     const status = $("assistant-native-sidebar-menu-status");
     status.hidden = !menu.busy && !menu.notice;
-    setText("assistant-native-sidebar-menu-status", menu.busy ? "Loading options…" : menu.notice);
+    setText("assistant-native-sidebar-menu-status", menu.busy ? (menu.sourceOperation === "choose-files" ? "Choosing project files…" : menu.sourceOperation === "upload-files" ? "Uploading project files…" : menu.sourceOperation === "cancel-files" ? "Cancelling selected files…" : "Loading options…") : menu.notice);
     const operationLocked = menu.busy || !!assistantNativeAction || !!assistantMenuState || assistantProviderOpen || projectOperationBlocked(menu.tabId) || transcriptBlocksTab(menu.tabId);
     const close = $("assistant-native-sidebar-menu-close"), submenu = menu.menu?.projectTargets !== undefined;
+    close.hidden = !!menu.sourceUpload && !menu.uncertain;
     close.disabled = operationLocked;
     close.textContent = menu.uncertain ? "↻" : submenu ? "‹" : "×";
     close.title = localizeUiText(menu.uncertain ? "Recover menu" : submenu ? "Back to conversation actions" : "Close");
@@ -1368,32 +1460,112 @@ function renderSidebarRowMenu(focus = false) {
         }
     }
     if (menu.projectSources) {
-        for (const item of menu.sourceMenu?.items ?? []) {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.className = "assistant-native-menu-item";
-            button.disabled = true;
-            const label = document.createElement("span");
-            label.textContent = localizeUiText(item.label);
-            const unavailable = document.createElement("small");
-            unavailable.textContent = localizeUiText("Unavailable");
-            button.append(label, unavailable);
-            options.push(button);
+        if (menu.sourceUpload) {
+            const upload = menu.sourceUpload, head = document.createElement("p");
+            head.className = "assistant-native-inline-note";
+            head.textContent = menu.sourceProjectTitle ? localizeUiText("Destination project") + ": " + menu.sourceProjectTitle : localizeUiText("Destination: this project");
+            options.push(head);
+            if (upload.files.length) {
+                const files = document.createElement("div");
+                files.className = "assistant-native-project-upload-files";
+                files.setAttribute("aria-label", localizeUiText("Selected project files"));
+                for (const file of upload.files) {
+                    const row = document.createElement("div");
+                    row.className = "assistant-native-project-upload-file";
+                    const name = document.createElement("span");
+                    name.textContent = file.name;
+                    name.title = file.name;
+                    const size = document.createElement("small");
+                    size.textContent = file.size >= 1024 * 1024 ? (file.size / (1024 * 1024)).toFixed(1) + " MiB" : Math.ceil(file.size / 1024) + " KiB";
+                    row.append(assistantIcon("M6 3h8l4 4v14H6zM14 3v5h4"), name, size);
+                    files.append(row);
+                }
+                options.push(files);
+            }
+            const detail = document.createElement("p");
+            detail.className = "assistant-native-inline-note";
+            detail.textContent = localizeUiText(menu.sourceUploadAttempted || upload.state === "uploading" ?
+                "Files may have been uploaded; the result is unverified. Do not upload them again." :
+                upload.state === "uncertain" ? "Selected file cleanup could not be verified. Close this tab if recovery remains unavailable." : upload.state === "choosing" ? "The native file chooser has not finished." : "Files are staged locally and have not been uploaded. Upload sends these files to this project.");
+            options.push(detail);
+            if (upload.state === "staged" && !menu.sourceUploadAttempted) {
+                const controls = document.createElement("div");
+                controls.className = "assistant-native-project-upload-controls";
+                const cancel = document.createElement("button");
+                cancel.type = "button";
+                cancel.className = "button secondary compact";
+                cancel.textContent = localizeUiText("Cancel selected files");
+                const send = document.createElement("button");
+                send.type = "button";
+                send.className = "button primary compact";
+                send.textContent = localizeUiText("Upload to this project");
+                cancel.disabled = send.disabled = operationLocked || !canDispatchProjectSourceUpload(menu);
+                cancel.addEventListener("click", event => { if (event.isTrusted && !cancel.disabled && assistantSidebarRowMenu === menu)
+                    void invokeAssistantProjectSources(menu, "cancel-files"); });
+                send.addEventListener("click", event => { if (event.isTrusted && !send.disabled && assistantSidebarRowMenu === menu)
+                    void invokeAssistantProjectSources(menu, "upload-files"); });
+                controls.append(cancel, send);
+                options.push(controls);
+            }
         }
-        if (menu.sourceMenu) {
-            const note = document.createElement("p");
-            note.className = "assistant-native-inline-note";
-            note.textContent = localizeUiText("These source choices are visible, but adding sources is not yet available in Assistant.");
-            options.push(note);
+        else {
+            for (const item of menu.sourceMenu?.items ?? []) {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "assistant-native-menu-item";
+                const available = item.id === "upload-file" && !item.disabled;
+                button.disabled = operationLocked || menu.uncertain || !available;
+                const label = document.createElement("span");
+                label.textContent = localizeUiText(item.label);
+                button.append(label);
+                if (!available) {
+                    const unavailable = document.createElement("small");
+                    unavailable.textContent = localizeUiText("Unavailable");
+                    button.append(unavailable);
+                }
+                button.addEventListener("click", event => { if (event.isTrusted && !button.disabled && assistantSidebarRowMenu === menu && available)
+                    void invokeAssistantProjectSources(menu, "choose-files"); });
+                options.push(button);
+            }
+            if (menu.sourceMenu) {
+                const note = document.createElement("p");
+                note.className = "assistant-native-inline-note";
+                note.textContent = localizeUiText(menu.sourceMenu.items.some(item => item.id === "upload-file" && !item.disabled) ?
+                    "Choose files first, then explicitly upload them to this project." : "These source choices are visible, but adding sources is not yet available in Assistant.");
+                options.push(note);
+            }
         }
     }
-    for (const item of menu.project || menu.projectSources ? [] : menu.menu?.items ?? []) {
+    if (menu.archiveConfirm) {
+        const warning = document.createElement("p");
+        warning.className = "assistant-native-inline-note";
+        warning.textContent = localizeUiText("Archive this conversation? It will leave your recent chats if the provider accepts the action. This does not delete it; the result may need checking in archived conversations.");
+        options.push(warning);
+        const confirm = document.createElement("button");
+        confirm.type = "button";
+        confirm.className = "assistant-native-menu-item";
+        confirm.textContent = localizeUiText("Archive conversation");
+        confirm.disabled = operationLocked || menu.uncertain || !!menu.archiveAttempted;
+        confirm.addEventListener("click", event => { if (event.isTrusted && !confirm.disabled && assistantSidebarRowMenu === menu && menu.archiveConfirm)
+            void invokeSidebarRowMenu(menu, "act", "archive"); });
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "assistant-native-menu-item";
+        cancel.textContent = localizeUiText("Cancel");
+        cancel.disabled = operationLocked || menu.uncertain;
+        cancel.addEventListener("click", event => { if (event.isTrusted && !cancel.disabled && assistantSidebarRowMenu === menu) {
+            menu.archiveConfirm = false;
+            renderSidebarRowMenu(true);
+        } });
+        options.push(confirm, cancel);
+    }
+    for (const item of menu.project || menu.projectSources || menu.archiveConfirm ? [] : menu.menu?.items ?? []) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "assistant-native-menu-item";
-        button.disabled = operationLocked || menu.uncertain || !sidebarRowActionEnabled(item) || item.id === "copy-link" && !!menu.copyAttempted;
+        button.disabled = operationLocked || menu.uncertain || !sidebarRowActionEnabled(item) || item.id === "copy-link" && !!menu.copyAttempted || item.id === "archive" && !!menu.archiveAttempted;
         const label = document.createElement("span");
-        label.textContent = localizeUiText(item.id === "copy-link" ? "Copy conversation link" : item.label);
+        label.textContent = localizeUiText(item.id === "copy-link" ? "Copy conversation link" : item.id === "archive" ? "Archive conversation" : item.label);
         button.append(label);
         if (item.id === "copy-link")
             button.title = localizeUiText("Copies the conversation link, not a public share link.");
@@ -1413,6 +1585,10 @@ function renderSidebarRowMenu(focus = false) {
             if (item.id === "rename") {
                 menu.rename = true;
                 sidebarRenameInput().value = menu.title;
+                renderSidebarRowMenu(true);
+            }
+            else if (item.id === "archive") {
+                menu.archiveConfirm = true;
                 renderSidebarRowMenu(true);
             }
             else
@@ -1457,6 +1633,9 @@ function renderSidebarRowMenu(focus = false) {
                 return;
             if (menu.rename && !menu.uncertain)
                 sidebarRenameInput().focus();
+            else if (menu.archiveConfirm) {
+                (rows.querySelectorAll("button:not(:disabled)")[1] ?? $("assistant-native-sidebar-menu-close")).focus();
+            }
             else
                 (popup.querySelector(menu.uncertain ? "#assistant-native-sidebar-menu-recover:not(:disabled)" : "#assistant-native-sidebar-menu-items button:not(:disabled)") ?? $("assistant-native-sidebar-menu-close")).focus();
         });
@@ -1480,7 +1659,7 @@ async function invokeSidebarRowMenu(menu, operation, action, text, projectId) {
         return false;
     if (operation === "act") {
         const item = menu.menu?.items.find(row => row.id === action);
-        if (menu.uncertain || !item || !sidebarRowActionEnabled(item) || action === "copy-link" && menu.copyAttempted || action === "rename" && (!menu.rename || typeof text !== "string" || !text.trim() || text.length > 200 || text === menu.title || /[\u0000-\u001f\u007f]/u.test(text)))
+        if (menu.uncertain || !item || !sidebarRowActionEnabled(item) || action === "copy-link" && menu.copyAttempted || action === "archive" && (!menu.archiveConfirm || menu.archiveAttempted || item.confirmation !== true) || action === "rename" && (!menu.rename || typeof text !== "string" || !text.trim() || text.length > 200 || text === menu.title || /[\u0000-\u001f\u007f]/u.test(text)))
             return false;
     }
     if (operation === "move-project" && (menu.uncertain || typeof projectId !== "string" || !/^project:g-p-[a-f0-9]{32}$/u.test(projectId) || !menu.menu?.projectTargets?.some(target => target.id === projectId && !target.disabled)))
@@ -1495,6 +1674,10 @@ async function invokeSidebarRowMenu(menu, operation, action, text, projectId) {
     menu.notice = "";
     if (operation === "act" && action === "copy-link")
         menu.copyAttempted = true;
+    if (operation === "act" && action === "archive") {
+        menu.archiveAttempted = true;
+        menu.archiveConfirm = false;
+    }
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
     renderSidebarRowMenu();
@@ -1502,7 +1685,7 @@ async function invokeSidebarRowMenu(menu, operation, action, text, projectId) {
     let receipt = null;
     try {
         receipt = await bridge.assistantSidebarAction({ tabId: menu.tabId, route: menu.route, id: menu.id, operation,
-            ...(operation === "act" || operation === "close" || operation === "move-project" ? { token: menu.menu.token } : {}), ...(action ? { action } : {}), ...(text !== undefined ? { text } : {}), ...(projectId !== undefined ? { projectId } : {}) });
+            ...(operation === "act" || operation === "close" || operation === "move-project" ? { token: menu.menu.token } : {}), ...(action ? { action } : {}), ...(text !== undefined ? { text } : {}), ...(projectId !== undefined ? { projectId } : {}), ...(operation === "act" && action === "archive" ? { confirmed: true } : {}) });
     }
     catch { /* No retry of an ambiguous provider action. */ }
     if (assistantSidebarRowMenu !== menu)
@@ -1515,11 +1698,18 @@ async function invokeSidebarRowMenu(menu, operation, action, text, projectId) {
         operation === "act" && action === "move-project" && fresh.projectTargets !== undefined || operation === "close" && restoredParent)) {
         menu.menu = fresh;
         menu.rename = false;
+        menu.archiveConfirm = false;
         menu.uncertain = false;
-        menu.notice = menu.copyAttempted ? "Copy could not be verified. No action was repeated." : "";
+        menu.notice = menu.archiveAttempted ? "Archive could not be verified. No action was repeated." : menu.copyAttempted ? "Copy could not be verified. No action was repeated." : "";
         renderSidebarRowMenu(true);
         renderAssistantPresentation();
         return false;
+    }
+    if (receipt?.menuClosed === true && receipt.outcome === "uncertain" && receipt.pending === false && !receipt.menu && receipt.reason === "sidebar-archive-result-unverified") {
+        assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "Archive could not be verified. No action was repeated. Check archived conversations." };
+        forgetSidebarRowMenu();
+        invalidateAssistantPresentation(true);
+        return true;
     }
     if (receipt?.menuClosed === true && !receipt.menu && (receipt.outcome === "confirmed" && operation === "act" && action === "copy-link" ||
         receipt.outcome === "refused" && (receipt.reason === "sidebar-copy-failed" || receipt.reason === "sidebar-copy-not-performed"))) {
@@ -1530,7 +1720,9 @@ async function invokeSidebarRowMenu(menu, operation, action, text, projectId) {
     }
     if (receipt?.outcome === "confirmed" && !receipt.menu && operation !== "open" && !(operation === "act" && (action === "copy-link" || action === "move-project"))) {
         // A read-only recovery proves closure, not that a clipboard write occurred.
-        if (menu.copyAttempted)
+        if (menu.archiveAttempted)
+            assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "Archive could not be verified. No action was repeated." };
+        else if (menu.copyAttempted)
             assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "Copy could not be verified. No action was repeated." };
         forgetSidebarRowMenu();
         invalidateAssistantPresentation(true);
@@ -1546,6 +1738,8 @@ async function invokeSidebarRowMenu(menu, operation, action, text, projectId) {
         }
         if (operation === "act" && action === "copy-link")
             menu.copyAttempted = false;
+        if (operation === "act" && action === "archive")
+            menu.archiveAttempted = false;
         menu.notice = "The conversation action was not accepted.";
         renderSidebarRowMenu(true);
         renderAssistantPresentation();
@@ -2148,6 +2342,10 @@ function transcriptActionAvailable(item) {
         !assistantUncertain.has(assistantSelectedTab ?? "") && !attachmentBlocksTab(assistantSelectedTab) && !projectOperationBlocked(assistantSelectedTab) &&
         !assistantExternalDraftTabs.has(assistantSelectedTab ?? "") && !hasAssistantTabDraft(assistantSelectedTab ?? "");
 }
+function transcriptMenuDiagnostic(value) {
+    const token = "(?:owner|group|geometry|disabled|local|label|popup|id-missing|id-conflict|expanded-other|expanded-missing|state-other|state-missing|closed-controls-empty|closed-controls-present|closed-controls-unresolved|semantic|ready|absent)";
+    return typeof value === "string" && value.length <= 600 && new RegExp("^more=" + token + "(?:," + token + "){0,8}; feedback=" + token + "(?:," + token + "){0,8}$", "u").test(value) ? value : "";
+}
 function verifiedTranscriptMenu(menu) {
     return menu && transcriptBoundId(menu.token) && (menu.kind === undefined || ["message", "response", "more", "feedback", "fork"].includes(menu.kind)) && typeof menu.title === "string" && menu.title.length <= 160 && Array.isArray(menu.items) && menu.items.length <= 30 &&
         menu.items.every(row => row && transcriptBoundId(row.id) && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 160 && ["edit", "more", "feedback", "fork", "copy", "retry", "unavailable", "information"].includes(row.kind) && typeof row.disabled === "boolean") && new Set(menu.items.map(row => row.id)).size === menu.items.length ? menu : null;
@@ -2428,6 +2626,13 @@ function renderAssistantTranscriptPanel(host, state) {
             preserved.setAttribute("aria-label", localizeUiText("Edited message"));
             panel.append(preserved);
         }
+        const diagnostic = transcriptMenuDiagnostic(state.menu.diagnostic);
+        if (diagnostic) {
+            const hint = document.createElement("p");
+            hint.className = "assistant-native-inline-note";
+            hint.textContent = diagnostic;
+            panel.append(hint);
+        }
         for (const item of state.menu.items) {
             const root = state.menu.kind === undefined || state.menu.kind === "message" || state.menu.kind === "response";
             const operation = root && item.kind === "edit" && state.role === "user" && !state.submitted ? "begin-edit" :
@@ -2592,7 +2797,7 @@ function renderAssistantProjectHome(snapshot) {
     if (showSources) {
         const empty = page.sourceCatalogue?.state === "empty";
         setText("assistant-native-project-sources-title", empty ? "No sources in the displayed section" : "Sources unavailable in Assistant");
-        setText("assistant-native-project-sources-note", empty ? (page.sourceCatalogue?.menuAvailable ? "Source types can be viewed. Adding sources is not yet available in Assistant." : "Adding project sources is not yet available in Assistant.") : "This source catalogue cannot be verified for display. Existing sources are preserved.");
+        setText("assistant-native-project-sources-note", empty ? (page.sourceCatalogue?.menuAvailable ? "Open source choices to see currently supported actions." : "Adding project sources is not yet available in Assistant.") : "This source catalogue cannot be verified for display. Existing sources are preserved.");
         note.hidden = true;
         list.replaceChildren();
     }
@@ -3138,7 +3343,7 @@ function positionAssistantMenu() {
     popup.style.bottom = opensUp ? Math.max(space, innerHeight - rect.top + space) + "px" : "auto";
 }
 function isCustomInstructionsItem(item) {
-    return item.id === "custom-instructions" && item.label === "Custom Instructions" && item.kind === "dialog" && item.control === "text" && !item.disabled;
+    return (item.id === "custom-instructions" && item.label === "Custom Instructions" || item.id === "voice-dictionary-add" && item.label === "Voice dictionary") && item.kind === "dialog" && item.control === "text" && !item.disabled;
 }
 function assistantTextInput(id = "instructions") { return $(id === "instructions" ? "assistant-native-account-text-value" : `assistant-native-account-text-${id}`); }
 function assistantInstructionValues() { return Object.fromEntries(instructionFieldIds.map(id => [id, assistantTextInput(id).value])); }
@@ -3179,6 +3384,9 @@ function updateAssistantAccountTextControls(menu) {
     $("assistant-native-account-text-profile").hidden = !editor?.fields;
     $("assistant-native-account-text-save").disabled = !editor || !!editor.failed || menu.busy || (editor.fields ? !assistantInstructionDraftValid(editor) : !input.value.trim() || input.value === editor.original || input.value.length > editor.maxLength);
     $("assistant-native-account-text-save").hidden = !!editor?.failed;
+    setText("assistant-native-account-text-save", editor?.dictionary ? "Add word" : "Save");
+    if (editor?.dictionary && (input.value !== input.value.trim() || /[\u0000-\u001f\u007f]/u.test(input.value)))
+        $("assistant-native-account-text-save").disabled = true;
     $("assistant-native-account-text-cancel").disabled = menu.busy;
     setText("assistant-native-account-text-cancel", editor?.failed ? "Close" : "Cancel");
     $("assistant-native-account-text-count").textContent = editor ? String(input.value.length) + " / " + String(editor.maxLength) : "";
@@ -3224,17 +3432,18 @@ async function recoverAssistantAccountText(menu, restoreFocus = true) {
     renderAssistantPresentation();
     return false;
 }
-async function invokeAssistantAccountText(menu, operation, restoreFocus = true) {
+async function invokeAssistantAccountText(menu, operation, restoreFocus = true, option) {
     const bridge = window.equinoxShell;
     if (!bridge?.assistantAccountText || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.accountTextRecovery || menu.privacy || menu.shortcut || menu.pluginTool)
         return false;
     const editor = menu.editor, token = operation === "open" ? menu.menu?.token : editor?.token;
-    if (!token || operation === "open" && (editor || !menu.menu?.items.some(isCustomInstructionsItem)))
+    const target = operation === "open" ? option : undefined;
+    if (!token || operation === "open" && (editor || !target || !isCustomInstructionsItem(target) || !menu.menu?.items.some(item => item.id === target.id && isCustomInstructionsItem(item))))
         return false;
     if (operation !== "open" && (!editor || editor.failed))
         return false;
     const text = operation === "save" ? (editor?.fields ? assistantInstructionValues() : assistantTextInput().value) : undefined;
-    if (operation === "save" && (editor?.fields ? !assistantInstructionDraftValid(editor) : typeof text !== "string" || !text.trim() || text === editor.original || text.length > editor.maxLength || text.includes("\0")))
+    if (operation === "save" && (editor?.fields ? !assistantInstructionDraftValid(editor) : typeof text !== "string" || !text.trim() || text === editor.original || text.length > editor.maxLength || text.includes("\0") || editor.dictionary && (text !== text.trim() || /[\u0000-\u001f\u007f]/u.test(text))))
         return false;
     menu.busy = true;
     menu.notice = "";
@@ -3246,7 +3455,7 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
     let pending;
     try {
         pending = bridge.assistantAccountText({ tabId: menu.tabId, route: menu.route, operation, token,
-            ...(operation === "open" ? { id: "custom-instructions" } : {}), ...(text !== undefined ? { text } : {}) });
+            ...(operation === "open" ? { id: target.id } : {}), ...(text !== undefined ? { text } : {}) });
     }
     catch { /* Never retry a lost save receipt. */ }
     renderAssistantMenu();
@@ -3264,14 +3473,16 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
         receipt = { outcome: "uncertain" };
     const observed = receipt.editor;
     if (receipt.outcome === "confirmed" && operation === "open" && observed && typeof observed.token === "string" && observed.token !== token && observed.token.length > 0 && observed.token.length <= 256 &&
-        observed.label === "Custom Instructions" && typeof observed.value === "string" && Number.isInteger(observed.maxLength) && observed.maxLength > 0 && observed.maxLength <= 8192 &&
+        observed.label === target?.label && typeof observed.value === "string" && Number.isInteger(observed.maxLength) && observed.maxLength > 0 && observed.maxLength <= 8192 &&
         observed.value.length <= observed.maxLength && !observed.value.includes("\0")) {
         const fields = observed.fields;
+        if (target?.id === "voice-dictionary-add" && (observed.label !== "Voice dictionary" || observed.value !== "" || observed.maxLength !== 100 || fields !== undefined))
+            return recoverAssistantAccountText(menu, restoreFocus);
         if (fields !== undefined && (!validAssistantInstructionFields(fields) || fields.find(field => field.id === "instructions")?.value !== observed.value || fields.find(field => field.id === "instructions")?.maxLength !== observed.maxLength)) {
             menu.notice = "Custom instructions could not be opened.";
             return recoverAssistantAccountText(menu, restoreFocus);
         }
-        menu.editor = { token: observed.token, maxLength: observed.maxLength, original: observed.value, ...(fields ? { fields: Object.fromEntries(fields.map(field => [field.id, { original: field.value, maxLength: field.maxLength }])) } : {}) };
+        menu.editor = { token: observed.token, maxLength: observed.maxLength, original: observed.value, ...(target?.id === "voice-dictionary-add" ? { dictionary: true } : {}), ...(fields ? { fields: Object.fromEntries(fields.map(field => [field.id, { original: field.value, maxLength: field.maxLength }])) } : {}) };
         delete menu.menu;
         const input = assistantTextInput();
         input.maxLength = observed.maxLength;
@@ -3285,7 +3496,7 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
             }
         }
         else
-            setText("assistant-native-account-text-label", "Custom Instructions");
+            setText("assistant-native-account-text-label", menu.editor.dictionary ? "Add a word or phrase" : "Custom Instructions");
         renderAssistantMenu(true);
         renderAssistantPresentation();
         return false;
@@ -3294,7 +3505,7 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
         const fresh = freshAccountTextMenu(receipt.menu, token);
         clearAssistantAccountText(menu);
         if (operation === "save")
-            showToast("Custom instructions saved.");
+            showToast(editor?.dictionary ? "Dictionary word added." : "Custom instructions saved.");
         if (fresh) {
             menu.menu = fresh;
             delete menu.failed;
@@ -3325,7 +3536,8 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
     // this exact hidden settings owner, and retain the recovery panel until
     // a confirmed receipt establishes that it is no longer active.
     const diagnostic = typeof receipt.reason === "string" && /^(?:instruction-(?:gate-[a-z0-9-]{1,80}|editor-stale|editor-unverified)|account-text-(?:user-activation-required|selection-changed(?:-(?:entry|lock|receipt)-[a-z-]{1,40})?|token-changed|unverified))$/u.test(receipt.reason) ? receipt.reason : "";
-    const notice = diagnostic ? `Custom instructions could not be opened. (${diagnostic})` : "Custom instructions could not be opened.";
+    const baseNotice = target?.id === "voice-dictionary-add" ? "The voice dictionary could not be opened." : "Custom instructions could not be opened.";
+    const notice = diagnostic ? `${baseNotice} (${diagnostic})` : baseNotice;
     menu.notice = notice;
     const released = await recoverAssistantAccountText(menu, restoreFocus);
     if (released) {
@@ -3336,7 +3548,7 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
     return released;
 }
 function isAccountShortcutItem(item) {
-    return /^keyboard-catalog:\d+$/u.test(item.id) && item.kind === "dialog" && item.control === "shortcut" && !item.disabled;
+    return /^(?:keyboard-catalog:\d+|voice-dictation-shortcut)$/u.test(item.id) && item.kind === "dialog" && item.control === "shortcut" && !item.disabled;
 }
 function shortcutDisplay(chord) { return [...(chord.metaKey ? ["Meta"] : []), ...(chord.ctrlKey ? ["Ctrl"] : []), ...(chord.altKey ? ["Alt"] : []), ...(chord.shiftKey ? ["Shift"] : []), chord.key === " " ? "Space" : chord.key].join(" + "); }
 function capturedShortcut(event) {
@@ -3422,7 +3634,7 @@ function modelImprovementItem(item) {
     return item.id === "model-improvement" && item.label === "Improve the model for everyone" && item.kind === "choice" && item.control === "privacy-switch" && typeof item.selected === "boolean" && !item.disabled;
 }
 function pluginToolItem(item) {
-    return /^plugin-tool:\d+$/u.test(item.id) && item.kind === "choice" && item.control === "plugin-tool-switch" && typeof item.selected === "boolean" && !item.disabled;
+    return item.kind === "choice" && !item.disabled && (/^plugin-tool:\d+$/u.test(item.id) && item.control === "plugin-tool-switch" && typeof item.selected === "boolean" || pluginPermissionLevel(item.id) !== null && item.control === "plugin-permission-choice" && item.selected === false);
 }
 function renderAssistantPluginTool(menu) {
     const confirmation = menu.pluginTool;
@@ -3430,12 +3642,20 @@ function renderAssistantPluginTool(menu) {
         return;
     $("assistant-native-account-plugin-tool-app").textContent = confirmation.app;
     $("assistant-native-account-plugin-tool-name").textContent = confirmation.tool;
-    setText("assistant-native-account-plugin-tool-from", confirmation.from ? "On" : "Off");
-    setText("assistant-native-account-plugin-tool-to", confirmation.to ? "On" : "Off");
-    setText("assistant-native-account-plugin-tool-consequence", confirmation.to ?
-        "This makes this tool available to ChatGPT through the connected app. Existing permissions and approvals still apply." :
-        "This makes this tool unavailable to ChatGPT through the connected app. The app stays connected.");
-    setText("assistant-native-account-plugin-tool-confirm", confirmation.to ? "Turn on" : "Turn off");
+    if (confirmation.kind === "permission") {
+        setText("assistant-native-account-plugin-tool-from", pluginPermissionLabels[confirmation.from]);
+        setText("assistant-native-account-plugin-tool-to", pluginPermissionLabels[confirmation.to]);
+        setText("assistant-native-account-plugin-tool-consequence", "This makes permission requests more restrictive for this connected app. Other app permissions remain unchanged.");
+        setText("assistant-native-account-plugin-tool-confirm", "Restrict permissions");
+    }
+    else {
+        setText("assistant-native-account-plugin-tool-from", confirmation.from ? "On" : "Off");
+        setText("assistant-native-account-plugin-tool-to", confirmation.to ? "On" : "Off");
+        setText("assistant-native-account-plugin-tool-consequence", confirmation.to ?
+            "This makes this tool available to ChatGPT through the connected app. Existing permissions and approvals still apply." :
+            "This makes this tool unavailable to ChatGPT through the connected app. The app stays connected.");
+        setText("assistant-native-account-plugin-tool-confirm", confirmation.to ? "Turn on" : "Turn off");
+    }
     $("assistant-native-account-plugin-tool-confirm").disabled = menu.busy;
     $("assistant-native-account-plugin-tool-cancel").disabled = menu.busy;
 }
@@ -3466,20 +3686,31 @@ async function invokeAssistantPluginTool(menu, operation, option, restoreFocus =
         return false;
     menu.busy = false;
     const observed = receipt?.confirmation;
-    if (receipt?.outcome === "confirmed" && operation === "prepare" && observed && typeof observed.token === "string" && observed.token !== token && observed.token.length > 0 && observed.token.length <= 256 && observed.app === app && observed.tool === option.label && observed.from === option.selected && observed.to === !option.selected) {
-        menu.pluginTool = { token: observed.token, app: observed.app, tool: observed.tool, from: observed.from, to: observed.to };
-        delete menu.menu;
-        renderAssistantMenu(true);
-        renderAssistantPresentation();
-        return false;
+    if (receipt?.outcome === "confirmed" && operation === "prepare" && observed && typeof observed.token === "string" && observed.token !== token && observed.token.length > 0 && observed.token.length <= 256) {
+        let next = null;
+        if (observed.kind === "permission" && option?.control === "plugin-permission-choice" && app === observed.app + " · Permissions" && observed.tool === "Permissions") {
+            const selected = menu.menu?.items.filter(item => pluginPermissionLevel(item.id) !== null && item.selected === true);
+            const from = selected?.length === 1 ? pluginPermissionLevel(selected[0].id) : null, to = pluginPermissionLevel(option.id);
+            if (from !== null && to !== null && observed.from === from && observed.to === to && narrowerPluginPermission(from, to))
+                next = { kind: "permission", token: observed.token, app: observed.app, tool: "Permissions", from, to };
+        }
+        else if (observed.kind === undefined && observed.app === app && observed.tool === option.label && observed.from === option.selected && observed.to === !option.selected)
+            next = { token: observed.token, app: observed.app, tool: observed.tool, from: observed.from, to: observed.to };
+        if (next) {
+            menu.pluginTool = next;
+            delete menu.menu;
+            renderAssistantMenu(true);
+            renderAssistantPresentation();
+            return false;
+        }
     }
     if (receipt?.outcome === "confirmed" && operation !== "prepare" && !observed) {
         const fresh = freshAccountTextMenu(receipt.menu, token);
-        const matching = fresh?.items.filter(item => /^plugin-tool:\d+$/u.test(item.id) && item.label === confirmation.tool && item.kind === "choice" && typeof item.selected === "boolean");
-        if (operation === "cancel" || fresh?.title === confirmation.app && matching?.length === 1 && matching[0].selected === confirmation.to) {
+        const matching = fresh?.items.filter(item => confirmation?.kind === "permission" ? item.id === `plugin-permission:${confirmation.to}` && item.kind === "choice" && item.selected === true : /^plugin-tool:\d+$/u.test(item.id) && item.label === confirmation.tool && item.kind === "choice" && typeof item.selected === "boolean");
+        if (operation === "cancel" || fresh?.title === (confirmation.kind === "permission" ? confirmation.app + " · Permissions" : confirmation.app) && matching?.length === 1 && matching[0].selected === (confirmation.kind === "permission" ? true : confirmation.to)) {
             clearAssistantAccountText(menu);
             if (operation === "confirm")
-                showToast("Connected app tool setting updated.");
+                showToast(confirmation?.kind === "permission" ? "Connected app permission updated." : "Connected app tool setting updated.");
             if (fresh) {
                 menu.menu = fresh;
                 menu.notice = "";
@@ -3597,7 +3828,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         return;
     const heading = $("assistant-native-menu-title"), items = $("assistant-native-menu-items"), status = $("assistant-native-menu-status"), categories = $("assistant-native-account-categories");
     const categoryHeading = $("assistant-native-account-category-title"), scrollHost = $("assistant-native-menu-main");
-    const category = localizeUiText(menu.privacy ? "Confirm model improvement preference" : menu.editor ? "Custom Instructions" : menu.menu?.title || ({ model: "Choose model", effort: "Thinking options", files: "Files and tools", account: "Account settings", history: "All history and search" }[menu.kind]));
+    const category = localizeUiText(menu.privacy ? "Confirm model improvement preference" : menu.editor ? menu.editor.dictionary ? "Voice dictionary" : "Custom Instructions" : menu.menu?.title || ({ model: "Choose model", effort: "Thinking options", files: "Files and tools", account: "Account settings", history: "All history and search" }[menu.kind]));
     const sameCategory = categoryHeading.textContent === category;
     const previousScroll = sameCategory ? scrollHost.scrollTop : 0;
     heading.textContent = account ? localizeUiText("Account settings") : category;
@@ -3702,7 +3933,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         button.className = "assistant-native-menu-item";
         const privacySwitch = account && !categoryRow && modelImprovementItem(option) && !!window.equinoxShell?.assistantAccountPrivacy;
         const pluginSwitch = account && !categoryRow && pluginToolItem(option) && !!window.equinoxShell?.assistantAccountPluginTool;
-        const accountSwitch = account && !categoryRow && (option.control === "switch" && typeof option.selected === "boolean" || privacySwitch || pluginSwitch);
+        const accountSwitch = account && !categoryRow && (option.control === "switch" && typeof option.selected === "boolean" || privacySwitch || pluginSwitch && option.control === "plugin-tool-switch");
         if (account) {
             if (categoryRow)
                 button.classList.add("assistant-native-account-category");
@@ -3725,7 +3956,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         const accountText = account && isCustomInstructionsItem(option) && !!window.equinoxShell?.assistantAccountText;
         const accountShortcut = account && isAccountShortcutItem(option) && !!window.equinoxShell?.assistantAccountShortcut;
         const attachmentOption = isAssistantAttachmentOption(menu, option);
-        button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText && !attachmentOption && !accountShortcut || option.control === "privacy-switch" && !privacySwitch || option.control === "plugin-tool-switch" && !pluginSwitch;
+        button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText && !attachmentOption && !accountShortcut || option.control === "privacy-switch" && !privacySwitch || (option.control === "plugin-tool-switch" || option.control === "plugin-permission-choice") && !pluginSwitch;
         const content = document.createElement("span");
         content.className = "assistant-native-menu-content";
         const label = document.createElement("strong");
@@ -3770,7 +4001,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
             }
             if (accountText) {
                 if (event.isTrusted)
-                    void invokeAssistantAccountText(menu, "open");
+                    void invokeAssistantAccountText(menu, "open", true, option);
                 return;
             }
             if (accountShortcut) {
@@ -4313,7 +4544,10 @@ async function pollAssistantPresentation() {
         const restoredSources = result.snapshot.projectSources;
         if (restoredSources && restoredSources.route === result.snapshot.route && typeof restoredSources.id === "string" && /^project:g-p-[a-f0-9]{32}$/u.test(restoredSources.id)) {
             assistantPresentationSnapshot = result;
-            assistantSidebarRowMenu = { tabId: result.tabId, route: restoredSources.route, id: restoredSources.id, title: localizeUiText("Add source"), anchor: $("assistant-native-project-add-source"), busy: false, uncertain: true, notice: "Recover the source menu before continuing.", projectSources: true };
+            const upload = verifiedProjectSourceUpload(restoredSources.upload, restoredSources);
+            const priorPage = verifiedProjectPage(assistantDisplaySnapshot?.tabId === result.tabId ? assistantDisplaySnapshot.snapshot : undefined);
+            assistantSidebarRowMenu = { tabId: result.tabId, route: restoredSources.route, id: restoredSources.id, title: localizeUiText("Add source"), anchor: $("assistant-native-project-add-source"), busy: false, uncertain: upload?.state !== "staged", notice: upload?.state === "staged" ? "" : upload?.state === "uploading" || upload?.state === "uncertain" ? "Files may have been uploaded; the result is unverified. No upload will be repeated." : "Recover the source menu before continuing.", projectSources: true,
+                ...(upload ? { sourceUpload: upload, sourceUploadAttempted: upload.state === "uploading" || upload.state === "uncertain" } : {}), ...(priorPage?.id === restoredSources.id ? { sourceProjectTitle: priorPage.title } : {}) };
             renderSidebarRowMenu(true);
             renderAssistantPresentation();
             return;
@@ -4760,13 +4994,14 @@ function bindAssistantPresentation() {
         }
     } });
     $("assistant-native-sidebar-menu").addEventListener("keydown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || event.isComposing || event.key !== "Escape" || !menu || menu.busy)
-        return; event.preventDefault(); event.stopPropagation(); if (menu.rename && !menu.uncertain && !menu.project) {
+        return; event.preventDefault(); event.stopPropagation(); if (menu.sourceUpload && !menu.uncertain)
+        return; if (menu.rename && !menu.uncertain && !menu.project) {
         menu.rename = false;
         renderSidebarRowMenu(true);
     }
     else
         void closeOrRecoverSidebarMenu(menu); });
-    document.addEventListener("pointerdown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || !menu || menu.busy || menu.uncertain || !(event.target instanceof Element) || event.target.closest("#assistant-native-sidebar-menu") || event.target.closest(".assistant-native-row-overflow") || event.target.closest("#assistant-native-project-home-overflow") || event.target.closest("#assistant-native-project-add-source"))
+    document.addEventListener("pointerdown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || !menu || menu.busy || menu.uncertain || menu.sourceUpload || !(event.target instanceof Element) || event.target.closest("#assistant-native-sidebar-menu") || event.target.closest(".assistant-native-row-overflow") || event.target.closest("#assistant-native-project-home-overflow") || event.target.closest("#assistant-native-project-add-source"))
         return; void closeOrRecoverSidebarMenu(menu); });
     window.addEventListener("resize", placeSidebarRowMenu);
     $("assistant-native-account-text-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.editor) {
@@ -5002,7 +5237,7 @@ function bindAssistantTabs() {
         }
         if (assistantSidebarRowMenu) {
             if (action === "close" && id === assistantSidebarRowMenu.tabId && assistantSidebarRowMenu.uncertain) {
-                if (!window.confirm(localizeUiText("Close this tab with an unverified conversation action?")))
+                if (!window.confirm(localizeUiText(assistantSidebarRowMenu.projectSources && (assistantSidebarRowMenu.sourceUpload || assistantSidebarRowMenu.sourceUploadAttempted) ? "Close this tab with unverified project source files? Files may already have been uploaded." : "Close this tab with an unverified conversation action?")))
                     return;
                 forgetSidebarRowMenu(false);
             }

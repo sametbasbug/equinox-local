@@ -2,10 +2,10 @@ import {randomUUID} from "node:crypto";
 import type {WebContents} from "electron";
 
 export type AssistantTranscriptTarget={route:string;messageId:string;turnId?:string;role:"user"|"assistant"};
-export type AssistantTranscriptItem={id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"retry"|"unavailable"|"information";disabled:boolean};
+export type AssistantTranscriptItem={id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"retry"|"unavailable"|"information";disabled:boolean;detail?:string};
 export type AssistantTranscriptReceipt={
   outcome:"confirmed"|"refused"|"uncertain";reason?:string;
-  menu?:{token:string;title:string;items:AssistantTranscriptItem[];kind?:"message"|"response"|"more"|"feedback"|"fork"};
+  menu?:{token:string;title:string;items:AssistantTranscriptItem[];kind?:"message"|"response"|"more"|"feedback"|"fork";diagnostic?:string};
   editor?:{token:string;text:string;maxLength:number;canSubmit:boolean};
   deliveredMessageId?:string;copied?:boolean;retried?:boolean;responseMessageId?:string;
   confirmation?:{token:string;kind:"retry";label:"Regenerate response"};
@@ -14,7 +14,7 @@ type Input={owner:string;token:string;target:AssistantTranscriptTarget;operation
 type Row={item:AssistantTranscriptItem;button:HTMLButtonElement};
 type WorldState={owner:string;token:string;target:AssistantTranscriptTarget;root:Element;transcript:Element;rows:Row[];more?:HTMLButtonElement;moreId?:string;moreLabel?:string;popup?:Element;popupId?:string;rootMenuKind?:"more"|"feedback";fork?:HTMLElement;forkId?:string;forkLabel?:string;forkPopup?:Element;forkPopupId?:string;closingKind?:"more"|"feedback"|"fork";forkBack?:boolean;retry?:HTMLElement;retryLabel?:string;retryConfirmation?:{token:string;userId:string;oldIds:string[];expires:number};retryCancelled?:string;editor?:HTMLElement;editorBaseline?:string;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;original?:string;prefix?:string[];index?:number;expected?:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"retry-dispatched"|"editing"|"edit-inserted"|"edit-submitted"|"cancelled"|"closing"};
 type TerminalState={owner:string;token:string;target:AssistantTranscriptTarget;document:Document;operation:"verify-edit"|"read-cancel"|"read-close"|"verify-retry";deliveredMessageId?:string;responseMessageId?:string};
-type Result={status:"ready"|"dispatched"|"waiting"|"refused";reason?:string;items?:AssistantTranscriptItem[];menuKind?:"more"|"feedback"|"fork";text?:string;canSubmit?:boolean;deliveredMessageId?:string;responseMessageId?:string;confirmation?:{token:string;kind:"retry";label:"Regenerate response"}};
+type Result={status:"ready"|"dispatched"|"waiting"|"refused";reason?:string;items?:AssistantTranscriptItem[];diagnostic?:string;menuKind?:"more"|"feedback"|"fork";text?:string;canSubmit?:boolean;deliveredMessageId?:string;responseMessageId?:string;confirmation?:{token:string;kind:"retry";label:"Regenerate response"}};
 const TRANSCRIPT_WORLD=1017;
 const MAX_DRAFT=12000;
 export type AssistantTranscriptIpcRequest=
@@ -371,11 +371,43 @@ function transcriptOperation(input:Input):Result {
   };
   const controlAvailable=(node:HTMLButtonElement,group:Element)=>visible(node)||hoverAction(node,group);
   let controlsFailure="message-controls-unavailable";
+  const rootNames=(kind:"more"|"feedback")=>kind==="more"?["Diğer işlemler","Other actions","More actions"]:["Geri bildirim","Feedback"];
+  const rootAnchorGate=(node:HTMLButtonElement,kind:"more"|"feedback"):string|null=>{
+    if(input.target.role!=="assistant"||!ownerLive())return "owner";
+    const group=assistantActionGroup(node);if(!group)return "group";
+    if(!controlAvailable(node,group))return "geometry";
+    if(!enabled(node))return "disabled";
+    if(!localButton(node))return "local";
+    if(!equal(node,rootNames(kind)))return "label";
+    if(node.getAttribute("aria-haspopup")!=="menu")return "popup";
+    if(!node.id)return "id-missing";
+    if(uniqueId(node.id)!==node)return "id-conflict";
+    return null;
+  };
+  const closedAnchorGate=(node:Element):string|null=>{
+    if(node.getAttribute("aria-expanded")!=="false")return node.hasAttribute("aria-expanded")?"expanded-other":"expanded-missing";
+    if(node.getAttribute("data-state")!=="closed")return node.hasAttribute("data-state")?"state-other":"state-missing";
+    if(node.hasAttribute("aria-controls")){
+      const id=node.getAttribute("aria-controls");
+      if(!id)return "closed-controls-empty";
+      return uniqueId(id)?"closed-controls-present":"closed-controls-unresolved";
+    }
+    return null;
+  };
+  let controlsDiagnostic:string|undefined;
   const controls=():Row[]|null=>{
     const buttons=bounded(root!,'button',128);
     if(!buttons){controlsFailure="message-controls-bounded";return null;}
     const rows:Row[]=[];let semantic=0,owned=0,geometry=0,labels=0;
+    const diagnostics:Record<"more"|"feedback",string[]>={more:[],feedback:[]};
     for(const node of buttons){
+      if(input.target.role==="assistant"&&node instanceof HTMLButtonElement){
+        for(const kind of ["more","feedback"] as const){
+          if(!rootNames(kind).includes(node.getAttribute("aria-label")??"")&&!rootNames(kind).includes(label(node)))continue;
+          const gate=!semanticActionName(node)?"semantic":rootAnchorGate(node,kind)??closedAnchorGate(node)??"ready";
+          if(diagnostics[kind].length<9)diagnostics[kind].push(gate);
+        }
+      }
       if(!(node instanceof HTMLButtonElement)||!semanticActionName(node))continue;
       semantic++;
       const group=input.target.role==="user"?userActionGroup(node):assistantActionGroup(node);
@@ -390,23 +422,22 @@ function transcriptOperation(input:Input):Result {
         else if(equal(node,["Paylaş","Share"]))id="share";
       }else{
         if(equal(node,["Kopyala","Copy"])&&localButton(node)){id="copy";kind="copy";}
-        else if(rootAnchor(node,"feedback")&&closedAnchor(node)){id="feedback";kind="feedback";}
+        else if(equal(node,rootNames("feedback"))){id="feedback";if(!rootAnchorGate(node,"feedback")&&!closedAnchorGate(node))kind="feedback";}
         else if(equal(node,["Sesli oku","Read aloud"]))id="read-aloud";
         else if(equal(node,["Paylaş","Share"]))id="share";
-        else if(rootAnchor(node,"more")&&closedAnchor(node)){id="more";kind="more";}
+        else if(equal(node,rootNames("more"))){id="more";if(!rootAnchorGate(node,"more")&&!closedAnchorGate(node))kind="more";}
       }
-      if(id){labels++;rows.push({item:{id,label:label(node),kind,disabled:kind==="unavailable"},button:node});}
+      if(id){labels++;const detail=kind==="unavailable"&&(id==="more"||id==="feedback")?rootAnchorGate(node,id)??closedAnchorGate(node):null;
+        rows.push({item:{id,label:label(node),kind,disabled:kind==="unavailable",...(detail?{detail:"transcript-menu-"+detail}:{})},button:node});}
     }
+    controlsDiagnostic=input.target.role==="assistant"&&(["more","feedback"] as const).some(kind=>diagnostics[kind].length!==1||diagnostics[kind][0]!=="ready")?
+      (["more","feedback"] as const).map(kind=>kind+"="+(diagnostics[kind].join(",")||"absent")).join("; "):undefined;
     if(new Set(rows.map(r=>r.item.id)).size!==rows.length){controlsFailure="message-controls-duplicate";return null;}
     if(!rows.length)controlsFailure=!buttons.length?"message-controls-none":!semantic?"message-controls-label-unverified":!owned?"message-controls-owner-unverified":!geometry?"message-controls-hidden-or-disabled":!labels?"message-controls-action-unverified":"message-controls-unavailable";
     return rows;
   };
-  const closedAnchor=(node:Element)=>node.getAttribute("aria-expanded")==="false"&&node.getAttribute("data-state")==="closed"&&!node.hasAttribute("aria-controls");
-  const rootAnchor=(node:HTMLButtonElement,kind:"more"|"feedback"):boolean=>{
-    const group=assistantActionGroup(node);
-    return input.target.role==="assistant"&&ownerLive()&&!!group&&controlAvailable(node,group)&&enabled(node)&&localButton(node)&&equal(node,kind==="more"?["Diğer işlemler","Other actions","More actions"]:["Geri bildirim","Feedback"])&&
-      node.getAttribute("aria-haspopup")==="menu"&&uniqueId(node.id)===node;
-  };
+  const closedAnchor=(node:Element)=>closedAnchorGate(node)===null;
+  const rootAnchor=(node:HTMLButtonElement,kind:"more"|"feedback")=>rootAnchorGate(node,kind)===null;
   if(input.operation==="read"){
     if(world.__equinoxTranscriptActionState?.owner===input.owner&&world.__equinoxTranscriptActionState.phase!=="menu"&&world.__equinoxTranscriptActionState.token!==input.token)return refuse("transcript-action-in-progress");
     const p=popups();if(!p||p.length)return refuse("provider-popup-active");
@@ -414,7 +445,7 @@ function transcriptOperation(input:Input):Result {
     if(previousTerminal?.token===input.token&&previousTerminal.owner===input.owner)return refuse("transcript-token-retired");
     delete world.__equinoxTranscriptTerminal;
     world.__equinoxTranscriptActionState={owner:input.owner,token:input.token,target:input.target,root,transcript,rows,phase:"menu"};
-    return {status:"ready",items:rows.map(r=>r.item)};
+    return {status:"ready",items:rows.map(r=>r.item),...(controlsDiagnostic?{diagnostic:controlsDiagnostic}:{})};
   }
   const state=world.__equinoxTranscriptActionState;
   if(!state||state.owner!==input.owner||state.token!==input.token||state.root!==root||state.transcript!==transcript||JSON.stringify(state.target)!==JSON.stringify(input.target))return refuse("transcript-admission-changed");
@@ -744,7 +775,7 @@ export function createAssistantTranscriptActions(contents:WebContents){
     if(epoch!==generation||!result)return refuse("transcript-menu-unavailable");
     if(result.status!=="ready"||!result.items)return refuse(result.reason??"transcript-menu-unavailable");
     current=session;copyTerminal=null;
-    return {outcome:"confirmed",menu:{token,title:target.role==="user"?"Message actions":"Response actions",kind:target.role==="user"?"message":"response",items:result.items}} as AssistantTranscriptReceipt;
+    return {outcome:"confirmed",menu:{token,title:target.role==="user"?"Message actions":"Response actions",kind:target.role==="user"?"message":"response",items:result.items,...(result.diagnostic?{diagnostic:result.diagnostic}:{})}} as AssistantTranscriptReceipt;
   });
   const titleFor=(phase:"more"|"feedback"|"fork")=>phase==="more"?"Other actions":phase==="feedback"?"Feedback":"Fork conversation";
   const open=async(token:string,phase:"more"|"feedback"|"fork"|"editing"):Promise<AssistantTranscriptReceipt>=>run(async()=>{
@@ -883,7 +914,7 @@ export function createAssistantTranscriptActions(contents:WebContents){
       return {outcome:"confirmed",...(session.copyPending?{copied:false}:{}),...(proof.deliveredMessageId?{deliveredMessageId:proof.deliveredMessageId}:{})};
     }
     if(session.phase==="editing"&&typeof proof.text==="string")return {outcome:"confirmed",editor:{token,text:proof.text,maxLength:MAX_DRAFT,canSubmit:proof.canSubmit===true}};
-    if(session.phase==="menu"&&proof.items)return {outcome:"confirmed",menu:{token,title:session.target.role==="user"?"Message actions":"Response actions",kind:session.target.role==="user"?"message":"response",items:proof.items}};
+    if(session.phase==="menu"&&proof.items)return {outcome:"confirmed",menu:{token,title:session.target.role==="user"?"Message actions":"Response actions",kind:session.target.role==="user"?"message":"response",items:proof.items,...(proof.diagnostic?{diagnostic:proof.diagnostic}:{})}};
     if((session.phase==="more"||session.phase==="feedback"||session.phase==="fork")&&proof.menuKind===session.phase&&proof.items)return {outcome:"confirmed",menu:{token,title:titleFor(session.phase),kind:session.phase,items:proof.items}};
     return uncertain("transcript-recovery-unverified");
   });

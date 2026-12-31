@@ -198,7 +198,7 @@ function sidebarOperation(input) {
         // Record only opaque ownership + terminal category before returning.
         // Lost IPC replies can re-read this exact proof; no action repeats and
         // no rename draft, title, clipboard text or provider data survives.
-        world.__equinoxNativeSidebarTerminal = { key: state.key, document: state.document, id: state.id, route: state.route, operation: status === "confirmed" ? "verify" : "close-proof", status };
+        world.__equinoxNativeSidebarTerminal = { key: state.key, document: state.document, id: state.id, route: state.route, operation: status === "closed" ? "close-proof" : "verify", status };
         delete world.__equinoxNativeSidebarAction;
         return { status };
     };
@@ -289,7 +289,7 @@ function sidebarOperation(input) {
         return { items, choices };
     };
     const parse = (node) => {
-        const choices = new Map(), items = [];
+        const choices = new Map(), items = [], seen = new Set();
         const candidates = shown(node, '[role="menuitem"]');
         if (!candidates.length || candidates.length > 16)
             return null;
@@ -302,15 +302,19 @@ function sidebarOperation(input) {
             if (match.length !== 1)
                 continue;
             const id = match[0][0];
-            if (choices.has(id))
+            if (seen.has(id))
                 return null;
+            seen.add(id);
             const aria = tidy(item.getAttribute("aria-label") ?? "");
             if (aria && !match[0][1].test(aria))
                 return null;
             const collection = item.hasAttribute("data-radix-collection-item");
             const move = collection && id === "move-project" && safeAction(item) && item.getAttribute("aria-haspopup") === "menu" && item.getAttribute("aria-expanded") === "false" && item.getAttribute("data-state") === "closed" && Boolean(item.id) && exactNamed(item, /^(?:Move to project|Projeye taşı)$/iu);
             const copy = collection && id === "copy-link" && safeAction(item) && !item.hasAttribute("aria-haspopup") && exactNamed(item, /^(?:Copy link|Bağlantıyı kopyala)$/iu);
-            const allow = move || copy || collection && ["pin", "unpin", "rename"].includes(id) && safeAction(item) && !item.hasAttribute("aria-haspopup") && exactNamed(item, match[0][1]);
+            const archive = id === "archive" && item instanceof HTMLDivElement && collection && safeAction(item) &&
+                !["aria-haspopup", "aria-expanded", "aria-controls", "aria-label", "aria-labelledby", "title", "data-state", "target", "formaction", "formtarget", "formmethod", "formenctype", "formnovalidate"].some(attr => item.hasAttribute(attr)) &&
+                !item.querySelector('[role="button"],[role="menuitem"],[role="link"],[href],[tabindex="0"]') && exactNamed(item, match[0][1]);
+            const allow = move || copy || archive || collection && ["pin", "unpin", "rename"].includes(id) && safeAction(item) && !item.hasAttribute("aria-haspopup") && exactNamed(item, match[0][1]);
             if (allow)
                 choices.set(id, item);
             items.push({ id, label: copy ? "Copy conversation link" : raw, disabled: !allow, ...(!allow && (id === "pin" || id === "unpin") ? { detail: "sidebar-pin-menu-control" } : {}), ...(id === "archive" ? { confirmation: true } : {}), ...(id === "rename" ? { text: true } : {}) });
@@ -393,12 +397,30 @@ function sidebarOperation(input) {
             return "sidebar-pin-destination-section";
         return target.expanded ? null : "sidebar-pin-destination-collapsed";
     };
+    const archiveSource = (state, found) => {
+        // Archiving the currently open conversation can navigate. Do not
+        // dispatch until cross-route outcome ownership is independently proven.
+        if (input.route.endsWith("/c/" + input.id.split("/").at(-1)) || input.id.startsWith("/g/"))
+            return null;
+        const row = current(state), nav = historyNav();
+        if (!row || !nav || state.popup !== found || popup(state) !== found || !state.baseline || label(row.anchor) !== state.baseline)
+            return null;
+        const kind = groupOf(row);
+        if ((kind !== "pinned" && kind !== "recent") || kind !== state.group)
+            return null;
+        const sections = historySections().filter(section => section.kind === kind && section.expanded && section.content.contains(row.row));
+        const chat = input.id.split("/").at(-1);
+        const all = Array.from(nav.querySelectorAll('[data-sidebar-archive-chatgpt-id]')).filter(node => node.getAttribute("data-sidebar-archive-chatgpt-id") === chat);
+        if (sections.length !== 1 || all.length !== 1 || all[0] !== row.row)
+            return null;
+        return { nav, content: sections[0].content, kind, popup: found, chat };
+    };
     const parentMenu = (state, found) => {
         const parsed = parse(found);
         if (!parsed)
             return null;
         for (const item of parsed.items) {
-            const gate = pinGate(state, item.id);
+            const gate = item.id === "archive" && !archiveSource(state, found) ? "sidebar-archive-source-unverified" : pinGate(state, item.id);
             if (gate && !item.disabled) {
                 item.disabled = true;
                 item.detail = gate;
@@ -470,9 +492,29 @@ function sidebarOperation(input) {
         if (!state.dispatched)
             return no("sidebar-action-unadmitted");
         const candidates = rows();
-        // Disappearance is not archive proof: the sidebar may virtualize or remount.
-        if (state.dispatched === "archive")
-            return { status: "waiting" };
+        // The exact archive menu was invoked once. Disappearance does not
+        // prove archive: the sidebar may virtualize or remount. Retire only
+        // the closed original menu on the same stable history section; the
+        // result remains explicitly uncertain, even if the row disappeared.
+        if (state.dispatched === "archive") {
+            const source = state.archiveSource, nav = historyNav();
+            if (!source || nav !== source.nav || !source.content.isConnected || !nav.contains(source.content) || popups().length || visible(source.popup) || source.popup.isConnected && source.popup.getAttribute("data-state") !== "closed")
+                return { status: "waiting" };
+            const sections = historySections().filter(section => section.kind === source.kind && section.expanded && section.content === source.content);
+            if (sections.length !== 1)
+                return { status: "waiting" };
+            const markers = Array.from(nav.querySelectorAll('[data-sidebar-archive-chatgpt-id]')).filter(n => n.getAttribute("data-sidebar-archive-chatgpt-id") === source.chat);
+            const links = Array.from(nav.querySelectorAll('a[data-interactive-row-link][href]')).filter(n => n instanceof HTMLAnchorElement && n.pathname.split("/").at(-1) === source.chat);
+            // A vanished row is closure evidence only; if still present, the
+            // unchanged original trigger must itself be positively closed.
+            const missing = markers.length === 0 && links.length === 0 && candidates.length === 0 && !state.row.row.isConnected;
+            const unchanged = markers.length === 1 && markers[0] === state.row.row && links.length === 1 && links[0] === state.row.anchor &&
+                candidates.length === 1 && same(candidates[0], state) && label(state.row.anchor) === state.baseline && state.row.button.getAttribute("aria-expanded") === "false" &&
+                state.row.button.getAttribute("data-state") === "closed" && !state.row.button.hasAttribute("aria-controls");
+            if (!missing && !unchanged)
+                return { status: "waiting" };
+            return finish(state, "unverified-closed");
+        }
         if (state.dispatched === "move-project") {
             const target = state.moveTarget, projects = projectRows();
             if (!target || popups().length)
@@ -616,6 +658,12 @@ function sidebarOperation(input) {
         node.click();
         return { status: "dispatched" };
     }
+    if (action === "archive") {
+        const source = archiveSource(state, found);
+        if (input.confirmed !== true || !source || input.text !== undefined || input.projectId !== undefined || Date.now() >= input.expires || routeOf(location.href) !== input.route)
+            return no("sidebar-archive-source-unverified");
+        state.archiveSource = source;
+    }
     state.dispatched = action;
     if (input.text !== undefined)
         state.text = input.text;
@@ -631,6 +679,7 @@ export function createAssistantSidebarActions(contents, copyCanonicalLink) {
     contents.on("render-process-gone", gone);
     const refused = (reason) => ({ outcome: "refused", reason });
     const uncertain = (reason) => ({ outcome: "uncertain", reason, pending: true });
+    const archiveUnverified = () => ({ outcome: "uncertain", reason: "sidebar-archive-result-unverified", pending: false, menuClosed: true });
     const execute = async (input, selected) => {
         if (disposed || contents.isDestroyed() || contents.isLoadingMainFrame() || !selected() || Date.now() >= input.expires)
             return null;
@@ -696,7 +745,7 @@ export function createAssistantSidebarActions(contents, copyCanonicalLink) {
         admitted.phase = action === "move-project" ? "submenu" : action === "copy-link" ? "copy-close" : "action";
         try {
             const expires = Date.now() + 5000;
-            const result = await execute({ op: "act", key: admitted.key, route, id, document: admitted.document, action, ...(text !== undefined ? { text } : {}), expires }, stillSelected);
+            const result = await execute({ op: "act", key: admitted.key, route, id, document: admitted.document, action, ...(text !== undefined ? { text } : {}), ...(action === "archive" && confirmed ? { confirmed: true } : {}), expires }, stillSelected);
             if (result?.status === "refused") {
                 admitted.pending = false;
                 delete admitted.phase;
@@ -731,7 +780,12 @@ export function createAssistantSidebarActions(contents, copyCanonicalLink) {
                 admitted.token = randomUUID();
                 return { outcome: "confirmed", menu: { token: admitted.token, items: [], projectTargets: admitted.projectTargets } };
             }
-            const verified = await poll({ op: "verify", key: admitted.key, route, id, document: admitted.document, expires }, stillSelected, p => p.status === "confirmed" || p.status === "refused");
+            const verified = await poll({ op: "verify", key: admitted.key, route, id, document: admitted.document, expires }, stillSelected, p => p.status === "confirmed" || p.status === "unverified-closed" || p.status === "refused");
+            if (action === "archive" && verified?.status === "unverified-closed" && session === admitted) {
+                terminal = { route, id, archiveUnverified: true };
+                session = null;
+                return archiveUnverified();
+            }
             if (verified?.status === "confirmed" && session === admitted) {
                 terminal = { route, id };
                 session = null;
@@ -814,7 +868,7 @@ export function createAssistantSidebarActions(contents, copyCanonicalLink) {
         if (busy || !stillSelected())
             return refused("sidebar-recovery-unadmitted");
         if (!a)
-            return terminal?.route === route && terminal.id === id ? terminal.copyFailed ? { outcome: "refused", reason: "sidebar-copy-not-performed", menuClosed: true } : { outcome: "confirmed" } : refused("sidebar-recovery-unadmitted");
+            return terminal?.route === route && terminal.id === id ? terminal.archiveUnverified ? archiveUnverified() : terminal.copyFailed ? { outcome: "refused", reason: "sidebar-copy-not-performed", menuClosed: true } : { outcome: "confirmed" } : refused("sidebar-recovery-unadmitted");
         if (a.route !== route || a.id !== id)
             return refused("sidebar-recovery-unadmitted");
         if (!a.pending)
@@ -842,6 +896,11 @@ export function createAssistantSidebarActions(contents, copyCanonicalLink) {
             const restored = probe ? restoredMenu(a, probe) : null;
             if (restored)
                 return restored;
+            if (probe?.status === "unverified-closed" && a.phase === "action") {
+                terminal = { route, id, archiveUnverified: true };
+                session = null;
+                return archiveUnverified();
+            }
             if (probe?.status === "closed" || probe?.status === "confirmed") {
                 const copyFailed = a.phase === "copy-close";
                 terminal = { route, id, ...(copyFailed ? { copyFailed: true } : {}) };

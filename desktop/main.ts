@@ -28,6 +28,7 @@ import { openAssistantAttachmentStaging, assistantAttachmentStagingDiagnostic, t
 import { createAssistantAttachmentSession, type AssistantAttachmentSession, type AssistantAttachmentReceipt, type AssistantAttachmentPresentation } from "./assistant-attachment-session.js";
 import {createAssistantSidebarActions,type AssistantSidebarActionReceipt} from "./assistant-sidebar-actions.js";
 import {createAssistantProjectSources,type AssistantProjectSourceReceipt} from "./assistant-project-sources.js";
+import {createAssistantProjectSourceUpload} from "./assistant-project-source-upload.js";
 import { createAssistantAccountSettings, type InstructionFieldId, type InstructionValues, type InstructionEditorField, type KeyboardChord, type AssistantAccountShortcutReceipt, type AssistantAccountPluginToolReceipt } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions,parseAssistantTranscriptRequest,type AssistantTranscriptTarget,type AssistantTranscriptReceipt } from "./assistant-transcript-actions.js";
 import { installContextMenu } from "./context-menu.js";
@@ -88,7 +89,7 @@ let assistantHumanActionId:string|null=null;
 let assistantAttachmentStaging:AssistantAttachmentStaging|null=null;
 // Account preferences are a separate, non-presented provider document in
 // the existing isolated session. Never replace the conversation document.
-type AccountTextEditor={token:string;label:"Custom Instructions";value:string;maxLength:number;fields?:InstructionEditorField[]};
+type AccountTextEditor={token:string;label:"Custom Instructions"|"Voice dictionary";value:string;maxLength:number;fields?:InstructionEditorField[]};
 const instructionFieldIds=["instructions","nickname","occupation","about"] as const;
 const instructionFieldLabels:Record<InstructionFieldId,string>={instructions:"ChatGPT instructions",nickname:"Nickname",occupation:"Occupation",about:"More about you"};
 type AccountTextReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;editor?:AccountTextEditor;menu?:NonNullable<AssistantNativeMenuReceipt["menu"]>};
@@ -96,22 +97,35 @@ type AccountPrivacyConfirmation={token:string;label:"Improve the model for every
 type AccountPrivacyReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;confirmation?:AccountPrivacyConfirmation;menu?:NonNullable<AssistantNativeMenuReceipt["menu"]>};
 type AccountTextAdapter=ReturnType<typeof createAssistantAccountSettings>&{actText?:(operation:"open"|"save"|"cancel",token:string,id:string|undefined,text:string|InstructionValues|undefined,stillSelected:()=>boolean)=>Promise<AccountTextReceipt>;actPrivacy?:(operation:"prepare"|"confirm"|"cancel",token:string,id:string|undefined,stillSelected:()=>boolean)=>Promise<AccountPrivacyReceipt>};
 type AccountSettingsCloseCause="replaced"|"route-query"|"route-nested"|"route-other"|"render-gone"|"load-failed"|"projection"|"tab-switch"|"conversation-route"|"tab-removed"|"dispose"|"recover"|"menu-receipt"|"other-menu"|"sidebar"|"editor-receipt"|"explicit";
-type PluginToolConfirmation={token:string;app:string;tool:string;from:boolean;to:boolean};
-type AccountSettingsView={closeCause?:AccountSettingsCloseCause;tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number;fields?:Record<InstructionFieldId,number>};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation;shortcutTarget?:{token:string;rows:Array<{id:string;label:string}>};shortcutEditor?:{token:string;label:string};pluginToolTarget?:{token:string;app:string;rows:Array<{id:string;tool:string;from:boolean}>};pluginToolConfirmation?:PluginToolConfirmation};
+type PermissionLevel=0|1|2|3;
+type PluginToolConfirmation={kind?:never;token:string;app:string;tool:string;from:boolean;to:boolean}|{kind:"permission";token:string;app:string;tool:"Permissions";from:PermissionLevel;to:PermissionLevel};
+type PluginToolTargetRow={id:string;tool:string;from:boolean;to?:never}|{id:string;tool:"Permissions";from:PermissionLevel;to:PermissionLevel};
+const permissionLevel=(id:string):PermissionLevel|null=>/^plugin-permission:[0-3]$/u.test(id)?Number(id.slice(-1)) as PermissionLevel:null;
+const narrowerPermission=(from:PermissionLevel,to:PermissionLevel)=>from>0&&to===0||from===3&&to<3;
+type AccountSettingsView={closeCause?:AccountSettingsCloseCause;tabId:string;route:string;view:WebContentsView;adapter:AccountTextAdapter;textTarget?:{token:string;id:string};textEditor?:{token:string;maxLength:number;dictionary?:true;fields?:Record<InstructionFieldId,number>};privacyTarget?:{token:string;from:boolean};privacyConfirmation?:AccountPrivacyConfirmation;shortcutTarget?:{token:string;rows:Array<{id:string;label:string}>};shortcutEditor?:{token:string;label:string};pluginToolTarget?:{token:string;app:string;rows:PluginToolTargetRow[]};pluginToolConfirmation?:PluginToolConfirmation};
 let accountSettingsView:AccountSettingsView|null=null;
 function accountSettingTargets(settings:AccountSettingsView,receipt:AssistantNativeMenuReceipt){
   delete settings.textTarget;delete settings.privacyTarget;delete settings.shortcutTarget;delete settings.pluginToolTarget;
   if(receipt.outcome!=="confirmed"||!receipt.menu)return;
-  const rows=receipt.menu.items.filter(item=>item.id==="custom-instructions"&&item.label==="Custom Instructions"&&item.kind==="dialog"&&item.control==="text"&&!item.disabled);
+  const rows=receipt.menu.items.filter(item=>(item.id==="custom-instructions"&&item.label==="Custom Instructions"||item.id==="voice-dictionary-add"&&item.label==="Voice dictionary")&&item.kind==="dialog"&&item.control==="text"&&!item.disabled);
   if(rows.length===1)settings.textTarget={token:receipt.menu.token,id:rows[0]!.id};
   const privacy=receipt.menu.items.filter(item=>item.id==="model-improvement"&&item.label==="Improve the model for everyone"&&
     item.kind==="choice"&&(item as {control?:string}).control==="privacy-switch"&&typeof item.selected==="boolean"&&!item.disabled);
   if(privacy.length===1)settings.privacyTarget={token:receipt.menu.token,from:privacy[0]!.selected!};
-  const shortcuts=receipt.menu.items.filter(item=>/^keyboard-catalog:\d+$/u.test(item.id)&&item.kind==="dialog"&&item.control==="shortcut"&&!item.disabled);
+  const shortcuts=receipt.menu.items.filter(item=>/^(?:keyboard-catalog:\d+|voice-dictation-shortcut)$/u.test(item.id)&&item.kind==="dialog"&&item.control==="shortcut"&&!item.disabled);
   if(shortcuts.length&&shortcuts.length<=75&&new Set(shortcuts.map(item=>item.id)).size===shortcuts.length)settings.shortcutTarget={token:receipt.menu.token,rows:shortcuts.map(item=>({id:item.id,label:item.label}))};
   const tools=receipt.menu.items.filter(item=>/^plugin-tool:\d+$/u.test(item.id)&&item.kind==="choice"&&item.control==="plugin-tool-switch"&&typeof item.selected==="boolean"&&!item.disabled);
   if(tools.length&&tools.length<=80&&new Set(tools.map(item=>item.id)).size===tools.length&&settings.adapter.allowsPluginRoute(settings.view.webContents.getURL()))
     settings.pluginToolTarget={token:receipt.menu.token,app:receipt.menu.title,rows:tools.map(item=>({id:item.id,tool:item.label,from:item.selected!}))};
+  const permissionRows=receipt.menu.items.filter(item=>permissionLevel(item.id)!==null&&item.kind==="choice"&&typeof item.selected==="boolean");
+  const chosen=permissionRows.filter(item=>item.selected===true),from=chosen.length===1?permissionLevel(chosen[0]!.id):null;
+  if(from!==null&&permissionRows.length===4&&new Set(permissionRows.map(item=>item.id)).size===4&&receipt.menu.title.endsWith(" · Permissions")&&settings.adapter.allowsPluginRoute(settings.view.webContents.getURL())&&settings.view.webContents.getURL().endsWith("/permissions")){
+    const targets:PluginToolTargetRow[]=permissionRows.flatMap(item=>{
+      const to=permissionLevel(item.id)!;
+      return !item.disabled&&item.control==="plugin-permission-choice"&&item.selected===false&&narrowerPermission(from,to)?[{id:item.id,tool:"Permissions" as const,from,to}]:[];
+    });
+    if(targets.length)settings.pluginToolTarget={token:receipt.menu.token,app:receipt.menu.title.slice(0,-" · Permissions".length),rows:targets};
+  }
 }
 function accountSettingsRoute(value:string){
   try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80}|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname);}catch{return false;}
@@ -1349,17 +1363,21 @@ ipcMain.handle("equinox-shell:assistant-project-sources",async(event,value:unkno
   const {tabId,route,id:projectId,operation,token}=value as Record<string,unknown>;
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
   const shape=operation==="recover"?Object.keys(value).length===4&&token===undefined:
-    (operation==="open"||operation==="close")&&Object.keys(value).length===5&&typeof token==="string"&&token.length>0&&token.length<=256;
+    (operation==="open"||operation==="close"||operation==="choose-files"||operation==="upload-files"||operation==="cancel-files")&&Object.keys(value).length===5&&typeof token==="string"&&token.length>0&&token.length<=256;
+  const requiresIdle=operation==="open"||operation==="choose-files"||operation==="upload-files";
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
-    !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!view.assistantProvider.hasProjectMenu()&&!tab.transcriptSession&&
+    !tab.worker&&!tab.actionUncertain&&(!requiresIdle||!tab.providerDraftPresent&&!tab.working)&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!view.assistantProvider.hasProjectMenu()&&!tab.transcriptSession&&
     !view.assistantProvider.hasNativeMenu()&&assistantBounds===null&&!view.isProviderPresented()&&typeof route==="string"&&restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route);
   if(!shape||!compatible()||!id||!tab||!view||typeof route!=="string"||typeof projectId!=="string"||!/^project:g-p-[a-f0-9]{32}$/u.test(projectId)||
     (/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(route)?.[1]!==projectId.slice(8))||assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)return refuse("project-source-stale");
   const prior=tab.readyEvidence;
+  if((operation==="choose-files"||operation==="upload-files")&&(tab.providerDraftPresent||tab.working))return refuse("project-source-draft");
   if(operation==="open"){
     if(tab.providerDraftPresent||tab.working||tab.projectSources?.isOpen()||!prior||prior.token!==token||prior.route!==route||prior.working||prior.projectSource?.id!==projectId)return refuse("project-source-stale");
-    tab.projectSources??=createAssistantProjectSources(view.contents);
+    const parent=window,staging=assistantAttachmentStaging;
+    tab.projectSources??=createAssistantProjectSources(view.contents,process.platform==="darwin"&&parent&&staging?
+      (exactRoute,checkAdmission)=>createAssistantProjectSourceUpload({parent,contents:view.contents,staging,route:exactRoute,checkAdmission,language:language==="tr"?"tr":"en"}):undefined);
   }
   const source=tab.projectSources;if(!source)return refuse("project-source-unavailable");
   assistantHumanActionId=id;
@@ -1372,6 +1390,9 @@ ipcMain.handle("equinox-shell:assistant-project-sources",async(event,value:unkno
     }
     if(operation==="recover")return source.recover(route,projectId,compatible);
     if(operation==="close"&&typeof token==="string")return source.close(route,projectId,token,compatible);
+    if(operation==="choose-files"&&typeof token==="string")return source.chooseFiles(route,projectId,token,compatible);
+    if(operation==="upload-files"&&typeof token==="string")return source.uploadFiles(route,projectId,token,compatible);
+    if(operation==="cancel-files"&&typeof token==="string")return source.cancelFiles(route,projectId,token,compatible);
     return refuse("project-source-unavailable");
   },refuse("composer_busy"));}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });
@@ -1432,7 +1453,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
     if(!compatible())return refuse("selection_changed");
     if((accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor||accountSettingsView?.pluginToolConfirmation)&&!(kind==="account"&&operation==="recover"))return refuse("account-setting-confirmation-active");
     if(kind==="account"){
-      if(operation==="query"||operation==="select"&&(optionId==="custom-instructions"||optionId==="model-improvement"||typeof optionId==="string"&&/^(?:keyboard-catalog|plugin-tool):\d+$/u.test(optionId)))return refuse("account-settings-unavailable");
+      if(operation==="query"||operation==="select"&&(optionId==="custom-instructions"||optionId==="voice-dictionary-add"||optionId==="model-improvement"||typeof optionId==="string"&&/^(?:(?:keyboard-catalog|plugin-tool):\d+|voice-dictation-shortcut|plugin-permission:[0-3])$/u.test(optionId)))return refuse("account-settings-unavailable");
       if(operation==="recover"){if(accountSettingsView?.tabId===id&&accountSettingsView.route===route)closeAccountSettingsView("recover");return {outcome:"confirmed"} as AssistantNativeMenuReceipt;}
       const settings=operation==="open"?await openAccountSettingsView(id!,view,route):accountSettingsView;
       if(!settings||settings.tabId!==id||settings.route!==route||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
@@ -1461,13 +1482,14 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
 ipcMain.handle("equinox-shell:assistant-sidebar-action",async(event,value:unknown):Promise<AssistantSidebarActionReceipt>=>{
   const refuse=(reason:string):AssistantSidebarActionReceipt=>({outcome:"refused",reason});
   if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value))return refuse("sidebar-unavailable");
-  const input=value as Record<string,unknown>,{tabId,route,operation,id:rowId,token,action,text,projectId}=input;
+  const input=value as Record<string,unknown>,{tabId,route,operation,id:rowId,token,action,text,projectId,confirmed}=input;
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
   const bounded=(v:unknown,limit:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=limit&&!/[\u0000-\u001f\u007f]/u.test(v);
   const shape=operation==="open"||operation==="recover"?Object.keys(input).length===4&&token===undefined&&action===undefined&&text===undefined:
     operation==="close"?Object.keys(input).length===5&&bounded(token,256)&&action===undefined&&text===undefined:
     operation==="move-project"?Object.keys(input).length===6&&bounded(token,256)&&typeof projectId==="string"&&/^project:g-p-[a-f0-9]{32}$/u.test(projectId)&&action===undefined&&text===undefined:
-    operation==="act"&&bounded(token,256)?(action==="pin"||action==="unpin"||action==="move-project"||action==="copy-link")&&Object.keys(input).length===6&&text===undefined||action==="rename"&&Object.keys(input).length===7&&bounded(text,200)&&text.trim()===text:false;
+    operation==="act"&&bounded(token,256)?(action==="pin"||action==="unpin"||action==="move-project"||action==="copy-link")&&Object.keys(input).length===6&&text===undefined||action==="rename"&&Object.keys(input).length===7&&bounded(text,200)&&text.trim()===text||
+      action==="archive"&&Object.keys(input).length===7&&confirmed===true&&text===undefined&&projectId===undefined:false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     id&&tabId===id&&selectedAssistantTab===id&&epoch===assistantSelectionEpoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
     !tab.worker&&!tab.actionUncertain&&!tab.transcriptSession&&!tab.attachmentSession?.hasState()&&!tab.projectSources?.isOpen()&&!view.assistantProvider.hasProjectMenu()&&assistantBounds===null&&!view.isProviderPresented()&&
@@ -1490,6 +1512,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action",async(event,value:unknow
     if(typeof token!=="string")return refuse("sidebar-token-unavailable");
     if(operation==="close")return sidebar.close(route,token,rowId,compatible);
     if(operation==="move-project"&&typeof projectId==="string")return sidebar.moveProject(route,token,rowId,projectId,compatible);
+    if(operation==="act"&&action==="archive"&&confirmed===true)return sidebar.act(route,token,rowId,action,compatible,undefined,true);
     if(operation==="act"&&(action==="pin"||action==="unpin"||action==="rename"||action==="move-project"||action==="copy-link"))return sidebar.act(route,token,rowId,action,compatible,typeof text==="string"?text:undefined);
     return refuse("sidebar-action-unavailable");
   },refuse("composer_busy"));}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
@@ -1705,7 +1728,7 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
   const fieldValues=(v:unknown):v is InstructionValues=>Boolean(v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===4&&instructionFieldIds.every(id=>{
     const value=(v as Record<string,unknown>)[id];return Object.hasOwn(v,id)&&typeof value==="string"&&value.length<=8192&&!value.includes("\0");
   }));
-  const shape=operation==="open"?Object.keys(input).length===5&&fieldId==="custom-instructions"&&text===undefined:
+  const shape=operation==="open"?Object.keys(input).length===5&&(fieldId==="custom-instructions"||fieldId==="voice-dictionary-add")&&text===undefined:
     operation==="cancel"?Object.keys(input).length===4&&fieldId===undefined&&text===undefined:
     operation==="save"?Object.keys(input).length===5&&fieldId===undefined&&(typeof text==="string"&&text.length<=8192&&!!text.trim()&&!text.includes("\0")||fieldValues(text)):false;
   // Keep precisely the same owner and mutation fences, but return only a
@@ -1733,7 +1756,7 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
   if(initialGate)return refuse(`account-text-selection-changed-entry-${initialGate}`);
   if(!settings||!view||!tabIdNow||typeof token!=="string")return refuse("account-text-selection-changed-entry-owner");
   if(operation==="open"?(!!settings.textEditor||settings.textTarget?.token!==token||settings.textTarget.id!==fieldId):
-    settings.textEditor?.token!==token||operation==="save"&&(settings.textEditor.fields?!fieldValues(text)||instructionFieldIds.some(id=>text[id].length>settings.textEditor!.fields![id]):typeof text!=="string"||text.length>settings.textEditor.maxLength))
+    settings.textEditor?.token!==token||operation==="save"&&(settings.textEditor.fields?!fieldValues(text)||instructionFieldIds.some(id=>text[id].length>settings.textEditor!.fields![id]):typeof text!=="string"||text.length>settings.textEditor.maxLength||settings.textEditor.dictionary&&(text!==text.trim()||/[\u0000-\u001f\u007f]/u.test(text))))
     return refuse("account-text-token-changed");
   assistantHumanActionId=tabIdNow;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
@@ -1742,10 +1765,16 @@ ipcMain.handle("equinox-shell:assistant-account-text",async(event,value:unknown)
     const result=await settings.adapter.actText!(operation as "open"|"save"|"cancel",token,typeof fieldId==="string"?fieldId:undefined,typeof text==="string"||fieldValues(text)?text:undefined,compatible)
       .catch(():AccountTextReceipt=>({outcome:"uncertain",reason:"account-text-unavailable"}));
     const receiptGate=ownershipGate();if(receiptGate){if(accountSettingsView===settings)closeAccountSettingsView();return {outcome:"uncertain",reason:`account-text-selection-changed-receipt-${receiptGate}`} as AccountTextReceipt;}
-    if(result.outcome==="confirmed"&&operation==="open"&&result.editor&&bounded(result.editor.token,256)&&result.editor.label==="Custom Instructions"&&
+    if(result.outcome==="confirmed"&&operation==="open"&&result.editor&&bounded(result.editor.token,256)&&result.editor.label===(fieldId==="voice-dictionary-add"?"Voice dictionary":"Custom Instructions")&&
       Number.isInteger(result.editor.maxLength)&&result.editor.maxLength>0&&result.editor.maxLength<=8192&&typeof result.editor.value==="string"&&
       result.editor.value.length<=result.editor.maxLength&&!result.editor.value.includes("\0")){
       const observed=result.editor,fields=observed.fields;
+      if(fieldId==="voice-dictionary-add"){
+        if(observed.label!=="Voice dictionary"||observed.value!==""||observed.maxLength!==100||fields!==undefined){closeAccountSettingsView();return refuse("account-text-unverified");}
+        settings.textEditor={token:observed.token,maxLength:100,dictionary:true};
+        return{outcome:"confirmed",editor:{token:observed.token,label:"Voice dictionary",value:"",maxLength:100}};
+      }
+
       if(fields!==undefined){
         if(!Array.isArray(fields)||fields.length!==4||!instructionFieldIds.every(id=>fields.filter(field=>field?.id===id&&field.label===instructionFieldLabels[id]&&typeof field.value==="string"&&Number.isInteger(field.maxLength)&&field.maxLength>0&&field.maxLength<=8192&&field.value.length<=field.maxLength&&!field.value.includes("\0")).length===1)){
           closeAccountSettingsView();return refuse("account-text-unverified");
@@ -1786,7 +1815,7 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut",async(event,value:unkn
       (/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c.key)||c.key===" "||/^(?:ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-9]|2[0-4]))$/u.test(c.key))&&
       /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|Space|F(?:[1-9]|1[0-9]|2[0-4])|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|NumpadAdd|NumpadSubtract|NumpadMultiply|NumpadDivide|NumpadDecimal|NumpadEnter)$/u.test(c.code);
   };
-  const shape=operation==="open"?Object.keys(input).length===5&&typeof fieldId==="string"&&/^keyboard-catalog:\d+$/u.test(fieldId)&&chord===undefined:
+  const shape=operation==="open"?Object.keys(input).length===5&&typeof fieldId==="string"&&/^(?:keyboard-catalog:\d+|voice-dictation-shortcut)$/u.test(fieldId)&&chord===undefined:
     operation==="cancel"?Object.keys(input).length===4&&fieldId===undefined&&chord===undefined:
     operation==="apply"?Object.keys(input).length===5&&fieldId===undefined&&validChord(chord):false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&tabIdNow&&tabId===tabIdNow&&selectedAssistantTab===tabIdNow&&epoch===assistantSelectionEpoch&&embeddedChat===view&&assistantTabs.get(tabIdNow)===tab&&
@@ -1815,14 +1844,14 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut",async(event,value:unkn
 });
 // Human confirmation for one exact tool availability setting in an
 // already verified connected-app detail. No generic agent action or
-// provider permission/disconnect is accepted on this channel.
+// broadening or disconnect is accepted on this channel.
 ipcMain.handle("equinox-shell:assistant-account-plugin-tool",async(event,value:unknown):Promise<AssistantAccountPluginToolReceipt>=>{
   const refuse=(reason:string):AssistantAccountPluginToolReceipt=>({outcome:"refused",reason});
   if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value))return refuse("account-plugin-tool-unavailable");
   const input=value as Record<string,unknown>,{tabId,route,operation,token,id:fieldId}=input;
   const tabIdNow=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=tabIdNow?assistantTabs.get(tabIdNow):null,settings=accountSettingsView;
   const bounded=(v:unknown,limit:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=limit&&!/[\u0000-\u001f\u007f]/u.test(v);
-  const shape=operation==="prepare"?Object.keys(input).length===5&&typeof fieldId==="string"&&/^plugin-tool:\d+$/u.test(fieldId):
+  const shape=operation==="prepare"?Object.keys(input).length===5&&typeof fieldId==="string"&&/^(?:plugin-tool:\d+|plugin-permission:[0-3])$/u.test(fieldId):
     operation==="confirm"||operation==="cancel"?Object.keys(input).length===4&&fieldId===undefined:false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
     tabIdNow&&tabId===tabIdNow&&selectedAssistantTab===tabIdNow&&epoch===assistantSelectionEpoch&&embeddedChat===view&&assistantTabs.get(tabIdNow)===tab&&
@@ -1839,14 +1868,19 @@ ipcMain.handle("equinox-shell:assistant-account-plugin-tool",async(event,value:u
     delete settings.textTarget;delete settings.privacyTarget;delete settings.shortcutTarget;delete settings.pluginToolTarget;delete settings.pluginToolConfirmation;
     const result=await settings.adapter.actPluginTool(operation as "prepare"|"confirm"|"cancel",token,typeof fieldId==="string"?fieldId:undefined,compatible).catch(():AssistantAccountPluginToolReceipt=>({outcome:"uncertain",reason:"account-plugin-tool-unavailable"}));
     if(!compatible()){if(accountSettingsView===settings)closeAccountSettingsView();return{outcome:"uncertain",reason:"account-plugin-tool-selection-changed"} as AssistantAccountPluginToolReceipt;}
-    if(result.outcome==="confirmed"&&operation==="prepare"&&target&&row&&result.confirmation&&bounded(result.confirmation.token,256)&&result.confirmation.token!==token&&
-      result.confirmation.app===target.app&&result.confirmation.tool===row.tool&&result.confirmation.from===row.from&&result.confirmation.to===!row.from){
-      const next:PluginToolConfirmation={token:result.confirmation.token,app:target.app,tool:row.tool,from:row.from,to:!row.from};
-      settings.pluginToolConfirmation=next;return{outcome:"confirmed",confirmation:next} as AssistantAccountPluginToolReceipt;
+    if(result.outcome==="confirmed"&&operation==="prepare"&&target&&row&&result.confirmation&&bounded(result.confirmation.token,256)&&result.confirmation.token!==token&&result.confirmation.app===target.app&&result.confirmation.tool===row.tool){
+      const observed=result.confirmation;
+      let next:PluginToolConfirmation|null=null;
+      if(typeof row.from==="number"&&typeof row.to==="number"&&observed.kind==="permission"&&observed.from===row.from&&observed.to===row.to&&narrowerPermission(row.from,row.to))
+        next={kind:"permission",token:observed.token,app:target.app,tool:"Permissions",from:row.from,to:row.to};
+      else if(typeof row.from==="boolean"&&observed.kind===undefined&&observed.from===row.from&&observed.to===!row.from)
+        next={token:observed.token,app:target.app,tool:row.tool,from:row.from,to:!row.from};
+      if(next){settings.pluginToolConfirmation=next;return{outcome:"confirmed",confirmation:next} as AssistantAccountPluginToolReceipt;}
     }
     if(result.outcome==="confirmed"&&operation!=="prepare"&&!result.confirmation){
-      const rows=result.menu?.items.filter(item=>/^plugin-tool:\d+$/u.test(item.id)&&item.label===confirmation?.tool&&item.kind==="choice"&&typeof item.selected==="boolean");
-      const verified=operation==="cancel"||confirmation&&result.menu&&result.menu.title===confirmation.app&&result.menu.token!==token&&rows?.length===1&&rows[0]!.selected===confirmation.to;
+      const rows=result.menu?.items.filter(item=>confirmation?.kind==="permission"?item.id===`plugin-permission:${confirmation.to}`&&item.kind==="choice"&&item.selected===true:
+        /^plugin-tool:\d+$/u.test(item.id)&&item.label===confirmation?.tool&&item.kind==="choice"&&typeof item.selected==="boolean");
+      const verified=operation==="cancel"||confirmation&&result.menu&&result.menu.title===(confirmation.kind==="permission"?confirmation.app+" · Permissions":confirmation.app)&&result.menu.token!==token&&rows?.length===1&&rows[0]!.selected===(confirmation.kind==="permission"?true:confirmation.to);
       if(verified){if(result.menu)accountSettingTargets(settings,result);else closeAccountSettingsView();return{outcome:"confirmed",...(result.menu?{menu:result.menu}:{})} as AssistantAccountPluginToolReceipt;}
     }
     closeAccountSettingsView();return{outcome:result.outcome==="refused"?"refused":"uncertain",reason:"account-plugin-tool-unverified"} as AssistantAccountPluginToolReceipt;

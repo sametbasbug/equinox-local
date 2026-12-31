@@ -474,6 +474,43 @@ function transcriptOperation(input) {
     };
     const controlAvailable = (node, group) => visible(node) || hoverAction(node, group);
     let controlsFailure = "message-controls-unavailable";
+    const rootNames = (kind) => kind === "more" ? ["Diğer işlemler", "Other actions", "More actions"] : ["Geri bildirim", "Feedback"];
+    const rootAnchorGate = (node, kind) => {
+        if (input.target.role !== "assistant" || !ownerLive())
+            return "owner";
+        const group = assistantActionGroup(node);
+        if (!group)
+            return "group";
+        if (!controlAvailable(node, group))
+            return "geometry";
+        if (!enabled(node))
+            return "disabled";
+        if (!localButton(node))
+            return "local";
+        if (!equal(node, rootNames(kind)))
+            return "label";
+        if (node.getAttribute("aria-haspopup") !== "menu")
+            return "popup";
+        if (!node.id)
+            return "id-missing";
+        if (uniqueId(node.id) !== node)
+            return "id-conflict";
+        return null;
+    };
+    const closedAnchorGate = (node) => {
+        if (node.getAttribute("aria-expanded") !== "false")
+            return node.hasAttribute("aria-expanded") ? "expanded-other" : "expanded-missing";
+        if (node.getAttribute("data-state") !== "closed")
+            return node.hasAttribute("data-state") ? "state-other" : "state-missing";
+        if (node.hasAttribute("aria-controls")) {
+            const id = node.getAttribute("aria-controls");
+            if (!id)
+                return "closed-controls-empty";
+            return uniqueId(id) ? "closed-controls-present" : "closed-controls-unresolved";
+        }
+        return null;
+    };
+    let controlsDiagnostic;
     const controls = () => {
         const buttons = bounded(root, 'button', 128);
         if (!buttons) {
@@ -482,7 +519,17 @@ function transcriptOperation(input) {
         }
         const rows = [];
         let semantic = 0, owned = 0, geometry = 0, labels = 0;
+        const diagnostics = { more: [], feedback: [] };
         for (const node of buttons) {
+            if (input.target.role === "assistant" && node instanceof HTMLButtonElement) {
+                for (const kind of ["more", "feedback"]) {
+                    if (!rootNames(kind).includes(node.getAttribute("aria-label") ?? "") && !rootNames(kind).includes(label(node)))
+                        continue;
+                    const gate = !semanticActionName(node) ? "semantic" : rootAnchorGate(node, kind) ?? closedAnchorGate(node) ?? "ready";
+                    if (diagnostics[kind].length < 9)
+                        diagnostics[kind].push(gate);
+                }
+            }
             if (!(node instanceof HTMLButtonElement) || !semanticActionName(node))
                 continue;
             semantic++;
@@ -511,24 +558,29 @@ function transcriptOperation(input) {
                     id = "copy";
                     kind = "copy";
                 }
-                else if (rootAnchor(node, "feedback") && closedAnchor(node)) {
+                else if (equal(node, rootNames("feedback"))) {
                     id = "feedback";
-                    kind = "feedback";
+                    if (!rootAnchorGate(node, "feedback") && !closedAnchorGate(node))
+                        kind = "feedback";
                 }
                 else if (equal(node, ["Sesli oku", "Read aloud"]))
                     id = "read-aloud";
                 else if (equal(node, ["Paylaş", "Share"]))
                     id = "share";
-                else if (rootAnchor(node, "more") && closedAnchor(node)) {
+                else if (equal(node, rootNames("more"))) {
                     id = "more";
-                    kind = "more";
+                    if (!rootAnchorGate(node, "more") && !closedAnchorGate(node))
+                        kind = "more";
                 }
             }
             if (id) {
                 labels++;
-                rows.push({ item: { id, label: label(node), kind, disabled: kind === "unavailable" }, button: node });
+                const detail = kind === "unavailable" && (id === "more" || id === "feedback") ? rootAnchorGate(node, id) ?? closedAnchorGate(node) : null;
+                rows.push({ item: { id, label: label(node), kind, disabled: kind === "unavailable", ...(detail ? { detail: "transcript-menu-" + detail } : {}) }, button: node });
             }
         }
+        controlsDiagnostic = input.target.role === "assistant" && ["more", "feedback"].some(kind => diagnostics[kind].length !== 1 || diagnostics[kind][0] !== "ready") ?
+            ["more", "feedback"].map(kind => kind + "=" + (diagnostics[kind].join(",") || "absent")).join("; ") : undefined;
         if (new Set(rows.map(r => r.item.id)).size !== rows.length) {
             controlsFailure = "message-controls-duplicate";
             return null;
@@ -537,12 +589,8 @@ function transcriptOperation(input) {
             controlsFailure = !buttons.length ? "message-controls-none" : !semantic ? "message-controls-label-unverified" : !owned ? "message-controls-owner-unverified" : !geometry ? "message-controls-hidden-or-disabled" : !labels ? "message-controls-action-unverified" : "message-controls-unavailable";
         return rows;
     };
-    const closedAnchor = (node) => node.getAttribute("aria-expanded") === "false" && node.getAttribute("data-state") === "closed" && !node.hasAttribute("aria-controls");
-    const rootAnchor = (node, kind) => {
-        const group = assistantActionGroup(node);
-        return input.target.role === "assistant" && ownerLive() && !!group && controlAvailable(node, group) && enabled(node) && localButton(node) && equal(node, kind === "more" ? ["Diğer işlemler", "Other actions", "More actions"] : ["Geri bildirim", "Feedback"]) &&
-            node.getAttribute("aria-haspopup") === "menu" && uniqueId(node.id) === node;
-    };
+    const closedAnchor = (node) => closedAnchorGate(node) === null;
+    const rootAnchor = (node, kind) => rootAnchorGate(node, kind) === null;
     if (input.operation === "read") {
         if (world.__equinoxTranscriptActionState?.owner === input.owner && world.__equinoxTranscriptActionState.phase !== "menu" && world.__equinoxTranscriptActionState.token !== input.token)
             return refuse("transcript-action-in-progress");
@@ -556,7 +604,7 @@ function transcriptOperation(input) {
             return refuse("transcript-token-retired");
         delete world.__equinoxTranscriptTerminal;
         world.__equinoxTranscriptActionState = { owner: input.owner, token: input.token, target: input.target, root, transcript, rows, phase: "menu" };
-        return { status: "ready", items: rows.map(r => r.item) };
+        return { status: "ready", items: rows.map(r => r.item), ...(controlsDiagnostic ? { diagnostic: controlsDiagnostic } : {}) };
     }
     const state = world.__equinoxTranscriptActionState;
     if (!state || state.owner !== input.owner || state.token !== input.token || state.root !== root || state.transcript !== transcript || JSON.stringify(state.target) !== JSON.stringify(input.target))
@@ -1067,7 +1115,7 @@ export function createAssistantTranscriptActions(contents) {
             return refuse(result.reason ?? "transcript-menu-unavailable");
         current = session;
         copyTerminal = null;
-        return { outcome: "confirmed", menu: { token, title: target.role === "user" ? "Message actions" : "Response actions", kind: target.role === "user" ? "message" : "response", items: result.items } };
+        return { outcome: "confirmed", menu: { token, title: target.role === "user" ? "Message actions" : "Response actions", kind: target.role === "user" ? "message" : "response", items: result.items, ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}) } };
     });
     const titleFor = (phase) => phase === "more" ? "Other actions" : phase === "feedback" ? "Feedback" : "Fork conversation";
     const open = async (token, phase) => run(async () => {
@@ -1293,7 +1341,7 @@ export function createAssistantTranscriptActions(contents) {
         if (session.phase === "editing" && typeof proof.text === "string")
             return { outcome: "confirmed", editor: { token, text: proof.text, maxLength: MAX_DRAFT, canSubmit: proof.canSubmit === true } };
         if (session.phase === "menu" && proof.items)
-            return { outcome: "confirmed", menu: { token, title: session.target.role === "user" ? "Message actions" : "Response actions", kind: session.target.role === "user" ? "message" : "response", items: proof.items } };
+            return { outcome: "confirmed", menu: { token, title: session.target.role === "user" ? "Message actions" : "Response actions", kind: session.target.role === "user" ? "message" : "response", items: proof.items, ...(proof.diagnostic ? { diagnostic: proof.diagnostic } : {}) } };
         if ((session.phase === "more" || session.phase === "feedback" || session.phase === "fork") && proof.menuKind === session.phase && proof.items)
             return { outcome: "confirmed", menu: { token, title: titleFor(session.phase), kind: session.phase, items: proof.items } };
         return uncertain("transcript-recovery-unverified");
