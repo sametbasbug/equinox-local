@@ -10,6 +10,12 @@ export function localeForLanguage(language:unknown):"tr-TR"|"en-US" {
 }
 
 const TR_UI = Object.freeze({
+  "Open ChatGPT account controls": "ChatGPT hesap kontrollerini aç",
+  "Open account controls": "Hesap kontrollerini aç",
+  "Manage your account using ChatGPT’s own controls.": "Hesabını ChatGPT’nin kendi kontrollerinden yönet.",
+  "The requested conversation may already be open. Inspect the current ChatGPT view before continuing. The navigation will not be replayed.": "İstediğin sohbet zaten açılmış olabilir. Devam etmeden önce mevcut ChatGPT görünümünü kontrol et. Gezinme işlemi tekrarlanmaz.",
+  "Use Try again to reload the current view, not to repeat the action.": "İşlemi tekrarlamak yerine mevcut görünümü yeniden yüklemek için Tekrar dene'yi kullan.",
+  "Inspect the current conversation before continuing. Navigation will not be repeated.": "Devam etmeden önce mevcut sohbeti kontrol et. Gezinme işlemi tekrarlanmaz.",
   "Open the requested controls directly in ChatGPT.": "İstediğin kontrolleri doğrudan ChatGPT’de aç.",
   "Choose the available thinking options in ChatGPT.": "ChatGPT’de kullanılabilir düşünme seçeneklerini seç.",
   "Find displayed chats": "Sohbetlerde bul",

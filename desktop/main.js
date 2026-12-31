@@ -1306,8 +1306,8 @@ ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value, expectedTabI
 const presentationUnavailable = (status, reason) => ({
     status, reason, route: null, token: null, title: "ChatGPT", working: false, canSend: false, canStop: false, messages: [], conversations: [],
 });
-ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = true) => {
-    if (!trustedSender(event) || quitting || typeof active !== "boolean")
+ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = true, readinessOnly = false) => {
+    if (!trustedSender(event) || quitting || typeof active !== "boolean" || typeof readinessOnly !== "boolean")
         throw new Error("Untrusted Assistant presentation.");
     if (!active) {
         setAssistantProjectionActive(false);
@@ -1329,7 +1329,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         return null;
     const snapshot = tab.worker ? presentationUnavailable("provider", "worker") :
         tab.loadState === "failed" || tab.loadState === "offline" ? presentationUnavailable("provider", "load_failed") :
-            await view.assistantProvider.snapshot().catch(() => presentationUnavailable("provider", "unavailable"));
+            await view.assistantProvider.snapshot({ readinessOnly }).catch(() => presentationUnavailable("provider", "unavailable"));
     const stillCurrent = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && !window?.isMinimized() && window?.isVisible() &&
         epoch === assistantSelectionEpoch && selectedAssistantTab === id && embeddedChat === view && assistantTabs.get(id) === tab);
     if (!stillCurrent())

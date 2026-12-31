@@ -1065,8 +1065,8 @@ ipcMain.handle("equinox-shell:embedded-chat-layout", (event, value: unknown, exp
 const presentationUnavailable=(status:AssistantProviderSnapshot["status"],reason:string):AssistantProviderSnapshot=>({
   status,reason,route:null,token:null,title:"ChatGPT",working:false,canSend:false,canStop:false,messages:[],conversations:[],
 });
-ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknown=true)=>{
-  if(!trustedSender(event)||quitting||typeof active!=="boolean")throw new Error("Untrusted Assistant presentation.");
+ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknown=true,readinessOnly:unknown=false)=>{
+  if(!trustedSender(event)||quitting||typeof active!=="boolean"||typeof readinessOnly!=="boolean")throw new Error("Untrusted Assistant presentation.");
   if(!active){setAssistantProjectionActive(false);return null;}
   if(!window?.isVisible()||window.isMinimized())return null;
   setAssistantProjectionActive(true);
@@ -1079,7 +1079,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
   if(!tab||tab.view!==view)return null;
   const snapshot=tab.worker?presentationUnavailable("provider","worker"):
     tab.loadState==="failed"||tab.loadState==="offline"?presentationUnavailable("provider","load_failed"):
-    await view.assistantProvider.snapshot().catch(()=>presentationUnavailable("provider","unavailable"));
+    await view.assistantProvider.snapshot({readinessOnly}).catch(()=>presentationUnavailable("provider","unavailable"));
   const stillCurrent=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&!window?.isMinimized()&&window?.isVisible()&&
     epoch===assistantSelectionEpoch&&selectedAssistantTab===id&&embeddedChat===view&&assistantTabs.get(id)===tab);
   if(!stillCurrent())return null;
