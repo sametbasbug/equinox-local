@@ -71,8 +71,10 @@ function pageSettings(input) {
     const state = world.__equinoxNativeAccountSettings;
     if (input.document && state.document !== input.document)
         return refuse("document-changed");
-    const activePopups = shown(document, '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
+    const livePopups = () => shown(document, '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
+    const activePopups = livePopups();
     const popupFor = (node) => {
+        const activePopups = livePopups();
         const expanded = node.getAttribute("aria-expanded"), kind = node.getAttribute("aria-haspopup"), id = node.id;
         const ids = (value) => (value || "").split(/\s+/u).filter(Boolean);
         const exactId = (value) => Boolean(value && value.length <= 160 && document.querySelectorAll('#' + CSS.escape(value)).length === 1);
@@ -518,7 +520,7 @@ function pageSettings(input) {
         // exactly once, then observe rather than guessing a second action.
         const dispatch = node.getAttribute("aria-haspopup") === "dialog" || node instanceof HTMLButtonElement && !node.hasAttribute("data-state") ? "click" : "key";
         node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || disabled(node) || node.getAttribute("aria-expanded") === "true")
+        if (!localAction(node) || !visible(node) || disabled(node) || livePopups().length || node.getAttribute("aria-expanded") === "true")
             return refuse("control-unavailable");
         state.drop = { node, heading, label: row.item.label, route, category, page: 0, opened: false, dispatch };
         if (dispatch === "click")
