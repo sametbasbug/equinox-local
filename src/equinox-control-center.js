@@ -1471,9 +1471,35 @@ function freshAccountTextMenu(menu, oldToken) {
     return menu && typeof menu.token === "string" && !!menu.token && menu.token.length <= 256 && menu.token !== oldToken &&
         typeof menu.title === "string" && Array.isArray(menu.items) && menu.items.length <= 100 && menu.items.every(item => typeof item.id === "string" && typeof item.label === "string") ? menu : null;
 }
+async function recoverAssistantAccountText(menu, restoreFocus = true) {
+    if (!sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy)
+        return false;
+    menu.accountTextRecovery = true;
+    menu.busy = true;
+    delete menu.menu;
+    renderAssistantMenu();
+    renderAssistantPresentation();
+    let receipt;
+    try {
+        receipt = await window.equinoxShell?.assistantNativeMenu?.({ tabId: menu.tabId, route: menu.route, kind: "account", operation: "recover" });
+    }
+    catch { /* A missing recovery receipt does not establish closure. */ }
+    if (!sameAssistantMenu(menu))
+        return false;
+    menu.busy = false;
+    if (receipt?.outcome === "confirmed" && !receipt.menu) {
+        forgetAssistantMenu(restoreFocus, true);
+        invalidateAssistantPresentation(true);
+        return true;
+    }
+    menu.notice = "The settings editor could not be released. Retry recovery before continuing. No save will be repeated.";
+    renderAssistantMenu(true);
+    renderAssistantPresentation();
+    return false;
+}
 async function invokeAssistantAccountText(menu, operation, restoreFocus = true) {
     const bridge = window.equinoxShell;
-    if (!bridge?.assistantAccountText || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy)
+    if (!bridge?.assistantAccountText || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.accountTextRecovery)
         return false;
     const editor = menu.editor, token = operation === "open" ? menu.menu?.token : editor?.token;
     if (!token || operation === "open" && (editor || !menu.menu?.items.some(isCustomInstructionsItem)))
@@ -1499,6 +1525,8 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
     if (!sameAssistantMenu(menu))
         return false;
     menu.busy = false;
+    if (!receipt || typeof receipt !== "object")
+        receipt = { outcome: "uncertain" };
     const observed = receipt.editor;
     if (receipt.outcome === "confirmed" && operation === "open" && observed && typeof observed.token === "string" && observed.token !== token && observed.token.length > 0 && observed.token.length <= 256 &&
         observed.label === "Custom Instructions" && typeof observed.value === "string" && Number.isInteger(observed.maxLength) && observed.maxLength > 0 && observed.maxLength <= 8192 &&
@@ -1540,11 +1568,17 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
         renderAssistantPresentation();
         return false;
     }
-    assistantNativeNotice = "Custom instructions could not be opened.";
-    forgetAssistantMenu(restoreFocus, true);
-    invalidateAssistantPresentation(true);
-    showToast(assistantNativeNotice);
-    return false;
+    // Opening may have happened even if its reply was lost. Release only
+    // this exact hidden settings owner, and retain the recovery panel until
+    // a confirmed receipt establishes that it is no longer active.
+    menu.notice = "Custom instructions could not be opened.";
+    const released = await recoverAssistantAccountText(menu, restoreFocus);
+    if (released) {
+        assistantNativeNotice = "Custom instructions could not be opened.";
+        showToast(assistantNativeNotice);
+        renderAssistantPresentation();
+    }
+    return released;
 }
 function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     const popup = $("assistant-native-menu"), menu = assistantMenuState, account = menu?.kind === "account";
@@ -1587,7 +1621,11 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     popup.setAttribute("aria-busy", String(menu.busy));
     $("assistant-native-menu-close").disabled = menu.busy;
     const tokenlessFailure = menu.failed === true && !menu.menu?.token && !account;
-    $("assistant-native-menu-recovery-controls").hidden = !tokenlessFailure;
+    const accountRecovery = account && menu.accountTextRecovery === true;
+    $("assistant-native-menu-recovery-controls").hidden = !tokenlessFailure && !accountRecovery;
+    setText("assistant-native-menu-recover", accountRecovery ? "Retry recovery" : "Recover menu");
+    $("assistant-native-menu-reopen").hidden = accountRecovery;
+    $("assistant-native-menu-dismiss").hidden = accountRecovery;
     $("assistant-native-menu-recover").disabled = menu.busy;
     $("assistant-native-menu-reopen").disabled = menu.busy;
     $("assistant-native-menu-dismiss").disabled = menu.busy;
@@ -1810,24 +1848,11 @@ async function dismissAssistantMenu(restoreFocus = true) {
         return true;
     if (menu.busy)
         return false;
+    if (menu.accountTextRecovery)
+        return recoverAssistantAccountText(menu, restoreFocus);
     if (menu.editor) {
-        if (menu.editor.failed) {
-            // Explicit Close discards only this exact hidden settings document.
-            // It never invokes Save again or tries to close an arbitrary page.
-            menu.busy = true;
-            renderAssistantMenu();
-            renderAssistantPresentation();
-            try {
-                await window.equinoxShell?.assistantNativeMenu?.({ tabId: menu.tabId, route: menu.route, kind: "account", operation: "recover" });
-            }
-            catch { /* Local close remains safe after a lost recovery receipt. */ }
-            if (sameAssistantMenu(menu)) {
-                menu.busy = false;
-                forgetAssistantMenu(restoreFocus, true);
-                invalidateAssistantPresentation(true);
-            }
-            return true;
-        }
+        if (menu.editor.failed)
+            return recoverAssistantAccountText(menu, restoreFocus);
         const closed = await invokeAssistantAccountText(menu, "cancel", restoreFocus);
         if (closed)
             return true;
@@ -2387,13 +2412,15 @@ function bindAssistantPresentation() {
         else
             void invokeAssistantAccountText(menu, "cancel");
     } });
-    $("assistant-native-menu-recover").addEventListener("click", () => { const menu = assistantMenuState; if (menu?.failed && !menu.menu && !menu.busy)
+    $("assistant-native-menu-recover").addEventListener("click", () => { const menu = assistantMenuState; if (menu?.accountTextRecovery && !menu.busy)
+        void recoverAssistantAccountText(menu);
+    else if (menu?.failed && !menu.menu && !menu.busy)
         void invokeAssistantMenu(menu, "recover"); });
-    $("assistant-native-menu-reopen").addEventListener("click", () => { const menu = assistantMenuState; if (menu?.failed && !menu.menu && !menu.busy)
+    $("assistant-native-menu-reopen").addEventListener("click", () => { const menu = assistantMenuState; if (menu?.failed && !menu.accountTextRecovery && !menu.menu && !menu.busy)
         void invokeAssistantMenu(menu, "open"); });
     $("assistant-native-menu-dismiss").addEventListener("click", () => {
         const menu = assistantMenuState;
-        if (!menu?.failed || menu.menu || menu.busy)
+        if (!menu?.failed || menu.accountTextRecovery || menu.menu || menu.busy)
             return;
         assistantNativeNotice = "A menu needs recovery before conversation actions can continue.";
         forgetAssistantMenu(true);
