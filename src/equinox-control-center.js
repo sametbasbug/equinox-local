@@ -1046,7 +1046,16 @@ function renderAssistantMessages(snapshot) {
     const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 100;
     const old = new Map([...host.children].map(node => [node.dataset.messageId, node]));
     const user = observedAssistantUser(snapshot);
-    const activity = (snapshot?.activity ?? []).filter(item => item.id && item.turnId && item.scopeId && Number.isFinite(item.order) && (item.placement === "before" || item.placement === "after")).sort((a, b) => a.order - b.order);
+    const activityKeys = new Set();
+    const activity = (snapshot?.activity ?? []).filter(item => {
+        if (!item.id || !item.turnId || !item.scopeId || !Number.isFinite(item.order) || (item.placement !== "before" && item.placement !== "after"))
+            return false;
+        const key = JSON.stringify([item.turnId, item.scopeId, item.id]);
+        if (activityKeys.has(key))
+            return false;
+        activityKeys.add(key);
+        return true;
+    }).sort((a, b) => a.order - b.order);
     const want = new Set();
     const firstUserTurnCount = new Map(), assistantTurnCount = new Map();
     for (const item of messages)
@@ -1075,7 +1084,7 @@ function renderAssistantMessages(snapshot) {
         const copy = row.querySelector(".assistant-native-message-copy");
         const copyAction = row.querySelector('[data-action="copy"]');
         const providerAction = row.querySelector('[data-action="provider"]');
-        const genuine = row.querySelector(".assistant-native-inline-provider");
+        const genuine = row.querySelector(".assistant-native-message-body > .assistant-native-inline-provider");
         if (name.textContent !== identity.name)
             name.textContent = identity.name;
         applyAssistantAvatar(avatar, identity, item.role === "user" ? (user.known ? "U" : "person") : "E");

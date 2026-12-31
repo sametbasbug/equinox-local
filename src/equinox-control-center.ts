@@ -897,7 +897,13 @@ function renderAssistantMessages(snapshot:AssistantProviderSnapshot|undefined){
   const nearBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<100;
   const old=new Map([...host.children].map(node=>[(node as HTMLElement).dataset.messageId,node as HTMLElement]));
   const user=observedAssistantUser(snapshot);
-  const activity=(snapshot?.activity??[]).filter(item=>item.id&&item.turnId&&item.scopeId&&Number.isFinite(item.order)&&(item.placement==="before"||item.placement==="after")).sort((a,b)=>a.order-b.order);
+  const activityKeys=new Set<string>();
+  const activity=(snapshot?.activity??[]).filter(item=>{
+    if(!item.id||!item.turnId||!item.scopeId||!Number.isFinite(item.order)||(item.placement!=="before"&&item.placement!=="after"))return false;
+    const key=JSON.stringify([item.turnId,item.scopeId,item.id]);
+    if(activityKeys.has(key))return false;
+    activityKeys.add(key);return true;
+  }).sort((a,b)=>a.order-b.order);
   const want=new Set<string>();
   const firstUserTurnCount=new Map<string,number>(),assistantTurnCount=new Map<string,number>();
   for(const item of messages)if(item.turnId){const counts=item.role==="user"?firstUserTurnCount:assistantTurnCount;counts.set(item.turnId,(counts.get(item.turnId)??0)+1);}
@@ -914,7 +920,7 @@ function renderAssistantMessages(snapshot:AssistantProviderSnapshot|undefined){
     const copy=row.querySelector<HTMLElement>(".assistant-native-message-copy")!;
     const copyAction=row.querySelector<HTMLButtonElement>('[data-action="copy"]')!;
     const providerAction=row.querySelector<HTMLButtonElement>('[data-action="provider"]')!;
-    const genuine=row.querySelector<HTMLButtonElement>(".assistant-native-inline-provider")!;
+    const genuine=row.querySelector<HTMLButtonElement>(".assistant-native-message-body > .assistant-native-inline-provider")!;
     if(name.textContent!==identity.name)name.textContent=identity.name;
     applyAssistantAvatar(avatar,identity,item.role==="user"?(user.known?"U":"person"):"E");
     copyAction.hidden=item.complex||!item.text;
