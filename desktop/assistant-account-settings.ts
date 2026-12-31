@@ -709,32 +709,66 @@ function pageSettings(input:PageInput):PageResult {
   // Pets is a closed radio group, not an arbitrary click catalogue.
   // Read only unique visible names from the two actual associated labels;
   // never expose the provider's input value or invent a fallback pet.
+  const petActionable='button,a,area,[href],[target],form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable],[tabindex]';
+  let petDiagnostic="section-unverified";
   const petsEvidence=()=>{
     if(category!=="Pets"||route!=="https://chatgpt.com/settings/pets"||!region||popup||
       !["Choose your pet","Maskotunu seç"].includes(display(heading)))return null;
     const sets=document.querySelectorAll('#pets-options');
-    const group=sets[0];if(sets.length!==1||!(group instanceof HTMLFieldSetElement)||!region.contains(group)||!visible(group)||!outsideNav(group))return null;
+    const group=sets[0];
+    const clamp=(n:number)=>Math.min(n,99);
+    const info={groups:clamp(sets.length),fieldset:Number(group instanceof HTMLFieldSetElement),region:Number(Boolean(group&&region.contains(group))),visible:Number(Boolean(group&&visible(group))),outsideNav:Number(Boolean(group&&outsideNav(group))),inputs:0,radios:0,globalRadios:0,checked:0,
+      radioId:0,radioForm:0,radioHidden:0,radioOwnHidden:0,radioAncestorAction:0,radioAncestorTabOnly:0,radioAncestorTabOutside:0,radioVisible:0,
+      labelCount:0,labelOwner:0,labelAction:0,labelRole:0,labelAncestor:0,labelAncestorTabOnly:0,labelAncestorTabOutside:0,labelVisible:0,labelNamed:0,labelUnsafe:0,labelNames:0,childAction:0,admitted:0,uniqueNames:0};
+    const diagnostic=(gate:string)=>{petDiagnostic="pets:"+gate+"; "+Object.entries(info).map(([key,value])=>key+"="+clamp(value)).join(";");};
+    if(sets.length!==1||!(group instanceof HTMLFieldSetElement)||!region.contains(group)||!visible(group)||!outsideNav(group)){diagnostic("group");return null;}
     const inputs=Array.from(group.querySelectorAll<HTMLInputElement>('input[type="radio"][name="chatgpt-pet"]'));
-    if(inputs.length!==15||document.querySelectorAll('input[type="radio"][name="chatgpt-pet"]').length!==15||
-      group.querySelectorAll('input').length!==15||inputs.filter(n=>n.checked).length!==1)return null;
+    info.inputs=group.querySelectorAll('input').length;info.radios=inputs.length;info.globalRadios=document.querySelectorAll('input[type="radio"][name="chatgpt-pet"]').length;info.checked=inputs.filter(n=>n.checked).length;
+    if(inputs.length>40){diagnostic("budget");return null;}
+    const groupExact=info.radios===15&&info.globalRadios===15&&info.inputs===15&&info.checked===1;
     const rows:Array<{radio:HTMLInputElement;target:HTMLLabelElement;name:string;selected:boolean;disabled:boolean}>=[];
+    const withoutTab=petActionable.replace(/,\[tabindex\]$/u,"");
+    const tabOnly=(node:Element|null)=>Boolean(node?.matches('[tabindex]')&&!node.matches(withoutTab));
     for(const radio of inputs){
-      if(!radio.id||document.querySelectorAll('#'+CSS.escape(radio.id)).length!==1||radio.form||
-        radio.closest('form,[inert],[hidden],[aria-hidden="true"]'))return null;
+      const idOkay=Boolean(radio.id&&document.querySelectorAll('#'+CSS.escape(radio.id)).length===1),hidden=radio.closest('form,[inert],[hidden],[aria-hidden="true"]');
+      const ancestor=radio.parentElement?.closest(petActionable)??null;
+      if(!idOkay)info.radioId++;
+      if(radio.form)info.radioForm++;
+      if(hidden)info.radioHidden++;
+      if(hidden===radio)info.radioOwnHidden++;
+      if(ancestor)info.radioAncestorAction++;
+      if(tabOnly(ancestor)){info.radioAncestorTabOnly++;if(!group.contains(ancestor))info.radioAncestorTabOutside++;}
+      if(visible(radio))info.radioVisible++;
       const labels=Array.from(radio.labels??[]);
-      const actionable='button,a,area,[href],[target],form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable],[tabindex]';
-      if(radio.parentElement?.closest(actionable))return null;
-      if(labels.length!==2||labels.some(n=>!group.contains(n)||n.control!==radio||n.matches(actionable)||n.hasAttribute("role")||n.parentElement?.closest(actionable)))return null;
+      if(labels.length!==2)info.labelCount++;
+      if(labels.length>8)continue;
+      let labelsOkay=labels.length===2;
+      for(const label of labels){
+        const owner=group.contains(label)&&label.control===radio;
+        const action=label.matches(petActionable),role=label.hasAttribute("role"),ancestor=label.parentElement?.closest(petActionable)??null;
+        if(!owner)info.labelOwner++;
+        if(action)info.labelAction++;
+        if(role)info.labelRole++;
+        if(ancestor)info.labelAncestor++;
+        if(tabOnly(ancestor)){info.labelAncestorTabOnly++;if(!group.contains(ancestor))info.labelAncestorTabOutside++;}
+        if(!owner||action||role||ancestor)labelsOkay=false;
+      }
       const namedLabels=labels.filter(visible).map(n=>({node:n,name:display(n),raw:normalize(n.innerText||"")}));
-      if(namedLabels.some(x=>x.raw&&!safeOption(x.name)))return null;
-      const names=namedLabels.filter(x=>safeOption(x.name));
-      if(new Set(names.map(x=>x.name)).size!==1)return null;
-      const named=names[0];if(!named)return null;
-      const target=named.node;
-      if(Array.from(target.querySelectorAll(actionable+',input,select,textarea')).some(n=>n!==radio))return null;
+      info.labelVisible+=namedLabels.length;
+      info.labelNamed+=namedLabels.filter(x=>Boolean(x.raw)).length;
+      const unsafe=namedLabels.some(x=>x.raw&&!safeOption(x.name));
+      if(unsafe)info.labelUnsafe++;
+      const names=namedLabels.filter(x=>safeOption(x.name)),distinct=new Set(names.map(x=>x.name));
+      if(distinct.size!==1)info.labelNames++;
+      const named=names[0],target=named?.node;
+      const childAction=Boolean(target&&Array.from(target.querySelectorAll(petActionable+',input,select,textarea')).some(n=>n!==radio));
+      if(childAction)info.childAction++;
+      if(!idOkay||radio.form||hidden||ancestor||!labelsOkay||unsafe||distinct.size!==1||!named||!target||childAction)continue;
       rows.push({radio,target,name:named.name,selected:radio.checked,disabled:disabled(group)||disabled(radio)||radio.matches(":disabled")||disabled(target)});
     }
-    if(new Set(rows.map(x=>x.name.toLowerCase())).size!==rows.length)return null;
+    info.admitted=rows.length;info.uniqueNames=new Set(rows.map(x=>x.name.toLowerCase())).size;
+    diagnostic(!groupExact?"radio-group":rows.length!==inputs.length?"row":info.uniqueNames!==rows.length?"name-ambiguity":"confirmed");
+    if(!groupExact||rows.length!==inputs.length||info.uniqueNames!==rows.length)return null;
     return {group,rows};
   };
   // Never read a value while discovering this editor. Only explicitly
@@ -1559,7 +1593,7 @@ function pageSettings(input:PageInput):PageResult {
     if(category==="Pets"){
       const pets=petsEvidence();
       if(pets)for(const [i,pet] of pets.rows.entries())rows.push({node:pet.target,petRadio:pet.radio,petGroup:pets.group,action:"pet-select",value:pet.name,item:{id:"pet:"+i,label:pet.name,selected:pet.selected,disabled:pet.disabled,kind:"choice"}});
-      else {partial=true;rows.push({node:null,action:"unavailable",item:{id:"pets-unavailable",label:"Pet choices unavailable",disabled:true,kind:"dialog"}});}
+      else {partial=true;rows.push({node:null,action:"unavailable",item:{id:"pets-unavailable",label:"Pet choices unavailable",detail:petDiagnostic,disabled:true,kind:"dialog"}});}
       const uploads=document.querySelectorAll('#chatgpt-pet-upload');
       if(uploads.length===1&&region?.contains(uploads[0]!)&&visible(uploads[0]!)){
         partial=true;rows.push({node:null,action:"unavailable",item:{id:"pet-upload",label:"Upload a pet",disabled:true,kind:"dialog"}});
