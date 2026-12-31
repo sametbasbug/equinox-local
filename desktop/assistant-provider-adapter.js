@@ -954,6 +954,20 @@ function providerOperation(input) {
         return clone.textContent ?? "";
     };
     const hintOnly = (hint) => { const plain = hintPlain(hint); return plain !== null && !plain.replace(/[\s\u200b]/gu, ""); };
+    const toolRemovalPopupAbsent = () => !modalReason() && !shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-state="open"][data-side],[data-state="open"][data-align],[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]').length &&
+        !(world.__equinoxAssistantNativeMenu?.anchor.isConnected && world.__equinoxAssistantNativeMenu.anchor.getAttribute("aria-expanded") === "true");
+    const observeHint = (hint) => {
+        const prior = world.__equinoxAssistantHintObservation;
+        if (!hint) {
+            delete world.__equinoxAssistantHintObservation;
+            return null;
+        }
+        if (prior && prior.document === docNonce && prior.route === originRoute && prior.node === hint.node && prior.composer === hint.composer && prior.kind === hint.kind && prior.label === hint.label)
+            return prior;
+        const observed = { document: docNonce, route: originRoute, node: hint.node, composer: hint.composer, kind: hint.kind, label: hint.label, nonce: input.nonce };
+        world.__equinoxAssistantHintObservation = observed;
+        return observed;
+    };
     const owningHint = (hint) => {
         const owner = world.__equinoxAssistantOwnedHint;
         return hint && owner && owner.document === docNonce && owner.route === originRoute && owner.composer === hint.composer &&
@@ -1299,12 +1313,26 @@ function providerOperation(input) {
             const markerRows = markers?.flatMap(marker => boundedShown(marker, fileControlSelector, 96) ?? []) ?? [];
             return `native-menu-popup-d${countClass(visibleMenus.length)}-e${expanded === "true" ? 1 : expanded === "false" ? 0 : 2}-c${id ? 1 : 0}-t${linked ? 1 : target ? 2 : 0}-r${type}-k${countClass(candidates.length)}-m${countClass(markers?.length ?? 2)}-a${countClass(markerRows.filter(node => Boolean(controlName(node, fileAdd))).length)}-w${countClass(markerRows.filter(node => Boolean(controlName(node, fileOther))).length)}`;
         };
-        const triggerIdentity = (node) => JSON.stringify([node.getAttribute("aria-controls") ?? "", node.getAttribute("aria-expanded") ?? "", node.getAttribute("aria-label") ?? "", node.getAttribute("data-testid") ?? "", node.getAttribute("data-selected-reasoning-effort") ?? "", tidy(textOf(node), 120)]);
-        const canRetryTrigger = (state) => !state.triggerRetried && !state.ownedPopup && state.kind === "files" &&
-            state.anchor.isConnected && controlShown(state.anchor) && safeToolAction(state.anchor) && state.anchor.getAttribute("aria-expanded") !== "true" &&
-            state.anchor.getAttribute("aria-disabled") !== "true" && !(state.anchor instanceof HTMLButtonElement && state.anchor.disabled) &&
-            !menus().length && !modalReason() && !popupCandidates("files", linkedRoot(state)).length && triggerIdentity(state.anchor) === state.triggerIdentity &&
-            !document.querySelector('[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="listbox"][data-state="open"],[data-state="open"][data-side],[data-state="open"][data-align]');
+        const collapsed = (node) => node.getAttribute("aria-expanded") === null || node.getAttribute("aria-expanded") === "false";
+        const triggerIdentity = (node) => JSON.stringify([node.getAttribute("aria-controls") ?? "", collapsed(node) ? "collapsed" : node.getAttribute("aria-expanded"),
+            node.getAttribute("aria-label") ?? "", node.getAttribute("data-testid") ?? "", node.getAttribute("data-composer-navigation-target") ?? "",
+            node.getAttribute("role") ?? "", node.getAttribute("type") ?? "", node.getAttribute("aria-haspopup") ?? "", node.getAttribute("data-selected-reasoning-effort") ?? "", tidy(textOf(node), 120)]);
+        const retryGates = (state) => {
+            const anchor = state.anchor;
+            const form = anchor.closest('form[data-chatgpt-composer]:not([data-logged-out])');
+            const editors = form ? shown(form, '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]') : [];
+            const forms = shown(document, 'form[data-chatgpt-composer]');
+            const owner = transcriptOwner(originRoute), sidebar = document.querySelector("#app-shell-sidebar");
+            const formProof = Boolean(form && form === state.triggerForm && forms.length === 1 && forms[0] === form && editors.length === 1 && editors[0] === state.triggerComposer &&
+                !outsideEditor(form, editors[0]) && stopButtons(form)?.length === 0);
+            return { r: !state.triggerRetried && !state.ownedPopup && state.kind === "files", c: anchor.isConnected, v: controlShown(anchor), e: collapsed(anchor),
+                i: triggerIdentity(anchor) === state.triggerIdentity, a: safeToolAction(anchor) && anchor.getAttribute("aria-disabled") !== "true" && !anchor.matches(":disabled"),
+                f: formProof, p: !menus().length && !modalReason() && !popupCandidates("files", linkedRoot(state)).length &&
+                    !document.querySelector('[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="listbox"][data-state="open"],[data-state="open"][data-side],[data-state="open"][data-align]'),
+                g: Boolean(formProof && form && sidebar && owner.scope && !currentPairApproval(owner.scope) && !outerLayoutApproval(owner.scope, form, sidebar)) };
+        };
+        const canRetryTrigger = (state) => Object.values(retryGates(state)).every(Boolean);
+        const filesClosedDiagnostic = (state) => "native-menu-files-closed-" + Object.entries(retryGates(state)).map(([key, value]) => key + (value ? 1 : 0)).join("-");
         const key = (node, value) => { node.focus({ preventScroll: true }); node.dispatchEvent(new KeyboardEvent("keydown", { key: value, code: value, bubbles: true, cancelable: true })); };
         if (request.operation === "recover-status") {
             return result(!menus().length && !modalReason() && signedIn.length === 1 && !popupCandidates("files", null).length && !popupCandidates("history", null).length &&
@@ -1364,7 +1392,7 @@ function providerOperation(input) {
                 // unknown markers, attachments or an unrelated provider draft.
                 return hint?.mode === mode && hintOnly(hint) ? [{ mode, node: hint.node, label: "Remove " + hint.label, hint }] : [];
             }) : [];
-            const state = { route: originRoute, session: request.session, kind: request.kind, anchor, triggerIdentity: triggerIdentity(anchor), ...(request.kind === "files" ? { activeModes: modes.filter(modeInComposer), removals } : {}) };
+            const state = { route: originRoute, session: request.session, kind: request.kind, anchor, triggerIdentity: triggerIdentity(anchor), ...(request.kind === "files" ? { triggerForm: form, triggerComposer: editors[0], activeModes: modes.filter(modeInComposer), removals } : {}) };
             world.__equinoxAssistantNativeMenu = state;
             if (request.kind === "history")
                 anchor.click();
@@ -1470,7 +1498,7 @@ function providerOperation(input) {
                         emptyEditor(composer) &&
                         !form.querySelector(attachmentSelector) && !all(form, 'input[type="file"]').some(node => Boolean(node.files?.length)));
                 }
-                return result({ status: "closed", ...(canRetryTrigger(current) ? { reason: "native-menu-trigger-click-required" } : {}), ...(current.toolIntent ? { toolSelected: selected } : {}),
+                return result({ status: "closed", ...(canRetryTrigger(current) ? { reason: "native-menu-trigger-click-required" } : current.kind === "files" && !current.toolIntent && !current.removedMode ? { reason: filesClosedDiagnostic(current) } : {}), ...(current.toolIntent ? { toolSelected: selected } : {}),
                     ...(current.removedMode ? { toolAbsent: absent } : {}) });
             }
             return result({ status: "waiting", reason: popupDiagnostic(current) });
@@ -1949,6 +1977,7 @@ function providerOperation(input) {
         const hint = result.attachment ? null : knownHint(composer);
         result.knownHint = hint;
         result.ownedHint = owningHint(hint);
+        const observedHint = observeHint(hint);
         result.draft = hint ? !hintOnly(hint) : !emptyEditor(composer);
         const popup = modalReason() ?? (outsideEditor(form, composer) ? "provider-outside-editor" : null);
         if (popup)
@@ -2553,7 +2582,7 @@ function providerOperation(input) {
                 break;
         }
         const availableConversations = conversations;
-        const identity = JSON.stringify([docNonce, route, lastTurn, lastUser, messages.at(-1)?.id ?? null, working, result.ownedHint?.session ?? null]);
+        const identity = JSON.stringify([docNonce, route, lastTurn, lastUser, messages.at(-1)?.id ?? null, working, result.ownedHint?.session ?? null, observedHint?.nonce ?? null]);
         const dirty = result.draft || result.attachment;
         const unresolved = observedApproval ?? currentPairApproval(transcript) ?? layoutApproval;
         // A known opaque interactive island may require the real pane while it
@@ -2573,10 +2602,17 @@ function providerOperation(input) {
             result.latestText = null;
         result.observation = { status, route, identity: layoutApproval ? null : identity, lastUser: layoutApproval ? null : lastUser, title: (document.title || "ChatGPT").trim().slice(0, 200), working,
             canSend: status === "ready" && !working && (!result.knownHint || Boolean(result.ownedHint)) && Boolean(result.send || buttons.filter(button => button.matches('[data-composer-body] button.bg-composer-primary') && voiceLabel.test(label(button))).length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
-            messages, conversations: availableConversations, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(result.knownHint ? { toolLabel: result.knownHint.label, toolMode: result.knownHint.mode, toolOwned: Boolean(result.ownedHint) } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(activeInteractive ? { reason: "active-interactive" } : dirty ? { reason: "provider-draft" } : complex ? { reason: "rich-content" } : {}) };
+            messages, conversations: availableConversations, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(result.knownHint ? { toolLabel: result.knownHint.label, toolMode: result.knownHint.mode, toolOwned: Boolean(result.ownedHint), ...(status === "ready" && !working && hintOnly(result.knownHint) && toolRemovalPopupAbsent() ? { toolRemovable: true } : {}) } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(activeInteractive ? { reason: "active-interactive" } : dirty ? { reason: "provider-draft" } : complex ? { reason: "rich-content" } : {}) };
         return result;
     }
-    const project = (state) => ({ observation: state.observation, latestText: state.latestText, draft: state.draft || state.attachment, documentNonce: docNonce });
+    const project = (state) => {
+        const removal = world.__equinoxAssistantHintRemoval;
+        const absent = removal && removal.document === docNonce && removal.route === originRoute && state.composer === removal.composer &&
+            !removal.node.isConnected && state.observation.route === originRoute && state.observation.status === "ready" && !state.observation.working &&
+            !state.draft && !state.attachment && !state.activeInteractive && !state.knownHint && emptyEditor(removal.composer) && toolRemovalPopupAbsent();
+        return { observation: state.observation, latestText: state.latestText, draft: state.draft || state.attachment, documentNonce: docNonce,
+            ...(absent ? { removedToolNonce: removal.nonce, toolRemovalAbsent: true } : {}) };
+    };
     const receipt = (outcome, reason) => ({ ...project(inspect()), receipt: { outcome, ...(reason ? { reason } : {}) } });
     const stage = (value) => ({ ...project(inspect()), stage: value });
     const initial = inspect(), before = initial.observation, action = input.action;
@@ -2616,6 +2652,38 @@ function providerOperation(input) {
     }
     if (before.status !== "ready")
         return receipt("refused", "provider-changed");
+    if (action.kind === "remove-tool") {
+        const original = initial.knownHint, observed = world.__equinoxAssistantHintObservation;
+        if (!before.toolRemovable || !original || original.mode !== action.mode || !observed || observed.node !== original.node ||
+            !toolRemovalPopupAbsent())
+            return receipt("refused", "tool-remove-unavailable");
+        const exactMarker = (state) => state.observation.identity === before.identity && state.observation.status === "ready" &&
+            state.observation.toolRemovable === true && state.composer === original.composer && state.knownHint?.node === original.node &&
+            state.knownHint.kind === original.kind && state.knownHint.label === original.label && hintOnly(state.knownHint) &&
+            !state.draft && !state.attachment && !state.activeInteractive && !state.observation.working &&
+            routeOf(location.href) === before.route && toolRemovalPopupAbsent() && Date.now() < input.expiresAt;
+        original.composer.focus();
+        const focused = inspect(), selection = document.getSelection();
+        if (document.activeElement !== original.composer || !selection || !exactMarker(focused))
+            return receipt("refused", "tool-remove-stale");
+        const exact = document.createRange();
+        exact.selectNode(original.node);
+        selection.removeAllRanges();
+        selection.addRange(exact);
+        if (selection.rangeCount !== 1 || selection.getRangeAt(0).startContainer !== exact.startContainer ||
+            selection.getRangeAt(0).endContainer !== exact.endContainer || selection.getRangeAt(0).startOffset !== exact.startOffset ||
+            selection.getRangeAt(0).endOffset !== exact.endOffset || document.activeElement !== original.composer || !exactMarker(inspect()))
+            return receipt("refused", "tool-remove-stale");
+        world.__equinoxAssistantHintRemoval = { document: docNonce, route: originRoute, node: original.node, composer: original.composer, nonce: input.nonce };
+        try {
+            if (!document.execCommand("delete", false))
+                return receipt("uncertain", "tool-remove-unconfirmed");
+        }
+        catch {
+            return receipt("uncertain", "tool-remove-unconfirmed");
+        }
+        return { ...stage("clicked"), removedToolNonce: input.nonce };
+    }
     if (action.kind === "open") {
         if (before.working || initial.draft || initial.attachment)
             return receipt("refused", "provider-busy");
@@ -2881,7 +2949,7 @@ export function createAssistantProviderAdapter(contents) {
         const ready = projection.status === "ready" && identity && projection.route && typeof raw.documentNonce === "string";
         const token = ready ? (admitted?.identity === identity ? admitted.token : randomUUID()) : null;
         const value = { ...projection, token };
-        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, conversationIds: new Set(value.conversations.map(c => c.id)) } : null;
+        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, ...(value.toolRemovable && value.toolMode ? { toolMode: value.toolMode, toolRemovable: true } : {}), conversationIds: new Set(value.conversations.map(c => c.id)) } : null;
         if (value.status === "ready")
             cached = { epoch, at: Date.now(), value };
         return value;
@@ -2941,6 +3009,8 @@ export function createAssistantProviderAdapter(contents) {
             request = { kind: "send", text: action.text };
         else if (action.kind === "stop" && previous.canStop)
             request = { kind: "stop" };
+        else if (action.kind === "remove-tool" && previous.toolRemovable && previous.toolMode === action.mode)
+            request = { kind: "remove-tool", mode: action.mode };
         else if (action.kind === "open" && typeof action.id === "string" && previous.conversationIds.has(action.id))
             request = { kind: "open", id: action.id };
         else
@@ -2955,7 +3025,7 @@ export function createAssistantProviderAdapter(contents) {
         admitted = null;
         cached = null;
         capture = null;
-        let clickedToolLabel;
+        let clickedToolLabel, removedToolNonce;
         const dispatch = (phase, expiresAt = Date.now() + WAIT_MS) => evaluate({
             nonce: randomUUID(), expected: previous.identity, action: request, expiresAt, ...(phase ? { phase } : {})
         });
@@ -2999,7 +3069,12 @@ export function createAssistantProviderAdapter(contents) {
                 // URL navigation can dispose the old world before it returns the
                 // dispatch receipt. Confirmation is read-only, never a second click.
                 if (dispatched?.stage !== "clicked" && request.kind !== "open")
-                    return { outcome: "uncertain", reason: "provider-operation-unconfirmed" };
+                    return { outcome: "uncertain", reason: request.kind === "remove-tool" ? "tool-remove-unconfirmed" : "provider-operation-unconfirmed" };
+                if (request.kind === "remove-tool") {
+                    removedToolNonce = dispatched?.removedToolNonce;
+                    if (!removedToolNonce)
+                        return { outcome: "uncertain", reason: "tool-remove-unconfirmed" };
+                }
             }
             const deadline = Date.now() + 5000;
             while (alive() && Date.now() < deadline) {
@@ -3009,6 +3084,12 @@ export function createAssistantProviderAdapter(contents) {
                     if (request.kind === "open") {
                         if (next.route === "https://chatgpt.com" + request.id && canonicalRoute(contents.getURL()) === next.route &&
                             check.navigationProof?.route === next.route && check.navigationProof.document !== previous.documentNonce)
+                            return { outcome: "confirmed" };
+                    }
+                    else if (request.kind === "remove-tool") {
+                        if (!compatible() || epoch !== start || next.route !== previous.route || check.documentNonce !== previous.documentNonce)
+                            return { outcome: "uncertain", reason: "tool-remove-unconfirmed" };
+                        if (check.toolRemovalAbsent === true && check.removedToolNonce === removedToolNonce && check.draft === false)
                             return { outcome: "confirmed" };
                     }
                     else if (request.kind === "stop") {
@@ -3029,7 +3110,7 @@ export function createAssistantProviderAdapter(contents) {
                 }
                 await delay(80);
             }
-            return { outcome: "uncertain", reason: request.kind === "send" ? "send-unconfirmed" : request.kind === "stop" ? "stop-unconfirmed" : "navigation-unconfirmed" };
+            return { outcome: "uncertain", reason: request.kind === "send" ? "send-unconfirmed" : request.kind === "stop" ? "stop-unconfirmed" : request.kind === "remove-tool" ? "tool-remove-unconfirmed" : "navigation-unconfirmed" };
         }
         finally {
             busy = false;
