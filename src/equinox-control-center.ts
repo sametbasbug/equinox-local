@@ -52,7 +52,12 @@ type AssistantSidebarItem={id:string;title:string;kind:"chat"|"project";active:b
 type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:AssistantSidebarItem[];expanded?:boolean;actionable?:boolean};
 type AssistantProjectTab={id:"project-tab:chats"|"project-tab:sources";label:string;selected:boolean};
 type AssistantProjectPage={id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:AssistantProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}};
-type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
+type AssistantWorkspaceItem={id:"scheduled"|"space"|"plugins"|"images"|"more"|"temporary"|"new-project"|"new-space"|"mode-chat"|"mode-work";label:string;kind:"navigation"|"menu"|"create"|"toggle"|"mode";enabled:false;selected?:boolean};
+type AssistantWorkspaceCatalog={items:AssistantWorkspaceItem[]};
+type AssistantSidebar={workspace?:AssistantWorkspaceCatalog;groups:AssistantSidebarGroup[];partial:boolean;projectCreateAvailable?:true;diagnostic?:string;historyDiagnostic?:string;historyWakeDiagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
+type AssistantProjectCreateEditor={token:string;label:"Project name";value:string;maxLength:number;memory:"Default memory"};
+type AssistantProjectCreateReceipt=AssistantProviderReceipt&{editor?:AssistantProjectCreateEditor;pending?:boolean;menuClosed?:boolean;project?:{id:string;route:string}};
+type AssistantProjectCreateRequest={tabId:string;route:string;operation:"open"|"save"|"cancel"|"recover";token?:string;text?:string};
 type AssistantProjectMenuItem={id:"settings"|"pin"|"unpin"|"share"|"rename"|"home"|"delete";label:string;disabled:boolean};
 type AssistantProjectMenuData={token:string;items:AssistantProjectMenuItem[]};
 type AssistantProjectMenuEditor={token:string;label:"Project name";value:string;maxLength:number};
@@ -78,7 +83,7 @@ type AssistantTranscriptReceipt=AssistantProviderReceipt&{menu?:AssistantTranscr
 type AssistantSidebarProjectRequest={tabId:string;route:string;token:string;id:string;operation:"expand"|"collapse"|"open"|"select"};
 type AssistantProviderSnapshot = {
   status:"ready"|"provider"|"loading";route:string|null;token:string|null;title:string;
-  working:boolean;canSend:boolean;canStop:boolean;returnReady?:boolean;attachment?:AssistantAttachmentState;transcriptAction?:AssistantTranscriptMeta;projectMenu?:{route:string;id:string;pending:boolean};projectSources?:{route:string;id:string;pending:boolean;upload?:AssistantProjectSourceUpload};
+  working:boolean;canSend:boolean;canStop:boolean;returnReady?:boolean;attachment?:AssistantAttachmentState;transcriptAction?:AssistantTranscriptMeta;projectMenu?:{route:string;id:string;pending:boolean};projectSources?:{route:string;id:string;pending:boolean;upload?:AssistantProjectSourceUpload};projectCreate?:{route:string;pending:boolean};
   messages:Array<{id:string;role:"user"|"assistant";text:string;complex:boolean;blocks?:AssistantProviderBlock[];turnId?:string;projectionReason?:string;providerControls?:boolean}>;
   conversations:Array<{id:string;title:string;active:boolean;group?:string}>;sidebar?:AssistantSidebar;
   user?:{name:string;avatar:string|null};userName?:string;userAvatar?:string|null;modelLabel?:string;effortLabel?:string;toolLabel?:string;toolOwned?:boolean;toolMode?:"web-search"|"image";toolRemovable?:boolean;activity?:AssistantProviderActivity[];reason?:string;eligibilityReason?:string;
@@ -94,7 +99,7 @@ type AssistantDraftSelection = {
 };
 declare global {
   interface Window {
-    equinoxShell?: {assistantProjectSources?:(value:AssistantProjectSourceRequest)=>Promise<AssistantProjectSourceReceipt>;assistantProjectMenu?:(value:AssistantProjectMenuRequest)=>Promise<AssistantProjectMenuReceipt>;assistantSidebarLoadMore?:(value:{tabId:string;route:string;token:string})=>Promise<AssistantProviderReceipt>;assistantTranscriptActions?:(value:AssistantTranscriptRequest)=>Promise<AssistantTranscriptReceipt>;assistantNativeMenu?:(value:AssistantNativeMenuRequest)=>Promise<AssistantNativeMenuReceipt>;assistantSidebarProject?:(value:AssistantSidebarProjectRequest)=>Promise<AssistantProviderReceipt>;assistantSidebarAction?:(value:AssistantSidebarRowRequest)=>Promise<AssistantSidebarRowReceipt>;assistantAttachment?:(value:AssistantAttachmentRequest)=>Promise<AssistantAttachmentReceipt>;assistantAccountText?:(value:AssistantAccountTextRequest)=>Promise<AssistantAccountTextReceipt>;assistantAccountShortcut?:(value:AssistantAccountShortcutRequest)=>Promise<AssistantAccountShortcutReceipt>;assistantAccountPrivacy?:(value:AssistantAccountPrivacyRequest)=>Promise<AssistantAccountPrivacyReceipt>;assistantAccountPluginTool?:(value:AssistantAccountPluginToolRequest)=>Promise<AssistantAccountPluginToolReceipt>;assistantSignIn?:(value:{tabId:string})=>Promise<boolean>;assistantPresentationReconcile:(value:{tabId:string;route:string;decision:"verify";actionToken?:string})=>Promise<AssistantReviewReceipt>;assistantDraftPresence:(value:{tabId:string;hasDraft:boolean})=>Promise<void>;assistantPresentation:(active?:boolean,readinessOnly?:boolean)=>Promise<{tabId:string;snapshot:AssistantProviderSnapshot;sidebarAction?:{route:string;id:string;pending:boolean}}|null>;assistantPresentationAct:(value:{tabId:string;action:AssistantProviderAction})=>Promise<AssistantProviderReceipt>;assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<AssistantContextInsertion|false>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<AssistantContextInsertion|false>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null,expectedTabId?:string|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:(value?:{tabId:string;route:string|null})=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
+    equinoxShell?: {assistantProjectCreate?:(value:AssistantProjectCreateRequest)=>Promise<AssistantProjectCreateReceipt>;assistantProjectSources?:(value:AssistantProjectSourceRequest)=>Promise<AssistantProjectSourceReceipt>;assistantProjectMenu?:(value:AssistantProjectMenuRequest)=>Promise<AssistantProjectMenuReceipt>;assistantSidebarLoadMore?:(value:{tabId:string;route:string;token:string})=>Promise<AssistantProviderReceipt>;assistantTranscriptActions?:(value:AssistantTranscriptRequest)=>Promise<AssistantTranscriptReceipt>;assistantNativeMenu?:(value:AssistantNativeMenuRequest)=>Promise<AssistantNativeMenuReceipt>;assistantSidebarProject?:(value:AssistantSidebarProjectRequest)=>Promise<AssistantProviderReceipt>;assistantSidebarAction?:(value:AssistantSidebarRowRequest)=>Promise<AssistantSidebarRowReceipt>;assistantAttachment?:(value:AssistantAttachmentRequest)=>Promise<AssistantAttachmentReceipt>;assistantAccountText?:(value:AssistantAccountTextRequest)=>Promise<AssistantAccountTextReceipt>;assistantAccountShortcut?:(value:AssistantAccountShortcutRequest)=>Promise<AssistantAccountShortcutReceipt>;assistantAccountPrivacy?:(value:AssistantAccountPrivacyRequest)=>Promise<AssistantAccountPrivacyReceipt>;assistantAccountPluginTool?:(value:AssistantAccountPluginToolRequest)=>Promise<AssistantAccountPluginToolReceipt>;assistantSignIn?:(value:{tabId:string})=>Promise<boolean>;assistantPresentationReconcile:(value:{tabId:string;route:string;decision:"verify";actionToken?:string})=>Promise<AssistantReviewReceipt>;assistantDraftPresence:(value:{tabId:string;hasDraft:boolean})=>Promise<void>;assistantPresentation:(active?:boolean,readinessOnly?:boolean)=>Promise<{tabId:string;snapshot:AssistantProviderSnapshot;sidebarAction?:{route:string;id:string;pending:boolean}}|null>;assistantPresentationAct:(value:{tabId:string;action:AssistantProviderAction})=>Promise<AssistantProviderReceipt>;assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<AssistantContextInsertion|false>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<AssistantContextInsertion|false>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null,expectedTabId?:string|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:(value?:{tabId:string;route:string|null})=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
   }
 }
 const $ = (id:string) => document.getElementById(id) as UiDomControl;
@@ -1033,7 +1038,7 @@ async function invokeAssistantSidebarProject(id:string,operation:AssistantSideba
     invalidateAssistantPresentation(operation!=="open");syncEmbeddedChatLayout();
   }
 }
-type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;rename?:boolean;copyAttempted?:boolean;archiveConfirm?:boolean;archiveAttempted?:boolean;project?:true;projectTitleKnown?:boolean;projectMenu?:AssistantProjectMenuData;projectSnapshotToken?:string;projectEditor?:AssistantProjectMenuEditor;projectSources?:true;sourceMenu?:AssistantProjectSourceMenu;sourceUpload?:AssistantProjectSourceUpload;sourceUploadAttempted?:boolean;sourceOperation?:AssistantProjectSourceRequest["operation"];sourceProjectTitle?:string;projectReview?:{action:"home"|"rename"|"pin"|"unpin";expected:string};projectReviewPolling?:boolean};
+type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;rename?:boolean;copyAttempted?:boolean;archiveConfirm?:boolean;archiveAttempted?:boolean;project?:true;projectTitleKnown?:boolean;projectMenu?:AssistantProjectMenuData;projectSnapshotToken?:string;projectEditor?:AssistantProjectMenuEditor;projectSources?:true;sourceMenu?:AssistantProjectSourceMenu;sourceUpload?:AssistantProjectSourceUpload;sourceUploadAttempted?:boolean;sourceOperation?:AssistantProjectSourceRequest["operation"];sourceProjectTitle?:string;projectReview?:{action:"home"|"rename"|"pin"|"unpin";expected:string};projectReviewPolling?:boolean;projectCreate?:true;createEditor?:AssistantProjectCreateEditor;createExpected?:string;createBaselineIds?:string[];createReviewPolling?:boolean};
 let assistantSidebarRowMenu:AssistantSidebarRowState|null=null;
 let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string;notice?:string}|null=null;
 // Debug output is strictly structural and bounded. Never include provider
@@ -1041,11 +1046,14 @@ let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string;notice?
 function sidebarSafeDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=180&&/^project-gate nav=\d{1,3} out=\d{1,3}\/\d{1,3}\/\d{1,3} markers=\d{1,3}\/\d{1,3}\/\d{1,3} reject=\d{1,3}(?:\/\d{1,3}){10} ok=\d{1,3}$/u.test(value)?value:"";
 }
+function sidebarSafeHistoryWake(value:unknown){
+  return typeof value==="string"&&value.length<=120&&/^history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)$/u.test(value)?value:"";
+}
 function sidebarSafeHistoryDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=220&&/^history-gate group=[01]\/[01]\/[01] scroll=\d{1,3}\/\d{1,3}\/[01] section=\d{1,3}(?:\/[01]){4} metrics=\d{1,6}(?:\/\d{1,6}){5}\/[01] rows=\d{1,3}\/\d{1,3}\/\d{1,3}\/[01]\/[01] overflow=(?:auto|scroll|other) state=(?:available|at-end|limit|unavailable)$/u.test(value)?value:"";
 }
 function sidebarPinDetail(value:unknown){
-  return typeof value==="string"&&new Set(["sidebar-pin-menu-control","sidebar-pin-row-owner","sidebar-pin-source-section","sidebar-pin-destination-section","sidebar-pin-destination-collapsed"]).has(value)?value:"";
+  return typeof value==="string"&&/^(?:sidebar-pin-menu-control|sidebar-pin-row-owner|sidebar-pin-(?:source|destination)-(?:section|marker|heading|toggle|label|expanded|content|project|physical|multiple|group-mismatch|collapsed)|sidebar-archive-(?:menu-control|source-unverified|active-conversation|project-conversation))$/u.test(value)?value:"";
 }
 function sidebarSafeActionReason(value:unknown){
   return typeof value==="string"&&new Set([
@@ -1166,6 +1174,92 @@ async function openAssistantProjectMenu(id:string,anchor:HTMLElement){
   assistantSidebarRowMenu={tabId:current.tabId,route:current.snapshot.route,id,title:row.title,anchor,busy:false,uncertain:false,notice:"",project:true,projectTitleKnown:true,projectSnapshotToken:current.snapshot.token};
   renderSidebarRowMenu();await invokeAssistantProjectMenu(assistantSidebarRowMenu,"open");
 }
+function canOpenAssistantProjectCreate(){
+  const current=assistantPresentationSnapshot,snapshot=current?.snapshot;
+  return !!window.equinoxShell?.assistantProjectCreate&&!!current&&current.tabId===assistantSelectedTab&&assistantReadySnapshot(snapshot)&&!!snapshot?.route&&!!snapshot.token&&
+    snapshot.sidebar?.projectCreateAvailable===true&&verifiedAssistantWorkspace(snapshot.sidebar.workspace).some(item=>item.id==="new-project")&&!snapshot.working&&
+    assistantPresentationEligible()&&!assistantNativeAction&&!assistantMenuState&&!assistantProviderOpen&&!assistantReconcileBusy&&!assistantUncertain.has(current.tabId)&&
+    !assistantExternalDraftTabs.has(current.tabId)&&!hasAssistantTabDraft(current.tabId)&&!attachmentBlocksTab(current.tabId)&&!projectOperationBlocked(current.tabId)&&
+    !assistantAuxiliaryBlocksTab(current.tabId)&&!$("assistant-native-search").value.trim();
+}
+function verifiedProjectCreateEditor(editor:AssistantProjectCreateEditor|undefined){
+  return editor&&typeof editor.token==="string"&&editor.token.length>0&&editor.token.length<=256&&!/[\u0000-\u001f\u007f]/u.test(editor.token)&&
+    editor.label==="Project name"&&editor.value===""&&editor.memory==="Default memory"&&Number.isInteger(editor.maxLength)&&editor.maxLength>0&&editor.maxLength<=200?editor:null;
+}
+function projectCreateTextValid(menu:AssistantSidebarRowState,text:string){
+  return !!menu.createEditor&&typeof text==="string"&&text.length>0&&text.length<=menu.createEditor.maxLength&&text.trim()===text&&!/[\u0000-\u001f\u007f]/u.test(text);
+}
+function verifiedCreatedProject(value:{id:string;route:string}|undefined,baseline:string[]|undefined){
+  const route=/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(value?.route??"");
+  return value&&route&&value.id==="project:"+route[1]&&!baseline?.includes(value.id)?value:null;
+}
+function createdProjectReviewRoute(menu:AssistantSidebarRowState,snapshot:AssistantProviderSnapshot|undefined){
+  const page=snapshot?.sidebar?.projectPage;
+  return !!menu.createExpected&&!!snapshot?.route&&snapshot.route!==menu.route&&page?.title===menu.createExpected&&
+    !!verifiedCreatedProject({id:page.id,route:snapshot.route},menu.createBaselineIds);
+}
+async function invokeAssistantProjectCreate(menu:AssistantSidebarRowState,operation:AssistantProjectCreateRequest["operation"],text?:string){
+  const current=assistantPresentationSnapshot,bridge=window.equinoxShell;
+  const recoveryRoute=operation==="recover"&&createdProjectReviewRoute(menu,current?.snapshot);
+  if(!bridge?.assistantProjectCreate||menu.projectCreate!==true||assistantSidebarRowMenu!==menu||menu.busy||menu.tabId!==assistantSelectedTab||current?.tabId!==menu.tabId||
+    !assistantPresentationEligible()||assistantNativeAction||assistantMenuState||assistantProviderOpen||assistantReconcileBusy||transcriptBlocksTab(menu.tabId)||
+    assistantUncertain.has(menu.tabId)||attachmentBlocksTab(menu.tabId)||projectOperationBlocked(menu.tabId)||current.snapshot.route!==menu.route&&!recoveryRoute)return false;
+  if(operation==="open"&&(menu.uncertain||menu.createEditor||!assistantReadySnapshot(current.snapshot)||current.snapshot.token!==menu.projectSnapshotToken||
+    current.snapshot.sidebar?.projectCreateAvailable!==true||!verifiedAssistantWorkspace(current.snapshot.sidebar.workspace).some(item=>item.id==="new-project")||
+    current.snapshot.working||hasAssistantTabDraft(menu.tabId)||assistantExternalDraftTabs.has(menu.tabId)))return false;
+  if(operation==="save"&&(menu.uncertain||menu.createExpected!==undefined||!projectCreateTextValid(menu,text??"")||hasAssistantTabDraft(menu.tabId)))return false;
+  if(operation==="cancel"&&(menu.uncertain||!menu.createEditor||menu.createExpected!==undefined))return false;
+  const token=operation==="open"?menu.projectSnapshotToken:operation==="save"||operation==="cancel"?menu.createEditor?.token:undefined;
+  if(operation!=="recover"&&!token)return false;
+  if(operation==="save")menu.createExpected=text!;
+  menu.busy=true;menu.notice="";++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderSidebarRowMenu();renderAssistantPresentation();
+  let receipt:AssistantProjectCreateReceipt|null=null;
+  try{receipt=await bridge.assistantProjectCreate({tabId:menu.tabId,route:menu.route,operation,...(token?{token}:{}),...(operation==="save"&&text!==undefined?{text}:{})});}
+  catch{/* The exact name form may have submitted. Never repeat the create. */}
+  if(assistantSidebarRowMenu!==menu)return false;
+  menu.busy=false;
+  const editor=verifiedProjectCreateEditor(receipt?.editor),project=verifiedCreatedProject(receipt?.project,menu.createBaselineIds);
+  if(receipt?.outcome==="confirmed"&&editor&&!receipt.project&&!receipt.menuClosed&&(operation==="open"||
+    operation==="recover"&&editor.token!==menu.createEditor?.token&&editor.token!==menu.projectSnapshotToken)){
+    const preserved=menu.createEditor?sidebarRenameInput().value:menu.createExpected??"";
+    // The adapter only returns a recovered editor when the genuine provider
+    // input is still blank and no submission was admitted. Keep the local
+    // name, but only a fresh explicit Create can ever insert or submit it.
+    menu.createEditor=editor;menu.rename=true;menu.uncertain=false;menu.createReviewPolling=false;delete menu.createExpected;menu.notice="";
+    sidebarRenameInput().value=preserved;renderSidebarRowMenu(true);renderAssistantPresentation();return false;
+  }
+  if(receipt?.outcome==="confirmed"&&receipt.menuClosed===true&&receipt.pending!==true&&!receipt.editor&&operation!=="open"){
+    if(project&&(operation==="save"||operation==="recover")&&project.route!==menu.route){
+      forgetSidebarRowMenu();assistantNativeNotice="Project created.";closeCompactAssistantSidebar();invalidateAssistantPresentation(false);syncEmbeddedChatLayout();return true;
+    }
+    if(!receipt.project&&(operation==="cancel"||operation==="recover"&&menu.createExpected===undefined)){
+      forgetSidebarRowMenu();invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return true;
+    }
+    if(!receipt.project&&operation==="recover"&&menu.createExpected!==undefined){
+      // Closed without a verified new project is not a confirmed creation.
+      // Retire only the closed provider form; never assert it was created.
+      forgetSidebarRowMenu();assistantNativeNotice="Project creation could not be verified. No request was repeated.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return true;
+    }
+  }
+  if(receipt?.outcome==="refused"&&receipt.pending!==true&&operation==="open"){
+    assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"New project could not be opened. Try again after the sidebar refreshes."};
+    forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
+  }
+  if(receipt?.outcome==="refused"&&receipt.pending===false&&operation==="save"){
+    // No positive proof of a completed create; retain the typed name.
+    menu.notice="Project creation could not be verified. No request was repeated.";
+  }else menu.notice="The project creation form could not be verified. Recover it before continuing.";
+  menu.uncertain=true;menu.createReviewPolling=menu.createExpected!==undefined;
+  renderSidebarRowMenu(true);renderAssistantPresentation();if(menu.createReviewPolling)scheduleAssistantPresentation(0);return false;
+}
+async function openAssistantProjectCreate(anchor:HTMLElement){
+  if(!canOpenAssistantProjectCreate())return;
+  const current=assistantPresentationSnapshot!,snapshot=current.snapshot;
+  const ids=snapshot.sidebar?.groups.flatMap(group=>group.items.filter(item=>item.kind==="project").map(item=>item.id))??[];
+  assistantSidebarRowRefusal=null;
+  assistantSidebarRowMenu={tabId:current.tabId,route:snapshot.route!,id:"project:create",title:localizeUiText("New project"),anchor,busy:false,uncertain:false,notice:"",projectCreate:true,projectSnapshotToken:snapshot.token!,createBaselineIds:[...new Set(ids)]};
+  renderSidebarRowMenu();await invokeAssistantProjectCreate(assistantSidebarRowMenu,"open");
+}
 function currentProjectSourceOwner(id:string){
   const current=assistantPresentationSnapshot,snapshot=current?.snapshot,page=verifiedProjectPage(snapshot);
   return current?.tabId===assistantSelectedTab&&page?.id===id&&page.sourceCatalogue?.menuAvailable===true&&
@@ -1280,7 +1374,7 @@ async function openAssistantProjectSources(id:string,anchor:HTMLElement){
 }
 function closeOrRecoverSidebarMenu(menu:AssistantSidebarRowState){
   if(menu.archiveConfirm&&!menu.busy&&!menu.uncertain){menu.archiveConfirm=false;renderSidebarRowMenu(true);return;}
-  return menu.projectSources?menu.sourceUpload&&!menu.uncertain?Promise.resolve(false):invokeAssistantProjectSources(menu,menu.uncertain?"recover":"close"):menu.project?invokeAssistantProjectMenu(menu,menu.uncertain?"recover":menu.projectEditor?"rename-cancel":"close"):invokeSidebarRowMenu(menu,menu.uncertain?"recover":"close");
+  return menu.projectCreate?invokeAssistantProjectCreate(menu,menu.uncertain?"recover":"cancel"):menu.projectSources?menu.sourceUpload&&!menu.uncertain?Promise.resolve(false):invokeAssistantProjectSources(menu,menu.uncertain?"recover":"close"):menu.project?invokeAssistantProjectMenu(menu,menu.uncertain?"recover":menu.projectEditor?"rename-cancel":"close"):invokeSidebarRowMenu(menu,menu.uncertain?"recover":"close");
 }
 function verifiedSidebarRowMenu(value:AssistantSidebarRowMenu|undefined):AssistantSidebarRowMenu|null{
   const allowed=["pin","unpin","rename","archive","share","copy-link","lock","move-project","delete"];
@@ -1309,17 +1403,21 @@ function renderSidebarRowMenu(focus=false){
   const status=$("assistant-native-sidebar-menu-status");status.hidden=!menu.busy&&!menu.notice;setText("assistant-native-sidebar-menu-status",menu.busy?(menu.sourceOperation==="choose-files"?"Choosing project files…":menu.sourceOperation==="upload-files"?"Uploading project files…":menu.sourceOperation==="cancel-files"?"Cancelling selected files…":"Loading options…"):menu.notice);
   const operationLocked=menu.busy||!!assistantNativeAction||!!assistantMenuState||assistantProviderOpen||projectOperationBlocked(menu.tabId)||transcriptBlocksTab(menu.tabId);
   const close=$("assistant-native-sidebar-menu-close"),submenu=menu.menu?.projectTargets!==undefined;
-  close.hidden=!!menu.sourceUpload&&!menu.uncertain;close.disabled=operationLocked;close.textContent=menu.uncertain?"↻":submenu?"‹":"×";close.title=localizeUiText(menu.uncertain?"Recover menu":submenu?"Back to conversation actions":"Close");close.setAttribute("aria-label",close.title);
+  close.hidden=(!!menu.sourceUpload||!!menu.createEditor)&&!menu.uncertain;close.disabled=operationLocked;close.textContent=menu.uncertain?"↻":submenu?"‹":"×";close.title=localizeUiText(menu.uncertain?"Recover menu":submenu?"Back to conversation actions":"Close");close.setAttribute("aria-label",close.title);
   $("assistant-native-sidebar-menu-recover").hidden=!menu.uncertain;
   $("assistant-native-sidebar-menu-recover").disabled=operationLocked;
   rename.hidden=!menu.rename;rows.hidden=!!menu.rename;
-  setText("assistant-native-sidebar-rename-label",menu.project?"Project name":"Rename conversation");
-  const renameInput=sidebarRenameInput();renameInput.maxLength=menu.projectEditor?.maxLength??200;
-  renameInput.disabled=!menu.projectEditor&&(operationLocked||menu.uncertain);renameInput.readOnly=!!menu.projectEditor&&(operationLocked||menu.uncertain);
-  $("assistant-native-sidebar-rename-save").disabled=operationLocked||menu.uncertain||(menu.project? !projectRenameTextValid(menu,renameInput.value):!renameInput.value.trim()||renameInput.value===menu.title||renameInput.value.length>200);
-  $("assistant-native-sidebar-rename-cancel").disabled=operationLocked||!!menu.projectEditor&&menu.uncertain;
+  setText("assistant-native-sidebar-rename-label",menu.project||menu.projectCreate?"Project name":"Rename conversation");
+  const renameInput=sidebarRenameInput();renameInput.maxLength=menu.createEditor?.maxLength??menu.projectEditor?.maxLength??200;
+  const memory=$("assistant-native-project-create-memory");memory.hidden=!menu.createEditor;
+  if(menu.createEditor)setText("assistant-native-project-create-memory","Default memory");
+  $("assistant-native-sidebar-rename-save").textContent=localizeUiText(menu.projectCreate?"Create project":"Save");
+
+  renameInput.disabled=!menu.projectEditor&&!menu.createEditor&&(operationLocked||menu.uncertain);renameInput.readOnly=(!!menu.projectEditor||!!menu.createEditor)&&(operationLocked||menu.uncertain);
+  $("assistant-native-sidebar-rename-save").disabled=operationLocked||menu.uncertain||(menu.projectCreate?!projectCreateTextValid(menu,renameInput.value)||menu.createExpected!==undefined:menu.project? !projectRenameTextValid(menu,renameInput.value):!renameInput.value.trim()||renameInput.value===menu.title||renameInput.value.length>200);
+  $("assistant-native-sidebar-rename-cancel").disabled=operationLocked||(!!menu.projectEditor||!!menu.createEditor)&&menu.uncertain;
   const options:HTMLElement[]=[];
-  rows.setAttribute("aria-label",localizeUiText(menu.projectSources?"Add source":menu.project?"Project actions":"Conversation actions"));
+  rows.setAttribute("aria-label",localizeUiText(menu.projectCreate?"New project":menu.projectSources?"Add source":menu.project?"Project actions":"Conversation actions"));
   if(menu.project){
     for(const item of menu.projectMenu?.items??[]){
       const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";
@@ -1421,7 +1519,7 @@ function forgetSidebarRowMenu(restoreFocus=true){
 }
 async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:AssistantSidebarRowRequest["operation"],action?:AssistantSidebarRowAction,text?:string,projectId?:string){
   const bridge=window.equinoxShell;
-  if(!bridge?.assistantSidebarAction||menu.project||menu.projectSources||assistantSidebarRowMenu!==menu||menu.busy||menu.tabId!==assistantSelectedTab||!assistantPresentationEligible()||
+  if(!bridge?.assistantSidebarAction||menu.project||menu.projectSources||menu.projectCreate||assistantSidebarRowMenu!==menu||menu.busy||menu.tabId!==assistantSelectedTab||!assistantPresentationEligible()||
     assistantNativeAction||assistantMenuState||assistantProviderOpen||assistantReconcileBusy||transcriptBlocksTab(menu.tabId)||assistantUncertain.has(menu.tabId)||attachmentBlocksTab(menu.tabId)||
     projectOperationBlocked(menu.tabId)||assistantPresentationSnapshot?.snapshot.route!==menu.route)return false;
   if(operation==="open"&&(menu.uncertain||menu.menu))return false;
@@ -1485,7 +1583,7 @@ async function openSidebarRowMenu(id:string,anchor:HTMLElement){
 }
 type AssistantHistoryLoad={tabId:string;route:string;previous:AssistantProviderSnapshot;ids:string[];outcome?:"confirmed"|"refused"|"uncertain"};
 let assistantHistoryLoad:AssistantHistoryLoad|null=null;
-let assistantHistoryNotice:{tabId:string;route:string;text:string}|null=null;
+let assistantHistoryNotice:{tabId:string;route:string;text:string;diagnostic?:string}|null=null;
 function recentSidebarIds(snapshot:AssistantProviderSnapshot|undefined){
   const groups=snapshot?.sidebar?.groups.filter(group=>group.id==="recent"&&group.kind==="recent");
   if(groups?.length!==1||groups[0]?.expanded!==true)return null;
@@ -1515,8 +1613,9 @@ async function loadAssistantHistory(){
   finally{
     if(assistantHistoryLoad===pending){
       pending.outcome=receipt?.outcome==="confirmed"?"confirmed":receipt?.outcome==="refused"?"refused":"uncertain";
-      assistantHistoryNotice={tabId:pending.tabId,route:pending.route,text:pending.outcome==="confirmed"?"Refreshing the conversation list…":
-        receipt?.reason==="sidebar-history-no-new-rows"?"No additional conversations appeared in this view.":pending.outcome==="refused"?"More conversations could not be loaded.":"Additional conversations could not be verified. No request was repeated."};
+      const diagnostic=sidebarSafeHistoryWake(receipt?.diagnostic);
+      assistantHistoryNotice={tabId:pending.tabId,route:pending.route,...(diagnostic?{diagnostic}:{}),text:pending.outcome==="confirmed"?"Refreshing the conversation list…":
+        receipt?.reason==="sidebar-history-render-unavailable"?"The hidden conversation view could not load more. Use Search all chats.":receipt?.reason==="sidebar-history-no-new-rows"?"No additional conversations appeared in this view.":pending.outcome==="refused"?"More conversations could not be loaded.":"Additional conversations could not be verified. No request was repeated."};
     }
     assistantNativeAction=null;
     invalidateAssistantPresentation(true);syncEmbeddedChatLayout();
@@ -1539,13 +1638,40 @@ function reconcileAssistantHistory(result:{tabId:string;snapshot:AssistantProvid
   if(ids.length>pending.ids.length){assistantHistoryNotice={tabId:pending.tabId,route:pending.route,text:"More conversations are now displayed."};}
   else if(pending.outcome==="confirmed"){assistantHistoryNotice={tabId:pending.tabId,route:pending.route,text:"Additional conversations could not be verified. No request was repeated."};}
 }
+const assistantWorkspaceKinds:Readonly<Record<AssistantWorkspaceItem["id"],AssistantWorkspaceItem["kind"]>>={
+  scheduled:"navigation",space:"navigation",plugins:"navigation",images:"navigation",more:"menu",temporary:"toggle",
+  "new-project":"create","new-space":"menu","mode-chat":"mode","mode-work":"mode"
+};
+function verifiedAssistantWorkspace(catalogue:AssistantWorkspaceCatalog|undefined){
+  const items=catalogue?.items;
+  if(!Array.isArray(items)||items.length>10||items.some(item=>!item||!Object.hasOwn(assistantWorkspaceKinds,item.id)||
+    assistantWorkspaceKinds[item.id]!==item.kind||typeof item.label!=="string"||!item.label||item.label.length>100||
+    /[\u0000-\u001f\u007f]/u.test(item.label)||item.enabled!==false||item.selected!==undefined&&
+    (typeof item.selected!=="boolean"||item.kind!=="mode"&&item.kind!=="toggle"))||new Set(items.map(item=>item.id)).size!==items.length)return [];
+  const modes=items.filter(item=>item.kind==="mode");
+  // Do not claim a selected mode from a partial or contradictory pair.
+  return modes.length&&(modes.length!==2||modes.filter(item=>item.selected===true).length!==1||modes.filter(item=>item.selected===false).length!==1)?
+    items.filter(item=>item.kind!=="mode"):items;
+}
+const assistantWorkspaceIcons:Readonly<Record<AssistantWorkspaceItem["id"],string>>={
+  scheduled:"M5 5h14v15H5zM8 3v4m8-4v4M5 9h14m-7 3v4l3 1",
+  space:"M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  plugins:"M8 7h8v6a4 4 0 0 1-8 0zM10 3v4m4-4v4m-2 10v4",
+  images:"M4 5h16v14H4zM7 15l4-4 3 3 2-2 4 4M15 9h.01",
+  more:"M5 12h.01M12 12h.01M19 12h.01",
+  temporary:"M12 3a9 9 0 1 0 9 9m-9-5v5l3 2m3-10 3 3m0-4v4h-4",
+  "new-project":"M3 6h7l2 2h9v12H3zM12 11v6m-3-3h6",
+  "new-space":"M4 4h16v16H4zM12 8v8m-4-4h8",
+  "mode-chat":"M4 5h16v12H9l-5 4z",
+  "mode-work":"M4 7h16v13H4zM9 7V4h6v3m-11 5h16"
+};
 function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const host=$("assistant-native-conversations"),search=($("assistant-native-search").value||"").trim().toLocaleLowerCase(state.language==="tr"?"tr-TR":"en-US");
   const current=assistantPresentationSnapshot?.tabId===assistantSelectedTab?assistantPresentationSnapshot?.snapshot:undefined;
   const pendingHistory=assistantHistoryLoad?.tabId===assistantSelectedTab&&(!current?.route||current.route===assistantHistoryLoad.route)&&current?.reason!=="sign-in"?assistantHistoryLoad:null;
   if(pendingHistory)snapshot=pendingHistory.previous;
   const ready=assistantReadySnapshot(current),groups=assistantSidebarGroups(snapshot);
-  const diagnostic=sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic),historyDiagnostic=sidebarSafeHistoryDiagnostic(snapshot?.sidebar?.historyDiagnostic);
+  const diagnostic=sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic),historyDiagnostic=sidebarSafeHistoryDiagnostic(snapshot?.sidebar?.historyDiagnostic),historyWake=sidebarSafeHistoryWake(snapshot?.sidebar?.historyWakeDiagnostic)||sidebarSafeHistoryWake(assistantHistoryNotice?.diagnostic);
   const refusal=assistantSidebarRowRefusal?.tabId===assistantSelectedTab&&assistantSidebarRowRefusal.route===(current?.route??snapshot?.route)?assistantSidebarRowRefusal:null;
   const old=new Map([...host.children].map(node=>[(node as HTMLElement).dataset.listKey,node as HTMLElement]));
   const wanted=new Set<string>();let position=0,shownRows=0;
@@ -1553,6 +1679,58 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   $("assistant-native-search").disabled=assistantAuxiliaryBlocksTab(assistantSelectedTab);
   const visibleChat=(item:AssistantSidebarItem)=>!search||item.title.toLocaleLowerCase(state.language==="tr"?"tr-TR":"en-US").includes(search);
   function place(node:HTMLElement,key:string){if(host.children[position]!==node)host.insertBefore(node,host.children[position]??null);wanted.add(key);++position;}
+  const workspace=verifiedAssistantWorkspace(snapshot?.sidebar?.workspace);
+  const projectCreate=workspace.find(item=>item.id==="new-project");
+  const projectSection=groups.some(group=>group.kind==="projects"&&group.id==="projects");
+  function workspaceHeading(key:string,label:string){
+    let heading=old.get(key);
+    if(!heading){heading=document.createElement("p");heading.dataset.listKey=key;heading.className="assistant-native-workspace-heading";}
+    heading.textContent=localizeUiText(label);place(heading,key);
+  }
+  function workspaceEntry(item:AssistantWorkspaceItem,key:string,inProject=false){
+    let row=old.get(key) as HTMLButtonElement|undefined;
+    if(!row){
+      row=document.createElement("button");row.type="button";row.dataset.listKey=key;row.className="assistant-native-workspace-entry";
+      const label=document.createElement("span"),status=document.createElement("small");
+      row.append(assistantIcon(assistantWorkspaceIcons[item.id]),label,status);
+      row.addEventListener("click",event=>{if(event.isTrusted&&row!.dataset.workspaceId==="new-project"&&!row!.disabled)void openAssistantProjectCreate(row!);});
+    }
+    row.classList.toggle("is-project-create",inProject);row.dataset.workspaceId=item.id;
+    row.querySelector("span")!.textContent=localizeUiText(item.label);
+    const supported=item.id==="new-project"&&snapshot?.sidebar?.projectCreateAvailable===true&&!!window.equinoxShell?.assistantProjectCreate;
+    const status=row.querySelector("small")!;status.hidden=supported;status.textContent=localizeUiText("Unavailable");
+    const createReady=supported&&canOpenAssistantProjectCreate();
+    row.title=localizeUiText(item.label)+(supported?(createReady?"":" · "+localizeUiText(hasAssistantTabDraft(assistantSelectedTab??"")?"Finish your draft before creating a project.":"Finish the active Assistant interaction first.")):" · "+localizeUiText("Unavailable in Assistant"));
+    row.setAttribute("aria-label",row.title);row.disabled=!createReady;
+    if(supported){row.setAttribute("aria-haspopup","dialog");row.setAttribute("aria-expanded",String(assistantSidebarRowMenu?.projectCreate===true));}
+    else{row.removeAttribute("aria-haspopup");row.removeAttribute("aria-expanded");}
+    if(item.kind==="toggle"&&item.selected!==undefined)row.setAttribute("aria-pressed",String(item.selected));else row.removeAttribute("aria-pressed");
+    // These are real provider-observed controls, not a fallback navigation
+    // path. No action is dispatched before its own typed adapter exists.
+    place(row,key);
+  }
+  if(!search&&workspace.length){
+    const modes=workspace.filter(item=>item.kind==="mode");
+    if(modes.length===2){
+      const key="workspace:modes";let mode=old.get(key);
+      if(!mode){mode=document.createElement("div");mode.dataset.listKey=key;mode.className="assistant-native-workspace-modes";mode.setAttribute("role","group");}
+      mode.setAttribute("aria-label",localizeUiText("Provider conversation mode"));
+      const currentModes=new Map([...mode.children].map(node=>[(node as HTMLElement).dataset.modeId,node as HTMLButtonElement]));
+      for(const item of modes){
+        let control=currentModes.get(item.id);
+        if(!control){control=document.createElement("button");control.type="button";control.dataset.modeId=item.id;control.append(assistantIcon(assistantWorkspaceIcons[item.id]),document.createElement("span"));mode.append(control);}
+        control.lastElementChild!.textContent=localizeUiText(item.label);
+        control.disabled=true;control.setAttribute("aria-pressed",String(item.selected===true));
+        control.title=localizeUiText(item.label)+" · "+localizeUiText(item.selected?"Current provider mode":"Unavailable in Assistant");
+        control.setAttribute("aria-label",control.title);
+      }
+      place(mode,key);
+    }
+    const top=workspace.filter(item=>item.kind!=="mode"&&(item.id!=="new-project"||!projectSection));
+    if(top.length){workspaceHeading("workspace:heading","Workspace");for(const item of top)workspaceEntry(item,"workspace:"+item.id);}
+    if(groups.length)workspaceHeading("workspace:history-heading","Conversation history");
+  }
+
   function rowButton(item:AssistantSidebarItem,key:string,level:number){
     let wrapper=old.get(key);
     if(!wrapper){
@@ -1608,6 +1786,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
     heading.setAttribute("aria-expanded",String(expanded));heading.disabled=!!search||disclosureLocked||(observed?!admitted:!localDisclosure);
     heading.firstElementChild!.textContent=group.label;heading.lastElementChild!.textContent=observed||localDisclosure?expanded?"⌄":"›":"";
     place(heading,groupKey);
+    if(!search&&group.kind==="projects"&&group.id==="projects"&&projectCreate)workspaceEntry(projectCreate,groupKey+":new-project",true);
     if(!expanded)continue;
     if(!search&&snapshot?.sidebar&&available.length===0){
       const emptyKey=groupKey+":empty";let empty=old.get(emptyKey);
@@ -1667,7 +1846,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   }else if(!search&&(pagination==="at-end"||pagination==="limit")){
     const key="history:pagination-note";let footer=old.get(key);
     if(!footer){footer=document.createElement("p");footer.dataset.listKey=key;footer.className="assistant-native-sidebar-empty";}
-    footer.textContent=localizeUiText(pagination==="at-end"?"No more conversations are currently available in this view.":"The displayed history limit has been reached. Use Search all chats to find earlier conversations.");
+    footer.textContent=localizeUiText(pagination==="at-end"?(/^history-wake events=\d{1,3}\/0 notify=1 frame=0 observer=0\/0 /u.test(historyWake)?"The hidden conversation view could not load more. Use Search all chats.":"No more conversations are currently available in this view."):"The displayed history limit has been reached. Use Search all chats to find earlier conversations.");
     place(footer,key);
   }
   for(const [key,node] of old)if(!key||!wanted.has(key))node.remove();
@@ -1675,7 +1854,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const note=refusal?refusal.notice??"Conversation actions could not be opened. Try again after the sidebar refreshes.":historyNotice||(!pendingHistory?.outcome&&pendingHistory?"Loading more conversations…":"")||(projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?(current?.status==="provider"?"The conversation list is currently unavailable in Assistant.":"Loading conversations…"):search&&!shownRows?"No matching displayed chats.":(snapshot.sidebar?.partial||diagnostic)?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"");
   $("assistant-native-history-note").hidden=!note;setText("assistant-native-history-note",note);
   const projectDiagnostic=assistantSelectedTab?assistantProjectDiagnostics.get(assistantSelectedTab):undefined;
-  const diagnosticParts=[diagnostic,historyDiagnostic,refusal?.reason,projectDiagnostic?.code,projectDiagnostic?.detail,verifiedProjectReason(current?.eligibilityReason)||verifiedProjectReason(current?.reason),!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
+  const diagnosticParts=[diagnostic,historyDiagnostic,historyWake,refusal?.reason,projectDiagnostic?.code,projectDiagnostic?.detail,verifiedProjectReason(current?.eligibilityReason)||verifiedProjectReason(current?.reason),!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
   const details=$("assistant-native-sidebar-diagnostic");
   details.hidden=diagnosticParts.length===0;
   details.textContent=diagnosticParts.length?localizeUiText("Sidebar diagnostic")+": "+diagnosticParts.join("; "):"";
@@ -2641,9 +2820,14 @@ async function invokeAssistantShortcut(menu:AssistantNativeMenuState,operation:A
   const bridge=window.equinoxShell,editor=menu.shortcut,token=operation==="open"?menu.menu?.token:editor?.token;
   if(!bridge?.assistantAccountShortcut||!sameAssistantMenu(menu)||menu.kind!=="account"||menu.busy||menu.editor||menu.privacy||menu.pluginTool||menu.accountTextRecovery||!token||
     (operation==="open"?!option||!isAccountShortcutItem(option)||!menu.menu?.items.some(item=>item.id===option.id&&isAccountShortcutItem(item)):!editor||editor.failed||operation==="apply"&&!editor.chord))return false;
-  menu.busy=true;menu.notice="";delete menu.reasonCode;renderAssistantMenu();renderAssistantPresentation();++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
+  menu.busy=true;menu.notice="";delete menu.reasonCode;++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
+  let pending:Promise<AssistantAccountShortcutReceipt>|undefined;
+  // Bind the trusted gesture before render/focus/draft synchronization,
+  // just like the native text and permission confirmation paths.
+  try{pending=bridge.assistantAccountShortcut({tabId:menu.tabId,route:menu.route,operation,token,...(operation==="open"?{id:option!.id}:{}),...(operation==="apply"?{chord:editor!.chord!}:{})});}catch{/* Never replay a captured shortcut. */}
+  renderAssistantMenu();renderAssistantPresentation();
   let receipt:AssistantAccountShortcutReceipt={outcome:"uncertain"};
-  try{receipt=await bridge.assistantAccountShortcut({tabId:menu.tabId,route:menu.route,operation,token,...(operation==="open"?{id:option!.id}:{}),...(operation==="apply"?{chord:editor!.chord!}:{})});}catch{/* Never replay a captured shortcut. */}
+  try{if(pending)receipt=await pending;}catch{/* Never replay a captured shortcut. */}
   if(!sameAssistantMenu(menu))return false;
   menu.busy=false;const observed=receipt?.editor;
   if(receipt?.outcome==="confirmed"&&operation==="open"&&observed&&typeof observed.token==="string"&&observed.token!==token&&observed.token.length>0&&observed.token.length<=256&&observed.label===option!.label&&
@@ -2658,8 +2842,9 @@ async function invokeAssistantShortcut(menu:AssistantNativeMenuState,operation:A
     if(fresh){menu.menu=fresh;menu.notice="";renderAssistantMenu(true);renderAssistantPresentation();return false;}
     forgetAssistantMenu(restoreFocus,true);invalidateAssistantPresentation(true);return true;
   }
-  if(editor){editor.failed=true;editor.token="";menu.notice="The keyboard shortcut change could not be verified. No key was sent again.";renderAssistantMenu(true);renderAssistantPresentation();return false;}
-  menu.notice="The keyboard shortcut editor could not be opened.";return recoverAssistantAccountText(menu,restoreFocus);
+  const diagnostic=typeof receipt.reason==="string"&&receipt.reason.length<=100&&/^(?:account-shortcut-|shortcut-)[a-z0-9:-]+$/u.test(receipt.reason)?receipt.reason:"";
+  if(editor){editor.failed=true;editor.token="";menu.notice="The keyboard shortcut change could not be verified. No key was sent again."+(diagnostic?` (${diagnostic})`:"");renderAssistantMenu(true);renderAssistantPresentation();return false;}
+  menu.accountRecoveryNotice="The keyboard shortcut editor could not be opened."+(diagnostic?` (${diagnostic})`:"");return recoverAssistantAccountText(menu,restoreFocus);
 }
 function modelImprovementItem(item:AssistantNativeMenuItem){
   return item.id==="model-improvement"&&item.label==="Improve the model for everyone"&&item.kind==="choice"&&item.control==="privacy-switch"&&typeof item.selected==="boolean"&&!item.disabled;
@@ -3212,7 +3397,7 @@ function deferInitialProviderPane(result:{tabId:string;snapshot:AssistantProvide
 }
 function sidebarMenuBlocksPresentationPoll(){
   const menu=assistantSidebarRowMenu;
-  return !!menu&&!(menu.project===true&&menu.uncertain&&!menu.busy&&menu.projectReviewPolling===true&&!!menu.projectReview);
+  return !!menu&&!(menu.uncertain&&!menu.busy&&(menu.project===true&&menu.projectReviewPolling===true&&!!menu.projectReview||menu.projectCreate===true&&menu.createReviewPolling===true&&menu.createExpected!==undefined));
 }
 function projectMenuReviewPositive(menu:AssistantSidebarRowState,result:{tabId:string;snapshot:AssistantProviderSnapshot}){
   const snap=result.snapshot,review=menu.projectReview;
@@ -3248,6 +3433,26 @@ async function pollAssistantPresentation(){
     }
     assistantSelectedTab=result.tabId;
     if(restoreAssistantTranscriptAction(result)){assistantPresentationSnapshot=result;renderAssistantPresentation();return;}
+    const creating=assistantSidebarRowMenu?.projectCreate===true&&assistantSidebarRowMenu.createReviewPolling?assistantSidebarRowMenu:null;
+    const observedCreate=result.snapshot.projectCreate;
+    if(creating){
+      if(observedCreate&&observedCreate.route===creating.route&&creating.tabId===result.tabId){
+        creating.createReviewPolling=false;assistantPresentationSnapshot=result;renderSidebarRowMenu(true);renderAssistantPresentation();return;
+      }
+      // Do not assert creation via a visible title alone. Keep the local name
+      // and enable explicit observational terminal recovery on the exact new
+      // candidate route; only its backend receipt establishes creation.
+      assistantPresentationSnapshot=result;
+      if(assistantDisplaySnapshot?.snapshot.route&&result.snapshot.route&&assistantDisplaySnapshot.snapshot.route!==result.snapshot.route)assistantDisplaySnapshot=null;
+      creating.notice=createdProjectReviewRoute(creating,result.snapshot)?"A new project is visible. Recover the verified creation result.":"Project creation could not be verified. No request was repeated.";
+      renderSidebarRowMenu();renderAssistantPresentation();delay=700;return;
+    }
+    if(observedCreate&&observedCreate.route===result.snapshot.route){
+      const anchor=document.querySelector<HTMLElement>('[data-workspace-id="new-project"]')??$("assistant-native-sidebar");
+      assistantPresentationSnapshot=result;
+      assistantSidebarRowMenu={tabId:result.tabId,route:observedCreate.route,id:"project:create",title:localizeUiText("New project"),anchor,busy:false,uncertain:true,notice:"Recover the project creation form before continuing.",projectCreate:true};
+      renderSidebarRowMenu(true);renderAssistantPresentation();return;
+    }
     const reviewing=assistantSidebarRowMenu?.projectReviewPolling&&assistantSidebarRowMenu.project===true?assistantSidebarRowMenu:null;
     if(reviewing){
       const observed=result.snapshot.projectMenu;
@@ -3560,10 +3765,10 @@ function bindAssistantPresentation(){
   $("assistant-native-sidebar-menu-close").addEventListener("click",event=>{const menu=assistantSidebarRowMenu;if(event.isTrusted&&menu&&!menu.busy)void closeOrRecoverSidebarMenu(menu);});
   $("assistant-native-sidebar-menu-recover").addEventListener("click",event=>{const menu=assistantSidebarRowMenu;if(event.isTrusted&&menu?.uncertain)void closeOrRecoverSidebarMenu(menu);});
   sidebarRenameInput().addEventListener("input",()=>{if(assistantSidebarRowMenu)renderSidebarRowMenu();});
-  $("assistant-native-sidebar-rename-save").addEventListener("click",event=>{const menu=assistantSidebarRowMenu;if(event.isTrusted&&menu?.rename&&!menu.uncertain){if(menu.projectEditor)void invokeAssistantProjectMenu(menu,"rename-save",undefined,sidebarRenameInput().value);else if(!menu.project)void invokeSidebarRowMenu(menu,"act","rename",sidebarRenameInput().value);}});
-  $("assistant-native-sidebar-rename-cancel").addEventListener("click",event=>{const menu=assistantSidebarRowMenu;if(event.isTrusted&&menu&&!menu.busy&&!menu.uncertain){if(menu.projectEditor)void invokeAssistantProjectMenu(menu,"rename-cancel");else if(!menu.project){menu.rename=false;renderSidebarRowMenu(true);}}});
-  $("assistant-native-sidebar-menu").addEventListener("keydown",event=>{const menu=assistantSidebarRowMenu;if(!event.isTrusted||event.isComposing||event.key!=="Escape"||!menu||menu.busy)return;event.preventDefault();event.stopPropagation();if(menu.sourceUpload&&!menu.uncertain)return;if(menu.rename&&!menu.uncertain&&!menu.project){menu.rename=false;renderSidebarRowMenu(true);}else void closeOrRecoverSidebarMenu(menu);});
-  document.addEventListener("pointerdown",event=>{const menu=assistantSidebarRowMenu;if(!event.isTrusted||!menu||menu.busy||menu.uncertain||menu.sourceUpload||!(event.target instanceof Element)||event.target.closest("#assistant-native-sidebar-menu")||event.target.closest(".assistant-native-row-overflow")||event.target.closest("#assistant-native-project-home-overflow")||event.target.closest("#assistant-native-project-add-source"))return;void closeOrRecoverSidebarMenu(menu);});
+  $("assistant-native-sidebar-rename-save").addEventListener("click",event=>{const menu=assistantSidebarRowMenu;if(event.isTrusted&&menu?.rename&&!menu.uncertain){if(menu.createEditor)void invokeAssistantProjectCreate(menu,"save",sidebarRenameInput().value);else if(menu.projectEditor)void invokeAssistantProjectMenu(menu,"rename-save",undefined,sidebarRenameInput().value);else if(!menu.project&&!menu.projectCreate)void invokeSidebarRowMenu(menu,"act","rename",sidebarRenameInput().value);}});
+  $("assistant-native-sidebar-rename-cancel").addEventListener("click",event=>{const menu=assistantSidebarRowMenu;if(event.isTrusted&&menu&&!menu.busy&&!menu.uncertain){if(menu.createEditor)void invokeAssistantProjectCreate(menu,"cancel");else if(menu.projectEditor)void invokeAssistantProjectMenu(menu,"rename-cancel");else if(!menu.project&&!menu.projectCreate){menu.rename=false;renderSidebarRowMenu(true);}}});
+  $("assistant-native-sidebar-menu").addEventListener("keydown",event=>{const menu=assistantSidebarRowMenu;if(!event.isTrusted||event.isComposing||event.key!=="Escape"||!menu||menu.busy)return;event.preventDefault();event.stopPropagation();if(menu.sourceUpload&&!menu.uncertain||menu.createEditor&&!menu.uncertain)return;if(menu.rename&&!menu.uncertain&&!menu.project&&!menu.projectCreate){menu.rename=false;renderSidebarRowMenu(true);}else void closeOrRecoverSidebarMenu(menu);});
+  document.addEventListener("pointerdown",event=>{const menu=assistantSidebarRowMenu;if(!event.isTrusted||!menu||menu.busy||menu.uncertain||menu.sourceUpload||menu.projectCreate||!(event.target instanceof Element)||event.target.closest("#assistant-native-sidebar-menu")||event.target.closest(".assistant-native-row-overflow")||event.target.closest("#assistant-native-project-home-overflow")||event.target.closest("#assistant-native-project-add-source"))return;void closeOrRecoverSidebarMenu(menu);});
   window.addEventListener("resize",placeSidebarRowMenu);
   $("assistant-native-account-text-cancel").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.editor){if(menu.editor.failed)void dismissAssistantMenu();else void invokeAssistantAccountText(menu,"cancel");}});
   $("assistant-native-menu-recover").addEventListener("click",()=>{const menu=assistantMenuState;if(menu?.accountTextRecovery&&!menu.busy)void recoverAssistantAccountText(menu);else if(menu?.failed&&!menu.menu&&!menu.busy)void invokeAssistantMenu(menu,"recover");});
@@ -3715,7 +3920,7 @@ function bindAssistantTabs(){
       if(!window.confirm(localizeUiText("Close this tab with an unverified message action?")))return;
     }
     if(assistantSidebarRowMenu){
-      if(action==="close"&&id===assistantSidebarRowMenu.tabId&&assistantSidebarRowMenu.uncertain){if(!window.confirm(localizeUiText(assistantSidebarRowMenu.projectSources&&(assistantSidebarRowMenu.sourceUpload||assistantSidebarRowMenu.sourceUploadAttempted)?"Close this tab with unverified project source files? Files may already have been uploaded.":"Close this tab with an unverified conversation action?")))return;forgetSidebarRowMenu(false);}
+      if(action==="close"&&id===assistantSidebarRowMenu.tabId&&assistantSidebarRowMenu.uncertain){if(!window.confirm(localizeUiText(assistantSidebarRowMenu.projectCreate?"Close this tab with unverified project creation? A project may already have been created.":assistantSidebarRowMenu.projectSources&&(assistantSidebarRowMenu.sourceUpload||assistantSidebarRowMenu.sourceUploadAttempted)?"Close this tab with unverified project source files? Files may already have been uploaded.":"Close this tab with an unverified conversation action?")))return;forgetSidebarRowMenu(false);}
       else return;
     }
     if(assistantMenuState&&!await dismissAssistantMenu(false))return;

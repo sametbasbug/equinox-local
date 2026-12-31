@@ -9,7 +9,9 @@ export type AssistantSidebarProject={id:string;title:string;kind:"project";activ
 export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean;actionable?:boolean};
 type ProjectTabId="project-tab:chats"|"project-tab:sources";
 type ProjectTab={id:ProjectTabId;label:string;selected:boolean};
-export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}}};
+export type AssistantWorkspaceItem={id:"scheduled"|"space"|"plugins"|"images"|"more"|"temporary"|"new-project"|"new-space"|"mode-chat"|"mode-work";label:string;kind:"navigation"|"menu"|"create"|"toggle"|"mode";enabled:false;selected?:boolean};
+export type AssistantWorkspaceCatalog={items:AssistantWorkspaceItem[]};
+export type AssistantSidebar={workspace?:AssistantWorkspaceCatalog;groups:AssistantSidebarGroup[];partial:boolean;projectCreateAvailable?:true;diagnostic?:string;historyDiagnostic?:string;historyWakeDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}}};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
   route: string | null;
@@ -22,6 +24,7 @@ export type AssistantProviderSnapshot = {
   conversations: Array<{ id: string; title: string; active: boolean;group?:string;kind?:"chat"|"project";projectId?:string }>;
   sidebar?:AssistantSidebar;
   projectMenu?:{route:string;id:string;pending:boolean};
+  projectCreate?:{route:string;pending:boolean};
   modelLabel?:string;
   effortLabel?:string;
   toolLabel?:string;
@@ -39,6 +42,7 @@ export type AssistantProviderAction =
   | { kind: "stop"; token: string }
   | { kind:"remove-tool";token:string;mode:"web-search"|"image" }
   | { kind: "open"; token: string; id: string };
+export type AssistantProjectCreateReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;editor?:{token:string;label:"Project name";value:string;maxLength:number;memory:"Default memory"};pending?:boolean;menuClosed?:boolean;project?:{id:string;route:string}};
 export type AssistantProjectMenuItem={id:"settings"|"pin"|"unpin"|"share"|"rename"|"home"|"delete";label:string;disabled:boolean};
 export type AssistantProjectMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantProjectMenuItem[]};editor?:{token:string;label:string;value:string;maxLength:number};pending?:boolean;menuClosed?:boolean};
 export type AssistantProviderReceipt = {
@@ -74,18 +78,24 @@ type NativeAttachmentWorld={document:string;route:string;identity:string;form:HT
   insertion?:{text:string;userIdentity:string|null;observationIdentity:string};clicked?:boolean};
 type NativeAttachmentProbe={status:"admitted"|"confirmed"|"waiting"|"refused"|"dispatched"|"inserted";identity?:string;userIdentity?:string|null};
 type NativeSidebarGroupOwner={heading:Element;content:Element;button:HTMLButtonElement;item:AssistantSidebarGroup};
+type NativeProjectCreateOwner={button:HTMLButtonElement;sidebar:Element;nav:Element};
+type NativeProjectCreateInput={document:string;operation:"open"|"read"|"prepare-save"|"verify-save"|"submit"|"cancel"|"verify-close";text?:string};
+type NativeProjectCreateProbe={status:"confirmed"|"inserted"|"dispatched"|"waiting"|"refused";reason?:string;baselineIds?:string[]};
+type NativeProjectCreateIdle={sidebar:Element;scope:ParentNode;form:HTMLFormElement|null;editor:HTMLElement|null;project?:ProjectComposerOwner};
+type NativeProjectCreateState={route:string;document:string;owner:NativeProjectCreateOwner;baselineIds:string[];idle:NativeProjectCreateIdle;dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;submit?:HTMLButtonElement;close?:HTMLButtonElement;icon?:HTMLButtonElement;memory?:HTMLButtonElement;typed?:string;submitted?:boolean;cancelled?:boolean};
 type NativeSidebarProjectOwner={outer:Element;row:Element;button:HTMLButtonElement;overflow:HTMLButtonElement|null;item:AssistantSidebarProject;group?:"pinned"|"projects"};
 type NativeProjectTabOwner={projectId:string;main:Element;button:HTMLButtonElement;panelId:string;item:ProjectTab};
-type NativeSidebarHistoryOwner={scroller:HTMLDivElement;section:Element;heading:Element;content:Element;ids:string[];state:"available"|"at-end"|"limit";top:number;max:number};
-type NativeSidebarHistoryInput={operation:"scroll"|"verify";document:string};
-type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused"};
+type NativeSidebarHistoryOwner={scroller:HTMLDivElement;section:Element;heading:Element;content:Element;ids:string[];state:"available"|"at-end"|"limit";top:number;max:number;lastAnchor?:Element};
+type NativeSidebarHistoryInput={operation:"scroll"|"verify"|"notify";document:string};
+type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused";notifyAvailable?:boolean;diagnostic?:string;frameUnavailable?:boolean};
+type NativeSidebarHistoryAction={route:string;document:string;owner:NativeSidebarHistoryOwner;started:number;events:number;trusted:number;observer:number;hit:boolean;frame:boolean;notified:boolean;cleanup:()=>void};
 type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"read-menu"|"read-menu-owner"|"choose-home"|"choose-rename"|"choose-pin"|"choose-unpin"|"read-rename"|"rename-save"|"rename-cancel"|"verify-rename"|"verify-transfer"|"close-menu"|"verify-close";expanded?:boolean;menuOnly?:boolean;text?:string};
 type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string;items?:AssistantProjectMenuItem[]};
 type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;menuItems?:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>;homeDispatched?:boolean;closed?:boolean;transfer?:"pinned"|"projects";rename?:{dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;save?:HTMLButtonElement;cancel?:HTMLButtonElement;expected?:string;dispatched?:boolean;cancelled?:boolean}};
 type ProjectComposerOwner={document:string;route:string;projectId:string;title:string;main:Element;row:Element;form:HTMLFormElement;composer:HTMLElement};
 type ProjectComposerInsertion={owner:ProjectComposerOwner;text:string};
-type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput;nativeAttachment?:NativeAttachmentInput;sidebarProject?:NativeSidebarProjectInput;sidebarHistory?:NativeSidebarHistoryInput;attachmentDelivery?:{files:readonly AssistantAttachmentFile[];text:string} };
-type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string;removedToolNonce?:string;toolRemovalAbsent?:boolean; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe;nativeAttachment?:NativeAttachmentProbe;sidebarProject?:NativeSidebarProjectProbe;sidebarHistory?:NativeSidebarHistoryProbe;attachmentDeliveredUser?:string };
+type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput;nativeAttachment?:NativeAttachmentInput;sidebarProject?:NativeSidebarProjectInput;projectCreate?:NativeProjectCreateInput;sidebarHistory?:NativeSidebarHistoryInput;attachmentDelivery?:{files:readonly AssistantAttachmentFile[];text:string} };
+type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string;removedToolNonce?:string;toolRemovalAbsent?:boolean; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe;nativeAttachment?:NativeAttachmentProbe;sidebarProject?:NativeSidebarProjectProbe;projectCreate?:NativeProjectCreateProbe;sidebarHistory?:NativeSidebarHistoryProbe;attachmentDeliveredUser?:string };
 
 const WORLD = 1003;
 const WAIT_MS = 2500;
@@ -780,7 +790,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantProjectComposer?:ProjectComposerOwner;__equinoxAssistantProjectInsertion?:ProjectComposerInsertion;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>;history?:NativeSidebarHistoryOwner};__equinoxAssistantSidebarHistoryAction?:{route:string;document:string;owner:NativeSidebarHistoryOwner};__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string;projectId?:string}};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantProjectComposer?:ProjectComposerOwner;__equinoxAssistantProjectInsertion?:ProjectComposerInsertion;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>;history?:NativeSidebarHistoryOwner;create?:NativeProjectCreateOwner};__equinoxAssistantProjectCreate?:NativeProjectCreateState;__equinoxAssistantSidebarHistoryAction?:NativeSidebarHistoryAction;__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string;projectId?:string}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
   if(world.__equinoxAssistantAliasAdmission&&!world.__equinoxAssistantAliasAdmission.route&&Date.now()>=world.__equinoxAssistantAliasAdmission.expiresAt)delete world.__equinoxAssistantAliasAdmission;
@@ -920,6 +930,114 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return invalid?"":clean(fragments.join(""));
     };
 
+  const historyWakeDiagnostic=(action:NativeSidebarHistoryAction)=>{
+    const clamped=(value:number)=>Math.min(999,Math.max(0,value)),bit=(value:boolean)=>value?1:0;
+    const state=document.visibilityState;
+    return "history-wake events="+clamped(action.events)+"/"+clamped(action.trusted)+" notify="+bit(action.notified)+
+      " frame="+bit(action.frame)+" observer="+clamped(action.observer)+"/"+bit(action.hit)+" visibility="+(["visible","hidden"].includes(state)?state:"other");
+  };
+  const projectCreateOwner=(sidebar:Element):NativeProjectCreateOwner|null=>{
+    const navs=shown(sidebar,'nav[aria-label]').filter(n=>/^(?:Chat history|Conversation history|Sohbet geçmişi)$/iu.test(n.getAttribute("aria-label")??""));
+    if(navs.length!==1)return null;
+    const nav=navs[0]!,buttons=document.querySelectorAll('[data-app-action-sidebar-project-create]'),button=buttons[0];
+    if(buttons.length!==1||!(button instanceof HTMLButtonElement)||!nav.contains(button)||!safeSidebarButton(button,true)||button.type!=="button"||button.form||
+      !["Yeni proje ekle","Add new project","New project"].includes(button.getAttribute("aria-label")??"")||button.getAttribute("aria-haspopup")!=="dialog"||
+      button.id||button.hasAttribute("aria-controls")||button.hasAttribute("aria-owns")||button.hasAttribute("aria-expanded")||button.hasAttribute("data-state")||
+      ownedCompactText(button)||button.parentElement?.tagName!=="DIV")return null;
+    return{button,sidebar,nav};
+  };
+  // Read-only workspace discovery. A matching label alone is not a
+  // destination: each item must be the unique actual semantic control under
+  // its admitted owner, and URL-based items must have the exact provider href.
+  // No navigation or unsupported action token is issued here.
+  const workspaceProjection=(sidebar:Element,sections:Array<{content:Element;heading:Element;group:AssistantSidebarGroup}>):AssistantWorkspaceCatalog|undefined=>{
+    if(sidebar.id!=="app-shell-sidebar"||document.querySelectorAll("#app-shell-sidebar").length!==1||!visible(sidebar))return undefined;
+    // The provider mounts a mirrored compact rail as well as the real flat
+    // history navigation. Choose the positively marked flat owner, never
+    // deduplicate two equal labels/URLs across physical mirrors.
+    const roots=shown(sidebar,'[data-sidebar-navigation-root="true"][data-sidebar-flat="true"]');
+    if(roots.length!==1)return undefined;
+    const nav=roots[0]!,primary=shown(nav,'[data-sidebar-primary-navigation="true"]');
+    if(primary.length!==1)return undefined;
+    const lists=shown(primary[0]!,'[data-sidebar-nav-list]');
+    if(lists.length!==1)return undefined;
+    const list=lists[0]!,items:AssistantWorkspaceItem[]=[];
+    const clean=(value:string)=>{const text=value.replace(/\s+/gu," ").trim();return text&&text.length<=100&&!/[\u0000-\u001f\u007f]/u.test(text)?text:"";};
+    const actualName=(node:Element)=>{
+      const direct=clean(node.getAttribute("aria-label")??""),painted=ownedCompactText(node,100),title=clean(node.getAttribute("title")??"");
+      const refs=(node.getAttribute("aria-labelledby")??"").trim().split(/\s+/u).filter(Boolean);
+      const labels=refs.length<=4?refs.map(id=>{const found=document.querySelectorAll("#"+CSS.escape(id));return found.length===1&&visible(found[0]!)?ownedCompactText(found[0]!,100):"";}):[];
+      if(refs.length&&(!labels.length||labels.some(value=>!value)))return "";
+      const named=clean(labels.join(" ")),evidence=[direct,named,painted,title].filter(Boolean);
+      return evidence.length&&evidence.every(value=>value===evidence[0])?evidence[0]!:"";
+    };
+    const maybe=(node:Element,pattern:RegExp)=>pattern.test(clean(node.getAttribute("aria-label")??""))||pattern.test(clean(node.getAttribute("title")??""))||pattern.test(clean(node.textContent??""))||pattern.test(clean(label(node)));
+    const safeButton=(node:Element)=>node instanceof HTMLButtonElement&&controlShown(node)&&!node.form&&!["submit","reset"].includes((node.getAttribute("type")??"").toLowerCase())&&
+      !node.closest('a[href],[role="link"],form,[contenteditable], [role="menu"],[role="dialog"],[role="listbox"]')&&
+      !["form","formaction","formtarget","formmethod","formenctype","formnovalidate","target"].some(attribute=>node.hasAttribute(attribute))&&
+      !node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="link"]');
+    const outsideHistory=(node:Element)=>!sections.some(section=>section.content.contains(node)||section.heading.contains(node))&&
+      !node.closest('[data-sidebar-project-container-id],[data-sidebar-archive-chatgpt-id],[data-interactive-row-link],[data-thread-title-trigger]');
+    const raw=all(list,'button,a[href]');
+    if(raw.length>32)return undefined;
+    function uniqueButton(pattern:RegExp,scope:(node:Element)=>boolean,needsMenu=false){
+      const matches=raw.filter(node=>scope(node)&&maybe(node,pattern)&&safeButton(node)&&pattern.test(actualName(node))&&
+        (!needsMenu||node.getAttribute("aria-haspopup")==="menu"&&node.getAttribute("aria-expanded")==="false"&&node.getAttribute("data-state")==="closed"));
+      return matches.length===1?matches[0]!:null;
+    }
+    function uniqueLink(pattern:RegExp,path:string,destination:string){
+      const matches=raw.filter(node=>{
+        if(!(node instanceof HTMLAnchorElement)||node.getAttribute("data-sidebar-destination")!==destination||!node.hasAttribute("data-sidebar-cycle-item")||
+          !outsideHistory(node)||!maybe(node,pattern)||!controlShown(node)||node.hasAttribute("download")||
+          node.closest('[role="menu"],[role="dialog"],[role="listbox"],form,[contenteditable]')||node.querySelector('button,input,select,textarea,[role="button"]')||!pattern.test(actualName(node)))return false;
+        try{const url=new URL(node.href);return url.origin==="https://chatgpt.com"&&!url.username&&!url.password&&!url.search&&!url.hash&&url.pathname.replace(/\/$/u,"")===path;}catch{return false;}
+      });
+      return matches.length===1?matches[0]!:null;
+    }
+    const add=(id:AssistantWorkspaceItem["id"],kind:AssistantWorkspaceItem["kind"],node:Element|null,selected?:boolean)=>{
+      if(node){const name=actualName(node);if(name)items.push({id,label:name,kind,enabled:false,...(selected!==undefined?{selected}:{})});}
+    };
+    add("scheduled","navigation",uniqueButton(/^(?:Scheduled|Scheduled tasks|Zamanlananlar|Zamanlanmış görevler|Planlanan görevler)$/u,node=>
+      outsideHistory(node)&&node.parentElement===list&&node.getAttribute("data-sidebar-destination")==="builtin:automations"&&node.hasAttribute("data-sidebar-cycle-item")));
+    const space=uniqueLink(/^(?:Space|Spaces|Alan|Alanlar)$/u,"/space","builtin:space");
+    add("space","navigation",space);
+    add("new-space","menu",uniqueButton(/^(?:Create in Space|Create Space|New Space|Space'te oluştur|Space’te oluştur|Alan oluştur|Yeni alan)$/u,node=>
+      !!space&&space.parentElement?.parentElement===list&&space.parentElement.contains(node)&&outsideHistory(node)&&!node.hasAttribute("data-sidebar-destination"),true));
+    add("plugins","navigation",uniqueLink(/^(?:Plugins|Eklentiler)$/u,"/plugins","builtin:skills"));
+    add("images","navigation",uniqueLink(/^(?:Images|Görseller|Görselleştirme)$/u,"/images","builtin:images"));
+    add("more","menu",uniqueButton(/^(?:More|Daha fazla)$/u,node=>outsideHistory(node)&&node.parentElement===list&&!node.hasAttribute("data-sidebar-destination"),true));
+    const projectSections=shown(nav,'section[data-sidebar-recents="false"][data-app-action-sidebar-section][data-app-action-sidebar-section-heading="Projects"]');
+    if(projectSections.length===1){
+      const section=projectSections[0]!,create=shown(section,'button[data-app-action-sidebar-project-create]');
+      const candidate=create.length===1?create[0]!:null;
+      if(candidate&&safeButton(candidate)&&candidate.getAttribute("type")==="button"&&candidate.getAttribute("aria-haspopup")==="dialog"&&
+        /^(?:Add new project|Add project|New project|Yeni proje ekle|Yeni proje)$/u.test(actualName(candidate))&&
+        candidate.closest('[data-chatgpt-project-conversation-drop-target]')&&!candidate.closest('[data-sidebar-project-container-id],[data-sidebar-archive-chatgpt-id]'))add("new-project","create",candidate);
+    }
+    // The exact app-shell header context surface independently establishes
+    // the global header owner. Temporary is in that surface; the paired
+    // mode controls are sibling buttons in its same actual main header.
+    const contexts=shown(document,'[data-testid="app-shell-header-context-menu-surface"]');
+    const header=contexts.length===1?contexts[0]!.closest("header"):null;
+    if(header&&visible(header)&&header.parentElement?.tagName==="MAIN"&&!header.closest('[data-message-id],[data-turn],[data-message-author-role]')){
+      const buttons=boundedShown(header,"button",80);
+      if(buttons){
+        const exact=(pattern:RegExp)=>buttons.filter(node=>maybe(node,pattern)&&safeButton(node)&&pattern.test(actualName(node)));
+        const temporary=exact(/^(?:Temporary chat|Turn on temporary chat|Turn off temporary chat|Geçici sohbet|Geçici sohbeti aç|Geçici sohbeti kapat)$/u).filter(node=>contexts[0]!.contains(node));
+        if(temporary.length===1){const node=temporary[0]!,pressed=node.getAttribute("aria-pressed");add("temporary","toggle",node,pressed==="true"?true:pressed==="false"?false:undefined);}
+        const chats=exact(/^(?:Chat|Sohbet)$/u),works=exact(/^(?:Work|Çalışma)$/u);
+        if(chats.length===1&&works.length===1&&chats[0]!==works[0]){
+          const chat=chats[0]!,work=works[0]!,owner=chat.parentElement;
+          const c=chat.getAttribute("aria-pressed"),w=work.getAttribute("aria-pressed");
+          if(owner&&owner===work.parentElement&&owner.getAttribute("role")==="group"&&owner.querySelectorAll("button").length===2&&
+            (c==="true"&&w==="false"||c==="false"&&w==="true")){
+            add("mode-chat","mode",chat,c==="true");add("mode-work","mode",work,w==="true");
+          }
+        }
+      }
+    }
+    return items.length?{items}:undefined;
+  };
   const sidebarProjection=(sidebar:Element)=>{
     const links=new Map<string,HTMLAnchorElement>(),conversations:Observation["conversations"]=[];
     const projectOwners=new Map<string,NativeSidebarProjectOwner>(),ambiguousProjects=new Set<string>(),groups:AssistantSidebarGroup[]=[];
@@ -939,7 +1057,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return clean(textOf(link))||clean(link.getAttribute("aria-label")??"");
     };
     const historyNavs=shown(sidebar,'nav[aria-label]').filter(node=>/^(?:Chat history|Conversation history|Sohbet geçmişi)$/iu.test(node.getAttribute("aria-label")??""));
-    if(historyNavs.length>1)return{links,conversations,projectOwners,groupOwners,history:undefined as NativeSidebarHistoryOwner|undefined,sidebar:{groups,partial:true} as AssistantSidebar};
+    if(historyNavs.length>1)return{links,conversations,projectOwners,groupOwners,history:undefined as NativeSidebarHistoryOwner|undefined,create:undefined as NativeProjectCreateOwner|undefined,sidebar:{groups,partial:true} as AssistantSidebar};
     const nav=historyNavs[0]??sidebar;
     type Section={content:Element;heading:Element;group:AssistantSidebarGroup};
     const sections:Section[]=[];
@@ -1126,7 +1244,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const capSafe=Boolean(cap&&exact&&exact.length>=ids.length&&ids.every((id,index)=>exact[index]===id)&&new Set(ids).size===ids.length);
     if(recent&&recent.item.expanded&&scroll&&recentSection&&sectionMarker&&contained&&uniqueSection&&["auto","scroll"].includes(overflow)&&validMetrics&&(unique&&ordered||capSafe)){
       history={scroller:scroll,section:recentSection,heading:recent.heading,content:recent.content,ids:ids.slice(),
-        state:cap?"limit":max-top>2?"available":"at-end",top,max};
+        state:cap?"limit":max-top>2?"available":"at-end",top,max,...(recentRows.length&&order.get(recentRows.at(-1)!)?{lastAnchor:order.get(recentRows.at(-1)!)!}:{})};
     }
     const bit=(value:unknown)=>value?1:0;
     const metric=(value:number|undefined)=>Math.min(999999,Math.max(0,Math.round(Number.isFinite(value)?value!:0)));
@@ -1145,7 +1263,9 @@ function providerOperation(input:ProbeInput):ProbeResult {
       " markers="+boundedCount(nav,'[data-app-action-sidebar-project-row]')+"/"+boundedCount(nav,'[data-app-action-sidebar-project-id]')+"/"+boundedCount(nav,'[data-sidebar-project-container-id]')+
       " reject="+[projectGate.section,projectGate.row,projectGate.identity,projectGate.button,projectGate.title,projectGate.textMissing,projectGate.textConflict,projectGate.ariaMissing,projectGate.ariaConflict,projectGate.extraConflict,projectGate.expanded].join("/")+
       " ok="+projectGate.admitted:undefined;
-    return{links,conversations,projectOwners,groupOwners,history,sidebar:{groups,partial,...(history?{pagination:{state:history.state}}:{}),...(historyDiagnostic?{historyDiagnostic}:{}),...(diagnostic?{diagnostic}:{}),...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
+    const workspace=workspaceProjection(sidebar,sections);
+    const create=projectCreateOwner(sidebar)??undefined;
+    return{links,conversations,projectOwners,groupOwners,history,create,sidebar:{groups,partial,...(workspace?{workspace}:{}),...(create?{projectCreateAvailable:true as const}:{}),...(history?{pagination:{state:history.state}}:{}),...(historyDiagnostic?{historyDiagnostic}:{}),...(world.__equinoxAssistantSidebarHistoryAction?.route===originRoute&&world.__equinoxAssistantSidebarHistoryAction.document===docNonce?{historyWakeDiagnostic:historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction)}:{}),...(diagnostic?{diagnostic}:{}),...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
   };
   const safeSidebarButton=(node:HTMLButtonElement,hoverAction=false)=>node.isConnected&&(controlShown(node)||hoverAction&&semanticControlShown(node,true)&&node.getBoundingClientRect().width>=2&&node.getBoundingClientRect().height>=2)&&enabled(node)&&!node.form&&
     !["submit","reset"].includes((node.getAttribute("type")??"").toLowerCase())&&!node.closest('a,area,[href],[role="link"]')&&
@@ -1335,7 +1455,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const observation:Observation={...base(verified?"ready":"provider",projectPageGate,originRoute),title:project?.title??"Project",canSend:Boolean(composerOwner&&!insertion),
       conversations:navigation.conversations,sidebar:navigation.sidebar,identity:verified?JSON.stringify([docNonce,originRoute,"project-catalog",project!.id]):null};
     if(!input.action&&!input.readinessOnly){
-      world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners,...(navigation.history?{history:navigation.history}:{}),...(context?.tabs?{tabs:context.tabs.owners}:{})};
+      world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners,...(navigation.history?{history:navigation.history}:{}),...(navigation.create?{create:navigation.create}:{}),...(context?.tabs?{tabs:context.tabs.owners}:{})};
       if(composerOwner&&!insertion)world.__equinoxAssistantProjectComposer=composerOwner;else delete world.__equinoxAssistantProjectComposer;
     }
     if(input.readinessOnly)return{observation,documentNonce:docNonce,...(verified?{navigationProof:{route:originRoute,document:docNonce}}:{})};
@@ -1386,30 +1506,227 @@ function providerOperation(input:ProbeInput):ProbeResult {
     return{observation,documentNonce:docNonce};
   };
   if(input.sidebarHistory){
-    const request=input.sidebarHistory,result=(status:NativeSidebarHistoryProbe["status"]):ProbeResult=>
-      ({observation:base("provider","sidebar-history",originRoute),sidebarHistory:{status},documentNonce:docNonce});
+    const request=input.sidebarHistory,result=(status:NativeSidebarHistoryProbe["status"],action?:NativeSidebarHistoryAction,notifyAvailable=false):ProbeResult=>
+      ({observation:base("provider","sidebar-history",originRoute),sidebarHistory:{status,...(action?{diagnostic:historyWakeDiagnostic(action),
+        frameUnavailable:!action.frame&&action.observer===0&&action.trusted===0}:{}),...(notifyAvailable?{notifyAvailable:true}:{})},documentNonce:docNonce});
     if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt)return result("refused");
     const sidebar=sidebarContext(),fresh=sidebar?sidebarProjection(sidebar).history:undefined;
     const same=(owner:NativeSidebarHistoryOwner)=>Boolean(fresh&&owner.scroller===fresh.scroller&&owner.section===fresh.section&&owner.heading===fresh.heading&&owner.content===fresh.content);
-    if(request.operation==="verify"){
+    if(request.operation==="verify"||request.operation==="notify"){
       const admitted=world.__equinoxAssistantSidebarHistoryAction;
-      if(!admitted||admitted.route!==originRoute||admitted.document!==docNonce||!same(admitted.owner)||!fresh)return result("refused");
+      if(!admitted||admitted.route!==originRoute||admitted.document!==docNonce||!same(admitted.owner)||!fresh)return result("refused",admitted);
       const previous=admitted.owner.ids;
-      if(fresh.ids.length>previous.length&&previous.every((id,index)=>fresh.ids[index]===id))return result("confirmed");
-      if(fresh.ids.length!==previous.length||!previous.every((id,index)=>fresh.ids[index]===id))return result("refused");
-      return fresh.state==="at-end"&&fresh.top>=admitted.owner.max-2?result("at-end"):result("waiting");
+      if(fresh.ids.length>previous.length&&previous.every((id,index)=>fresh.ids[index]===id)){admitted.cleanup();return result("confirmed",admitted);}
+      if(fresh.ids.length!==previous.length||!previous.every((id,index)=>fresh.ids[index]===id)){admitted.cleanup();return result("refused",admitted);}
+      const atEnd=fresh.state==="at-end"&&fresh.top>=admitted.owner.max-2&&fresh.max===admitted.owner.max;
+      const notifyAvailable=atEnd&&Date.now()-admitted.started>=400&&!admitted.notified&&admitted.events===0&&!admitted.frame&&admitted.observer===0;
+      if(request.operation==="notify"){
+        if(!notifyAvailable)return result("refused",admitted);
+        // Detached Chromium can update actual scrollTop without producing
+        // any scroll event, rAF or IntersectionObserver frame. Notify only
+        // the same physically moved scroller once, after proving ZERO
+        // events/frames. This is not a second scroll or a private endpoint,
+        // and success still requires actual new admitted history rows.
+        admitted.notified=true;
+        fresh.scroller.dispatchEvent(new Event("scroll",{bubbles:false,cancelable:false}));
+        return result("dispatched",admitted);
+      }
+      return atEnd?result("at-end",admitted,notifyAvailable):result("waiting",admitted);
     }
     const prior=world.__equinoxAssistantSidebarProjection;
     const original=prior?.history;
     if(request.operation!=="scroll"||!prior||prior.route!==originRoute||prior.document!==docNonce||!original||!fresh||!same(original)||
       original.state!=="available"||fresh.state!=="available"||original.max!==fresh.max||Math.abs(original.top-fresh.top)>1||
       original.ids.length!==fresh.ids.length||!original.ids.every((id,index)=>fresh.ids[index]===id))return result("refused");
-    world.__equinoxAssistantSidebarHistoryAction={route:originRoute,document:docNonce,owner:fresh};
+    world.__equinoxAssistantSidebarHistoryAction?.cleanup();
+    let observer:IntersectionObserver|undefined,frame:number|undefined,timer:ReturnType<typeof setTimeout>|undefined,cleaned=false;
+    const action:NativeSidebarHistoryAction={route:originRoute,document:docNonce,owner:fresh,started:Date.now(),events:0,trusted:0,observer:0,hit:false,frame:false,notified:false,cleanup:()=>{
+      if(cleaned)return;cleaned=true;fresh.scroller.removeEventListener("scroll",onScroll);
+      observer?.disconnect();if(frame!==undefined)cancelAnimationFrame(frame);if(timer!==undefined)clearTimeout(timer);
+    }};
+    const onScroll=(event:Event)=>{if(event.target===fresh.scroller){action.events++;if(event.isTrusted)action.trusted++;}};
+    fresh.scroller.addEventListener("scroll",onScroll,{passive:true});
+    frame=requestAnimationFrame(()=>{action.frame=true;});
+    if(fresh.lastAnchor&&fresh.scroller.contains(fresh.lastAnchor)&&typeof IntersectionObserver==="function"){
+      observer=new IntersectionObserver(entries=>{action.observer++;if(entries.some(entry=>entry.isIntersecting))action.hit=true;},{root:fresh.scroller});
+      observer.observe(fresh.lastAnchor);
+    }
+    timer=setTimeout(action.cleanup,7000);
+    world.__equinoxAssistantSidebarHistoryAction=action;
     delete prior.history; // Consume this exact scroll admission before dispatch.
-    // Exact previously admitted scroller and one bottom movement. The
-    // browser's real scroll event drives the provider's own pagination.
     fresh.scroller.scrollTop=fresh.max;
-    return result("dispatched");
+    return result("dispatched",action);
+  }
+  // Preserve the actual idle composer/transcript owner at admission.
+  // A provider modal may apply aria-hidden to its background; that is not
+  // authority to ignore newly appeared working, draft or approval controls.
+  const createIdleCapture=(sidebar:Element):NativeProjectCreateIdle|null=>{
+    if(sidebarContext()!==sidebar)return null;
+    const scope=transcriptOwner(originRoute).scope,forms=boundedShown(document,'form[data-chatgpt-composer]',8);
+    if(!scope||!forms||forms.length>1)return null;
+    const form=forms[0] instanceof HTMLFormElement?forms[0]:null;
+    if(projectRouteOf(originRoute)){
+      const context=projectPageContext();if(!context)return null;
+      if(form){const project=projectComposer(context);if(!project||project.form!==form)return null;return{sidebar,scope,form,editor:project.composer,project};}
+      return context.tabs?.selected.item.id==="project-tab:sources"?{sidebar,scope,form:null,editor:null}:null;
+    }
+    if(!form||routeOf(form.action)!==originRoute||form.target&&form.target!=="_self")return null;
+    const editors=boundedShown(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]',8);
+    if(editors?.length!==1||!(editors[0] instanceof HTMLElement)||!emptyEditor(editors[0]))return null;
+    return{sidebar,scope,form,editor:editors[0]};
+  };
+  const createIdleStill=(proof:NativeProjectCreateIdle,ownDialog:HTMLElement|null)=>{
+    if(!proof.sidebar.isConnected||proof.scope instanceof Element&&!proof.scope.isConnected||document.querySelector('form[data-logged-out]'))return false;
+    const own=(node:Element)=>Boolean(ownDialog&&(node===ownDialog||ownDialog.contains(node)));
+    // Geometrically present background controls remain relevant even when
+    // the verified modal temporarily aria-hides/inerts its siblings.
+    const painted=(node:Element)=>{
+      if(!node.isConnected||node.closest('[hidden],.sr-only'))return false;
+      const rect=node.getBoundingClientRect();if(rect.width<=0||rect.height<=0)return false;
+      for(let p:Element|null=node,depth=0;p&&depth<18;p=p.parentElement,depth++){
+        const style=getComputedStyle(p);if(style.display==="none"||style.visibility!=="visible"||Number(style.opacity)===0)return false;
+      }
+      return true;
+    };
+    const popupNodes=document.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-homepage-takeover]:not([data-homepage-takeover="false"]),[data-composer-expanded]:not([data-composer-expanded="false"])');
+    if(popupNodes.length>128||Array.from(popupNodes).some(n=>!own(n)&&painted(n)))return false;
+    const forms=Array.from(document.querySelectorAll<HTMLFormElement>('form[data-chatgpt-composer]')).filter(n=>!own(n));
+    if(forms.length!==(proof.form?1:0)||proof.form&&forms[0]!==proof.form)return false;
+    const {form,editor,project}=proof;
+    // Every editor can carry a draft even while CSS/aria-hidden or a
+    // modal hides it. The sole positively admitted editor is the ONLY
+    // exempt nonfile editor; containment in the composer is not blanket
+    // authority for additional textareas/contenteditable fields.
+    const editorNodes=Array.from(document.querySelectorAll('[contenteditable="true"],[contenteditable="plaintext-only"],textarea,[role="textbox"]')).filter(n=>!own(n));
+    if(editorNodes.length>64||editorNodes.some(n=>n!==editor))return false;
+    const draftMarkers=Array.from(document.querySelectorAll('[data-composer-markdown],[data-composer-draft],[data-provider-draft],[data-chatgpt-draft],[data-draft-text],[data-inline-selection-pill],[app-mention-name],[data-system-hint-type],[data-prompt-link-href]')).filter(n=>!own(n));
+    if(draftMarkers.length>128||draftMarkers.some(n=>n!==editor||n.matches('[data-composer-draft],[data-provider-draft],[data-chatgpt-draft],[data-draft-text],[data-inline-selection-pill],[app-mention-name],[data-system-hint-type],[data-prompt-link-href]')))return false;
+    if(form){
+      const editors=form.querySelectorAll('#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+      const inputs=form.querySelectorAll('input,textarea,select,[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"]');
+      if(inputs.length>64||Array.from(inputs).some(n=>n!==editor&&(!(n instanceof HTMLInputElement)||n.type!=="file"||n.files===null||n.files.length!==0)))return false;
+      if(!editor||!form.isConnected||!editor.isConnected||!form.contains(editor)||editors.length!==1||editors[0]!==editor||!emptyEditor(editor)||
+        navigationRouteOf(form.action)!==originRoute||form.target&&form.target!=="_self"||document.querySelector('base[target]:not([target="_self"])')||
+        form.querySelector(attachmentSelector+', [data-system-hint-type], [data-prompt-link-href], [aria-busy="true"]')||
+        all(form,'input[type="file"]').some(node=>Boolean((node as HTMLInputElement).files?.length)))return false;
+      if(project&&(project.route!==originRoute||project.document!==docNonce||project.form!==form||project.composer!==editor||!project.main.isConnected||!project.main.contains(form)||
+        !project.row.isConnected||projectRouteOf(form.action)!==originRoute||form.getAttribute("data-composer-placement")!=="home"||form.getAttribute("data-thread-find-composer")!=="true"||
+        editor.getAttribute("aria-multiline")!=="true"||!editor.closest('[data-composer-input][data-composer-input-variant="home"]')||
+        ![project.title+" içinde Yeni sohbet",project.title+" içinde yeni sohbet","New chat in "+project.title].includes(editor.getAttribute("aria-label")??"")))return false;
+      const controls=form.querySelectorAll('button,[role="button"],[role="switch"],[role="checkbox"]');
+      if(controls.length>128||Array.from(controls).some(n=>{
+        if(!painted(n))return false;
+        if(n.matches('button[data-testid="stop-button"],button[data-testid="stop-generating-button"]')||stopLabel.test(label(n))||
+          ["aria-pressed","aria-selected","aria-checked"].some(attr=>n.getAttribute(attr)==="true")||
+          /^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu.test(label(n)))return true;
+        if(n.matches('[data-composer-body] button.bg-composer-primary')&&!n.matches(sendSelector)&&!sendLabel.test(label(n))&&!voiceLabel.test(label(n))&&!n.hasAttribute("aria-haspopup")&&!label(n)){
+          const path=n.querySelector('svg[viewBox="0 0 20 20"] path') as SVGGraphicsElement|null;
+          if(path)try{const r=path.getBBox();if(r.x>=4&&r.x<=5.5&&r.y>=4&&r.y<=5.5&&r.width>=10&&r.width<=12&&r.height>=10&&r.height<=12&&Math.abs(r.width-r.height)<=1)return true;}catch{return true;}
+        }
+        return false;
+      }))return false;
+    }else if(editor||editorNodes.length)return false;
+    const controls=document.querySelectorAll('button,[role="button"],[role="menuitem"],[data-testid*="approval"],iframe,input:not([type="hidden"]),select,textarea');
+    if(controls.length>4096||Array.from(controls).some(n=>!own(n)&&!proof.sidebar.contains(n)&&!form?.contains(n)&&painted(n)&&
+      (approvalLabel.test(label(n))||n.matches('[data-testid*="approval"],iframe,input:not([type="hidden"]),select,textarea'))))return false;
+    return true;
+  };
+  if(input.projectCreate){
+    const request=input.projectCreate,result=(status:NativeProjectCreateProbe["status"],reason?:string,baselineIds?:string[]):ProbeResult=>({observation:base("provider","project-create",originRoute),projectCreate:{status,...(reason?{reason}:{}),...(baselineIds?{baselineIds}:{})},documentNonce:docNonce});
+    if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt)return result("refused","project-create-document");
+    const prior=world.__equinoxAssistantSidebarProjection,stored=world.__equinoxAssistantProjectCreate;
+    if(request.operation==="open"){
+      const sidebar=sidebarContext(),original=prior?.create,fresh=sidebar?projectCreateOwner(sidebar):null;
+      if(!sidebar||!prior||prior.route!==originRoute||prior.document!==docNonce||!original||!fresh||original.button!==fresh.button||original.sidebar!==fresh.sidebar||original.nav!==fresh.nav||
+        stored&&!stored.cancelled&&!stored.submitted||shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').length)return result("refused","project-create-owner");
+      const idle=createIdleCapture(sidebar);if(!idle||!createIdleStill(idle,null))return result("refused","project-create-idle");
+      const baseline=Array.from(sidebar.querySelectorAll('[data-sidebar-project-container-id][data-sidebar-project-kind="local"]'));
+      if(baseline.length>96)return result("refused","project-create-catalogue");
+      const ids=baseline.map(n=>n.getAttribute("data-sidebar-project-container-id")??"");
+      if(ids.some(id=>!/^project:g-p-[a-f0-9]{32}$/u.test(id))||new Set(ids).size!==ids.length)return result("refused","project-create-catalogue");
+      world.__equinoxAssistantProjectCreate={route:originRoute,document:docNonce,owner:fresh,baselineIds:ids,idle};
+      fresh.button.click();return result("dispatched",undefined,ids);
+    }
+    if(!stored||stored.route!==originRoute||stored.document!==docNonce||!stored.owner.button.isConnected||!stored.owner.sidebar.contains(stored.owner.button)||
+      document.querySelectorAll('[data-app-action-sidebar-project-create]').length!==1||document.querySelector('[data-app-action-sidebar-project-create]')!==stored.owner.button)return result("refused","project-create-owner");
+    const popups=shown(document,'[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]');
+    if(request.operation==="verify-close"){
+      if(stored.submitted)return result("refused","project-create-submitted");
+      const fresh=projectCreateOwner(stored.owner.sidebar);
+      return !popups.length&&fresh?.button===stored.owner.button?result("confirmed"):result("waiting","project-create-close");
+    }
+    if(stored.submitted||stored.cancelled)return result("refused","project-create-already-dispatched");
+    const d=popups[0];
+    if(!popups.length)return result("waiting","project-create-dialog");
+    if(popups.length!==1||!(d instanceof HTMLElement)||d.getAttribute("role")!=="dialog"||d.getAttribute("aria-modal")!=="true"||d.getAttribute("data-state")!=="open"||
+      !d.id||document.querySelectorAll('#'+CSS.escape(d.id)).length!==1||stored.dialog&&stored.dialog!==d)return result("refused","project-create-dialog");
+    const ref=d.getAttribute("aria-labelledby")??"",headings=ref&&!/\s/u.test(ref)?document.querySelectorAll('#'+CSS.escape(ref)):[];
+    const h=headings[0];if(headings.length!==1||!h||!d.contains(h)||h.tagName!=="H2"||!visible(h)||!["Proje oluştur","Create project"].includes(ownedCompactText(h,100)))return result("refused","project-create-heading");
+    const normalizeLabel=(x:string)=>x.replace(/\s+/gu," ").trim();
+    const labelAgrees=(node:Element,expected:string)=>{
+      if(!expected)return false;
+      for(const attr of ["aria-label","title"]){const value=node.getAttribute(attr);if(value!==null&&normalizeLabel(value)!==expected)return false;}
+      const linked=node.getAttribute("aria-labelledby");if(linked!==null){
+        const ids=linked.trim().split(/\s+/u).filter(Boolean);if(!ids.length||ids.length>4||new Set(ids).size!==ids.length)return false;
+        const texts:string[]=[];
+        for(const id of ids){const found=document.querySelectorAll("#"+CSS.escape(id));if(found.length!==1||!d.contains(found[0]!)||!visible(found[0]!))return false;
+          const value=normalizeLabel(ownedCompactText(found[0]!,100)||found[0]!.textContent||"");if(!value)return false;texts.push(value);}
+        if(texts.join(" ")!==expected)return false;
+      }
+      return true;
+    };
+    const forms=d.querySelectorAll("form"),form=forms[0],fields=d.querySelectorAll("input,textarea,select,[contenteditable=true]"),field=fields[0];
+    const safeForm=()=>form instanceof HTMLFormElement&&!["action","method","target","enctype","name","novalidate"].some(attr=>form.hasAttribute(attr))&&!form.noValidate&&form.method==="get"&&!form.target&&
+      form.enctype==="application/x-www-form-urlencoded"&&navigationRouteOf(form.action)===originRoute&&!document.querySelector('base[target]:not([target="_self"])')&&
+      !form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]');
+    if(forms.length!==1||!(form instanceof HTMLFormElement)||!safeForm()||fields.length!==1||!(field instanceof HTMLInputElement)||field.form!==form||
+      field.getAttribute("type")!=="text"||field.getAttribute("name")!=="project-name"||!field.id||document.querySelectorAll('#'+CSS.escape(field.id)).length!==1||field.maxLength!==-1||
+      field.disabled||field.readOnly||!controlShown(field)||field.parentElement?.tagName!=="DIV"||
+      stored.form&&stored.form!==form||stored.field&&stored.field!==field)return result("refused","project-create-form");
+    const labels=Array.from(field.labels??[]),associated=labels[0];
+    const fieldLabel=associated?ownedCompactText(associated,100)||(!associated.children.length&&associated.childNodes.length===1&&associated.firstChild?.nodeType===Node.TEXT_NODE?normalizeLabel(associated.firstChild.nodeValue??""):""):"";
+    if(labels.length!==1||!associated||associated.control!==field||associated.htmlFor!==field.id||!form.contains(associated)||!visible(associated)||!["Project name","Proje adı"].includes(fieldLabel)||!labelAgrees(associated,fieldLabel)||!labelAgrees(field,fieldLabel))return result("refused","project-create-name");
+    const buttons=shown(d,"button").filter(n=>n instanceof HTMLButtonElement) as HTMLButtonElement[];
+    const actionSafe=(b:HTMLButtonElement)=>!b.matches('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!b.closest('a,area,[href],[role=link]')&&!b.querySelector('button,a[href],input,select,textarea,[role=button]');
+    const icon=buttons.filter(b=>b.form===form&&b.type==="button"&&b.getAttribute("aria-haspopup")==="dialog"&&["Yeni proje için simgeyi ve rengi değiştir","Change icon and color for new project","Change icon and color for the new project"].includes(b.getAttribute("aria-label")??"")&&labelAgrees(b,b.getAttribute("aria-label")??"")&&actionSafe(b));
+    const memory=buttons.filter(b=>b.form===form&&b.type==="button"&&b.getAttribute("aria-haspopup")==="menu"&&b.getAttribute("aria-expanded")==="false"&&b.getAttribute("data-state")==="closed"&&["Default memory","Varsayılan bellek"].includes(ownedCompactText(b,100))&&labelAgrees(b,ownedCompactText(b,100))&&actionSafe(b));
+    const submit=buttons.filter(b=>b.form===form&&b.type==="submit"&&["Create project","Proje oluştur"].includes(ownedCompactText(b,100))&&!b.hasAttribute("aria-haspopup")&&labelAgrees(b,ownedCompactText(b,100))&&actionSafe(b));
+    const close=buttons.filter(b=>!b.form&&b.type==="button"&&!form.contains(b)&&["Close dialog","İletişim kutusunu kapat"].includes(label(b))&&labelAgrees(b,label(b))&&!b.hasAttribute("aria-haspopup")&&actionSafe(b));
+    if(buttons.length!==4||icon.length!==1||memory.length!==1||submit.length!==1||close.length!==1||stored.icon&&stored.icon!==icon[0]||stored.memory&&stored.memory!==memory[0]||
+      stored.submit&&stored.submit!==submit[0]||stored.close&&stored.close!==close[0])return result("refused","project-create-controls");
+    const create=submit[0]!,dismiss=close[0]!;
+    if(!stored.dialog){
+      if(field.value!==""||!create.disabled)return result("refused","project-create-draft");
+      stored.dialog=d;stored.form=form;stored.field=field;stored.icon=icon[0]!;stored.memory=memory[0]!;stored.submit=create;stored.close=dismiss;
+    }
+    if(request.operation==="read")return field.value===""&&create.disabled?result("confirmed",undefined,stored.baselineIds):result("refused","project-create-draft");
+    if(request.operation==="cancel"){
+      if(field.value!==""||!enabled(dismiss))return result("refused","project-create-draft");
+      stored.cancelled=true;dismiss.click();return result("dispatched");
+    }
+    if(!createIdleStill(stored.idle,d))return result("refused","project-create-idle-changed");
+    const text=request.text;
+    if(typeof text!=="string"||!text||text.length>200||text.trim()!==text||/[\u0000-\u001f\u007f]/u.test(text))return result("refused","project-create-text");
+    if(request.operation==="prepare-save"){
+      if(stored.typed!==undefined||field.value!==""||!create.disabled)return result("refused","project-create-draft");
+      const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;if(!setter)return result("refused","project-create-input");
+      stored.typed=text;setter.call(field,text);field.dispatchEvent(new Event("input",{bubbles:true}));
+      // This receipt only acknowledges insertion; it cannot authorize
+      // another insertion or claim the provider has enabled Create.
+      return result("inserted");
+    }
+    const freshPopups=shown(document,'[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]');
+    if(stored.typed!==text||navigationRouteOf(location.href)!==originRoute||world.__equinoxAssistantAdapterDocument!==docNonce||Date.now()>=input.expiresAt||
+      freshPopups.length!==1||freshPopups[0]!==d||d.querySelectorAll("form").length!==1||d.querySelector("form")!==form||!safeForm()||
+      form.querySelectorAll("input,textarea,select,[contenteditable=true]").length!==1||form.querySelector("input")!==field||field.form!==form||field.value!==text||
+      field.getAttribute("name")!=="project-name"||field.type!=="text"||field.disabled||field.readOnly||!controlShown(field)||field.labels?.length!==1||field.labels[0]!==associated||associated.control!==field||
+      create.form!==form||create.type!=="submit"||form.querySelectorAll('button[type="submit"]').length!==1||form.querySelector('button[type="submit"]')!==create||
+      !["Create project","Proje oluştur"].includes(ownedCompactText(create,100))||!actionSafe(create)||
+      memory[0]!.form!==form||memory[0]!.getAttribute("aria-expanded")!=="false"||memory[0]!.getAttribute("data-state")!=="closed"||!["Default memory","Varsayılan bellek"].includes(ownedCompactText(memory[0]!,100))||
+      icon[0]!.form!==form||!icon[0]!.isConnected||!dismiss.isConnected)return result("refused","project-create-draft-changed");
+    if(request.operation==="verify-save")return enabled(create)?result("confirmed"):result("waiting","project-create-submit-disabled");
+    if(request.operation!=="submit"||!enabled(create)||!createIdleStill(stored.idle,d)||!labelAgrees(create,ownedCompactText(create,100))||!labelAgrees(field,fieldLabel)||!labelAgrees(associated,fieldLabel))return result("refused","project-create-submit-disabled");
+    stored.submitted=true;create.click();return result("dispatched",undefined,stored.baselineIds);
   }
   if(input.sidebarProject){
     const request=input.sidebarProject,result=(status:NativeSidebarProjectProbe["status"],title?:string,reason?:string,detail?:string|AssistantProjectMenuItem[]):ProbeResult=>
@@ -3274,7 +3591,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     if(!home&&!working&&messages.at(-1)?.role!=="assistant")return fallback("response-unavailable");
 
     const navigation=sidebarProjection(sidebar);
-    if(!input.action&&!input.readinessOnly)world.__equinoxAssistantSidebarProjection={route,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners,...(navigation.history?{history:navigation.history}:{})};
+    if(!input.action&&!input.readinessOnly)world.__equinoxAssistantSidebarProjection={route,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners,...(navigation.history?{history:navigation.history}:{}),...(navigation.create?{create:navigation.create}:{})};
     result.links=navigation.links;
     const availableConversations=navigation.conversations;
     const identity=JSON.stringify([docNonce,route,lastTurn,lastUser,messages.at(-1)?.id??null,working,result.ownedHint?.session??null,observedHint?.nonce??null]);
@@ -3439,10 +3756,12 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   let modelCache:{route:string;at:number;label:string|null}|null=null;
   let attachmentAdmission:{expected:AssistantAttachmentAdmission;epoch:number}|null=null;
   let ownedAttachment:{expected:AssistantAttachmentAdmission;epoch:number;files:AssistantAttachmentFile[];proofIdentity:string;operation?:"remove"|"send"}|null=null;
+  let projectCreateSession:{route:string;document:string;epoch:number;phase:"opening"|"editing"|"submitting"|"cancelling"|"uncertain";token?:string;baselineIds:string[];expected?:string}|null=null;
+  let projectCreateTerminal:{originRoute:string;route:string;epoch:number;project?:{id:string;route:string}}|null=null;
   let projectMenuTerminal:{id:string;originRoute:string;route:string;epoch:number}|null=null;
   let projectMenuSession:{route:string;id:string;epoch:number;document:string;title?:string;token?:string;items?:AssistantProjectMenuItem[];phase:"opening"|"open"|"rename-opening"|"editing"|"acting"|"closing"|"uncertain";editorToken?:string;pendingChoice?:"pin"|"unpin"|"rename"|"home";expectedTitle?:string}|null=null;
   let nativeSession:{kind:AssistantNativeMenuKind;route:string;id:string;epoch:number;token:string|null;document?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];destinations?:Record<string,string>;allowAttachment?:boolean}|null=null;
-  let admitted:{token:string;identity:string;route:string;documentNonce:string;lastUser:string|null;canSend:boolean;canStop:boolean;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean;conversationIds:Set<string>;projectIds:Set<string>;historyAvailable:boolean}|null=null;
+  let admitted:{token:string;identity:string;route:string;documentNonce:string;lastUser:string|null;canSend:boolean;canStop:boolean;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean;conversationIds:Set<string>;projectIds:Set<string>;projectCreateAvailable?:true;historyAvailable:boolean}|null=null;
   let cached:{epoch:number;at:number;value:AssistantProviderSnapshot}|null=null;
   let capture:{epoch:number;revision:number;promise:Promise<AssistantProviderSnapshot>}|null=null;
   const owner=randomUUID(),runnerKey="__equinoxAssistantAdapterRunnerV3";
@@ -3452,7 +3771,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   const installScript="(()=>{const key="+JSON.stringify(runnerKey)+",owner="+JSON.stringify(owner)+
     ";const old=globalThis[key];if(old?.owner===owner&&typeof old.run==='function')return owner;Object.defineProperty(globalThis,key,{configurable:true,value:Object.freeze({owner,run:("+providerOperation.toString()+")})});return owner})()";
   let installed=false,runnerGeneration=0,installing:{generation:number;promise:Promise<boolean>}|null=null;
-  const invalidate=()=>{epoch++;projectionRevision++;nativeSession=null;projectMenuSession=null;projectMenuTerminal=null;attachmentAdmission=null;ownedAttachment=null;admitted=null;modelCache=null;cached=null;capture=null;hydratingSince=Date.now();};
+  const invalidate=()=>{epoch++;projectionRevision++;nativeSession=null;projectMenuSession=null;projectMenuTerminal=null;projectCreateSession=null;projectCreateTerminal=null;attachmentAdmission=null;ownedAttachment=null;admitted=null;modelCache=null;cached=null;capture=null;hydratingSince=Date.now();};
   const resetRunner=()=>{runnerGeneration++;installed=false;installing=null;};
   const onNavigation=(details:{isMainFrame:boolean;isSameDocument?:boolean})=>{
     if(!details.isMainFrame)return;
@@ -3499,7 +3818,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     // mutation. A missing old document/runner is an uncertain/refused action.
     const nativeMutation=Boolean(input.nativeMenu&&["trigger","retry-trigger","reveal","select","close","query","remove"].includes(input.nativeMenu.operation)||
       input.nativeAttachment&&["remove","insert","click"].includes(input.nativeAttachment.operation)||
-      input.sidebarProject&&["toggle","select-tab","open-menu","choose-home","choose-rename","choose-pin","choose-unpin","rename-save","rename-cancel","close-menu"].includes(input.sidebarProject.operation)||input.sidebarHistory?.operation==="scroll");
+      input.projectCreate&&["open","prepare-save","submit","cancel"].includes(input.projectCreate.operation)||input.sidebarProject&&["toggle","select-tab","open-menu","choose-home","choose-rename","choose-pin","choose-unpin","rename-save","rename-cancel","close-menu"].includes(input.sidebarProject.operation)||input.sidebarHistory&&["scroll","notify"].includes(input.sidebarHistory.operation));
     if((input.action||nativeMutation)&&!installed)return null;
     if(!await ensureRunner(deadline)||!stableDocument()||Date.now()>=deadline||generation!==runnerGeneration)return null;
     const invoke="(()=>{const runner=globalThis["+JSON.stringify(runnerKey)+"],owner="+JSON.stringify(owner)+
@@ -3554,11 +3873,12 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const ready=projection.status==="ready"&&identity&&projection.route&&typeof raw.documentNonce==="string";
     const token=ready?(admitted?.identity===identity?admitted.token:randomUUID()):null;
     const value:AssistantProviderSnapshot={...projection,token};
-    admitted=ready&&token?{token,identity,route:projection.route!,documentNonce:raw.documentNonce!,lastUser,canSend:value.canSend,canStop:value.canStop,...(value.toolRemovable&&value.toolMode?{toolMode:value.toolMode,toolRemovable:true}:{}),conversationIds:new Set(value.conversations.map(c=>c.id)),historyAvailable:value.sidebar?.pagination?.state==="available",projectIds:new Set([...(value.sidebar?.groups.flatMap(group=>[...group.items.filter(item=>item.kind==="project"&&item.actionable!==false).map(item=>item.id),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?["group:"+group.id]:[])])??[]),...(value.sidebar?.projectPage?.tabs?.map(tab=>tab.id)??[])])}:null;
+    admitted=ready&&token?{token,identity,route:projection.route!,documentNonce:raw.documentNonce!,lastUser,canSend:value.canSend,canStop:value.canStop,...(value.toolRemovable&&value.toolMode?{toolMode:value.toolMode,toolRemovable:true}:{}),conversationIds:new Set(value.conversations.map(c=>c.id)),historyAvailable:value.sidebar?.pagination?.state==="available",...(value.sidebar?.projectCreateAvailable?{projectCreateAvailable:true as const}:{}),projectIds:new Set([...(value.sidebar?.groups.flatMap(group=>[...group.items.filter(item=>item.kind==="project"&&item.actionable!==false).map(item=>item.id),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?["group:"+group.id]:[])])??[]),...(value.sidebar?.projectPage?.tabs?.map(tab=>tab.id)??[])])}:null;
     if(value.status==="ready")cached={epoch,at:Date.now(),value};
     return value;
   }
   async function snapshot(options:{readinessOnly?:boolean}={}):Promise<AssistantProviderSnapshot>{
+    if(projectCreateSession)return {...unavailable("loading","project-create-active"),route:projectCreateSession.route,projectCreate:{route:projectCreateSession.route,pending:projectCreateSession.phase!=="editing"}};
     if(projectMenuSession)return {...unavailable("loading","project-menu-active"),route:projectMenuSession.route,projectMenu:{route:projectMenuSession.route,id:projectMenuSession.id,pending:projectMenuSession.phase!=="open"&&projectMenuSession.phase!=="editing"}};
     if(attachmentAdmission)return {...unavailable("loading","native-attachment-pending"),route:attachmentAdmission.expected.route};
     if(ownedAttachment?.operation)return {...unavailable("loading","native-attachment-pending"),route:ownedAttachment.expected.route};
@@ -3588,7 +3908,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   }
   async function act(action:AssistantProviderAction,stillSelected:()=>boolean=()=>true):Promise<AssistantProviderReceipt>{
     const compatible=()=>stableDocument()&&stillSelected();
-    if(!compatible()||busy||nativeSession||projectMenuSession||attachmentAdmission||ownedAttachment||!action||typeof action!=="object"||!admitted||action.token!==admitted.token)
+    if(!compatible()||busy||nativeSession||projectMenuSession||projectCreateSession||attachmentAdmission||ownedAttachment||!action||typeof action!=="object"||!admitted||action.token!==admitted.token)
       return{outcome:"refused",reason:"stale-or-busy"};
     const previous=admitted;
     let request:Action;
@@ -3688,7 +4008,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   async function sidebarLoadMore(route:string,token:string,stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
     const previous=admitted,start=epoch,selected=()=>alive()&&stillSelected();
     const sameDocument=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
-    if(!previous||previous.token!==token||previous.route!==route||!previous.historyAvailable||busy||nativeSession||projectMenuSession||attachmentAdmission||ownedAttachment||!sameDocument())return{outcome:"refused",reason:"sidebar-history-stale"};
+    if(!previous||previous.token!==token||previous.route!==route||!previous.historyAvailable||busy||nativeSession||projectMenuSession||projectCreateSession||attachmentAdmission||ownedAttachment||!sameDocument())return{outcome:"refused",reason:"sidebar-history-stale"};
     projectMenuTerminal=null;busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
     const deadline=Date.now()+6500;
     const probe=async(operation:NativeSidebarHistoryInput["operation"])=>{
@@ -3700,14 +4020,22 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       const first=await probe("scroll");
       if(first?.status==="refused")return{outcome:"refused",reason:"sidebar-history-unavailable"};
       if(first?.status!=="dispatched")return{outcome:"uncertain",reason:"sidebar-history-unconfirmed"};
-      let last:NativeSidebarHistoryProbe|null=null;
+      let last:NativeSidebarHistoryProbe|null=null,notified=false;
       while(sameDocument()&&Date.now()+100<deadline){
         last=await probe("verify");
         if(last?.status==="confirmed")return{outcome:"confirmed"};
-        if(!last||last.status==="refused")return{outcome:"uncertain",reason:"sidebar-history-unconfirmed"};
+        if(!last||last.status==="refused")return{outcome:"uncertain",reason:"sidebar-history-unconfirmed",...(last?.diagnostic?{diagnostic:last.diagnostic}:{})};
+        if(last.notifyAvailable&&!notified){
+          notified=true;
+          const notification=await probe("notify");
+          if(notification?.status==="confirmed")return{outcome:"confirmed"};
+          if(!notification||notification.status!=="dispatched")return{outcome:"uncertain",reason:"sidebar-history-unconfirmed",...(notification?.diagnostic?{diagnostic:notification.diagnostic}:{})};
+        }
         await delay(180);
       }
-      return last?.status==="at-end"&&sameDocument()?{outcome:"refused",reason:"sidebar-history-no-new-rows"}:{outcome:"uncertain",reason:"sidebar-history-unconfirmed"};
+      const diagnostic=last?.diagnostic;
+      return last?.status==="at-end"&&sameDocument()?{outcome:"refused",reason:last.frameUnavailable?"sidebar-history-render-unavailable":"sidebar-history-no-new-rows",...(diagnostic?{diagnostic}:{})}:
+        {outcome:"uncertain",reason:"sidebar-history-unconfirmed",...(diagnostic?{diagnostic}:{})};
     }finally{busy=false;admitted=null;cached=null;}
   }
   async function sidebarProject(route:string,token:string,id:string,operation:"expand"|"collapse"|"open"|"select",stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
@@ -3717,7 +4045,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const selected=()=>alive()&&stillSelected();
     const sameDocument=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
     if(!previous||previous.token!==token||previous.route!==route||!previous.projectIds.has(id)||!/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent)|project-tab:(?:chats|sources))$/u.test(id)||id.startsWith("group:")&&operation==="open"||
-      id.startsWith("project-tab:")!==(operation==="select")||!["expand","collapse","open","select"].includes(operation)||busy||nativeSession||projectMenuSession||attachmentAdmission||ownedAttachment||!sameDocument())return refused("sidebar-project-stale");
+      id.startsWith("project-tab:")!==(operation==="select")||!["expand","collapse","open","select"].includes(operation)||busy||nativeSession||projectMenuSession||projectCreateSession||attachmentAdmission||ownedAttachment||!sameDocument())return refused("sidebar-project-stale");
     projectMenuTerminal=null;busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
     const deadline=Date.now()+6500,expanded=operation==="expand";
     const probe=async(step:NativeSidebarProjectInput["operation"])=>{
@@ -3794,7 +4122,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         canonicalRoute(contents.getURL())===terminal.route&&token===undefined&&choice===undefined&&text===undefined)return{outcome:"confirmed",pending:false,menuClosed:true};
       return refused("project-menu-terminal-stale");
     }
-    if(!/^project:g-p-[a-f0-9]{32}$/u.test(id)||busy||nativeSession||attachmentAdmission||ownedAttachment||!same())return refused("project-menu-unavailable");
+    if(!/^project:g-p-[a-f0-9]{32}$/u.test(id)||busy||nativeSession||projectCreateSession||attachmentAdmission||ownedAttachment||!same())return refused("project-menu-unavailable");
     const previous=admitted;
     let session=projectMenuSession;
     if(operation==="open"){
@@ -3982,11 +4310,103 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return uncertain("project-menu-home-unconfirmed");
     }finally{busy=false;admitted=null;cached=null;capture=null;projectionRevision++;}
   }
+  async function projectCreate(route:string,operation:"open"|"save"|"cancel"|"recover",token:string|undefined,text:string|undefined,stillSelected:()=>boolean):Promise<AssistantProjectCreateReceipt>{
+    const refuse=(reason:string):AssistantProjectCreateReceipt=>({outcome:"refused",reason,pending:Boolean(projectCreateSession)});
+    const uncertain=(reason:string):AssistantProjectCreateReceipt=>({outcome:"uncertain",reason,pending:Boolean(projectCreateSession)});
+    const start=epoch,selected=()=>alive()&&stillSelected(),same=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
+    if(operation==="recover"&&!projectCreateSession&&projectCreateTerminal){
+      const terminal=projectCreateTerminal;
+      if(!busy&&selected()&&stableDocument()&&terminal.epoch===epoch&&(route===terminal.originRoute||route===terminal.route)&&canonicalRoute(contents.getURL())===terminal.route&&token===undefined&&text===undefined)
+        return{outcome:"confirmed",pending:false,menuClosed:true,...(terminal.project?{project:terminal.project}:{})};
+      return refuse("project-create-terminal-stale");
+    }
+    if(!same()||busy||nativeSession||projectMenuSession||attachmentAdmission||ownedAttachment)return refuse("project-create-unavailable");
+    const previous=admitted;let session=projectCreateSession;
+    if(operation==="open"){
+      if(session||!previous||previous.route!==route||previous.token!==token||previous.projectCreateAvailable!==true||text!==undefined)return refuse("project-create-stale");
+      projectCreateTerminal=null;projectMenuTerminal=null;session={route,document:previous.documentNonce,epoch:start,phase:"opening",baselineIds:[]};projectCreateSession=session;
+    }else if(!session||session.route!==route||session.epoch!==start||operation!=="recover"&&(session.phase!=="editing"||session.token!==token)||operation==="recover"&&token!==undefined||
+      operation==="save"&&(typeof text!=="string"||!text||text.length>200||text.trim()!==text||/[\u0000-\u001f\u007f]/u.test(text))||operation!=="save"&&text!==undefined)return refuse("project-create-stale");
+    busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
+    const deadline=Date.now()+8000;
+    const probe=async(step:NativeProjectCreateInput["operation"],name?:string)=>{
+      if(!same()||Date.now()>=deadline||projectCreateSession!==session)return null;
+      const receipt=await evaluate({nonce:randomUUID(),expectedRoute:route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),projectCreate:{document:session!.document,operation:step,...(name!==undefined?{text:name}:{})}});
+      return receipt?.documentNonce===session!.document?receipt.projectCreate??null:null;
+    };
+    const editor=():AssistantProjectCreateReceipt=>{session!.phase="editing";session!.token=randomUUID();return{outcome:"confirmed",editor:{token:session!.token,label:"Project name",value:"",maxLength:200,memory:"Default memory"}};};
+    const finish=(observedRoute:string=route,project?:{id:string;route:string}):AssistantProjectCreateReceipt=>{
+      if(!selected()||!stableDocument()||canonicalRoute(contents.getURL())!==observedRoute)return uncertain("project-create-terminal-unconfirmed");
+      projectCreateTerminal={originRoute:route,route:observedRoute,epoch,...(project?{project}:{})};
+      if(projectCreateSession===session)projectCreateSession=null;
+      return{outcome:"confirmed",pending:false,menuClosed:true,...(project?{project}:{})};
+    };
+    try{
+      if(operation==="recover"){
+        // Strictly observational: no click, Cancel, text or submit replay.
+        if(session!.phase==="submitting"||session!.expected!==undefined)return uncertain("project-create-result-unconfirmed");
+        if((await probe("verify-close"))?.status==="confirmed")return finish();
+        const read=await probe("read");
+        if(read?.status==="confirmed"&&read.baselineIds){session!.baselineIds=read.baselineIds;return editor();}
+        return uncertain("project-create-draft-unconfirmed");
+      }
+      if(operation==="open"){
+        const first=await probe("open");
+        if(first?.status==="refused"){projectCreateSession=null;return refuse(first.reason??"project-create-owner");}
+        if(first?.status!=="dispatched"){session!.phase="uncertain";return uncertain("project-create-open-unconfirmed");}
+        session!.baselineIds=first.baselineIds??[];
+        const until=Math.min(deadline,Date.now()+3000);
+        while(same()&&Date.now()<until){
+          const read=await probe("read");
+          if(read?.status==="confirmed"&&read.baselineIds){session!.baselineIds=read.baselineIds;return editor();}
+          if(read?.status==="refused")return uncertain(read.reason??"project-create-dialog");
+          await delay(90);
+        }
+        return uncertain("project-create-dialog-unconfirmed");
+      }
+      if(operation==="cancel"){
+        session!.phase="cancelling";delete session!.token;
+        const dispatch=await probe("cancel");
+        if(dispatch?.status!=="dispatched")return uncertain(dispatch?.reason??"project-create-cancel-unconfirmed");
+        while(same()&&Date.now()<deadline){if((await probe("verify-close"))?.status==="confirmed")return finish();await delay(100);}
+        return uncertain("project-create-cancel-unconfirmed");
+      }
+      session!.phase="submitting";session!.expected=text!;delete session!.token;
+      const inserted=await probe("prepare-save",text);
+      if(inserted?.status!=="inserted")return uncertain(inserted?.reason??"project-create-input-unconfirmed");
+      let ready=false;
+      const settle=Math.min(deadline,Date.now()+2000);
+      while(same()&&Date.now()<settle){
+        const verified=await probe("verify-save",text);
+        if(verified?.status==="confirmed"){ready=true;break;}
+        if(verified?.status==="refused")return uncertain(verified.reason??"project-create-draft-changed");
+        await delay(80);
+      }
+      if(!ready)return uncertain("project-create-submit-disabled");
+      const dispatch=await probe("submit",text);
+      if(dispatch?.status==="refused")return uncertain(dispatch.reason??"project-create-save-unconfirmed");
+      if(dispatch?.baselineIds)session!.baselineIds=dispatch.baselineIds;
+      // Only the genuine provider navigation can supply the new identity.
+      // A new observed project route and exact title plus absent old ID
+      // prove creation. A lost receipt is never retried.
+      while(selected()&&Date.now()<deadline){
+        const current=canonicalRoute(contents.getURL());
+        const match=current&&/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(current);
+        if(match&&current!==route&&!session!.baselineIds.includes("project:"+match[1])&&stableDocument()){
+          const check=await evaluate({nonce:randomUUID(),readinessOnly:true,expiresAt:Math.min(deadline,Date.now()+WAIT_MS)});
+          if(selected()&&canonicalRoute(contents.getURL())===current&&check?.navigationProof?.route===current&&check.observation.sidebar?.projectPage?.id==="project:"+match[1]&&check.observation.sidebar.projectPage.title===text)
+            return finish(current,{id:"project:"+match[1],route:current});
+        }
+        await delay(120);
+      }
+      return uncertain("project-create-result-unconfirmed");
+    }finally{busy=false;admitted=null;cached=null;capture=null;projectionRevision++;}
+  }
   async function nativeMenu(kind:AssistantNativeMenuKind,route:string,operation:"open"|"select"|"close"|"query"|"recover",token:string|undefined,id:string|undefined,stillSelected:()=>boolean,query?:string,attachmentTabId?:string,allowAttachment=false):Promise<AssistantNativeMenuReceipt>{
     const refused=(reason:string):AssistantNativeMenuReceipt=>({outcome:"refused",reason});
     const uncertain=(reason:string):AssistantNativeMenuReceipt=>({outcome:"uncertain",reason});
     if(!["model","effort","files","account","history"].includes(kind)||!["open","select","close","query","recover"].includes(operation)||
-      operation==="query"&&(kind!=="history"||typeof query!=="string"||query.length>160||/[\u0000-\u001f\u007f]/u.test(query))||!stableDocument()||!stillSelected()||canonicalRoute(contents.getURL())!==route||busy||projectMenuSession||attachmentAdmission||ownedAttachment||attachmentTabId&&(kind!=="files"||operation!=="select"||!id?.startsWith("attach:")))
+      operation==="query"&&(kind!=="history"||typeof query!=="string"||query.length>160||/[\u0000-\u001f\u007f]/u.test(query))||!stableDocument()||!stillSelected()||canonicalRoute(contents.getURL())!==route||busy||projectMenuSession||projectCreateSession||attachmentAdmission||ownedAttachment||attachmentTabId&&(kind!=="files"||operation!=="select"||!id?.startsWith("attach:")))
       return refused("native-menu-unavailable");
     const start=epoch;
     const compatible=()=>stableDocument()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===route;
@@ -4336,5 +4756,5 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   }
   function dispose(){if(disposed)return;disposed=true;invalidate();resetRunner();
     contents.removeListener("did-start-navigation",onNavigation);contents.removeListener("render-process-gone",onGone);}
-  return{snapshot,act,nativeMenu,sidebarProject,sidebarProjectMenu,sidebarLoadMore,hasProjectMenu:()=>Boolean(projectMenuSession),observeProjectMenu:()=>projectMenuSession?{route:projectMenuSession.route,id:projectMenuSession.id,pending:projectMenuSession.phase!=="open",title:projectMenuSession.title}:null,observeProjectMenuTerminal:()=>projectMenuTerminal?{id:projectMenuTerminal.id,originRoute:projectMenuTerminal.originRoute,route:projectMenuTerminal.route}:null,retireProjectMenuTerminal:()=>{projectMenuTerminal=null;},hasNativeMenu:()=>Boolean(nativeSession||projectMenuSession),hasActiveNativeMenu:()=>Boolean(nativeSession||projectMenuSession),prepareAttachment,checkAttachmentAdmission,confirmAttachment,cancelAttachment,removeOwnedAttachment,sendOwnedAttachment,dispose};
+  return{snapshot,act,nativeMenu,sidebarProject,sidebarProjectMenu,projectCreate,sidebarLoadMore,hasProjectCreate:()=>Boolean(projectCreateSession),observeProjectCreate:()=>projectCreateSession?{route:projectCreateSession.route,pending:projectCreateSession.phase!=="editing"}:null,observeProjectCreateTerminal:()=>projectCreateTerminal?{route:projectCreateTerminal.route,originRoute:projectCreateTerminal.originRoute}:null,retireProjectCreateTerminal:()=>{projectCreateTerminal=null;},hasProjectMenu:()=>Boolean(projectMenuSession),observeProjectMenu:()=>projectMenuSession?{route:projectMenuSession.route,id:projectMenuSession.id,pending:projectMenuSession.phase!=="open",title:projectMenuSession.title}:null,observeProjectMenuTerminal:()=>projectMenuTerminal?{id:projectMenuTerminal.id,originRoute:projectMenuTerminal.originRoute,route:projectMenuTerminal.route}:null,retireProjectMenuTerminal:()=>{projectMenuTerminal=null;},hasNativeMenu:()=>Boolean(nativeSession||projectMenuSession||projectCreateSession),hasActiveNativeMenu:()=>Boolean(nativeSession||projectMenuSession||projectCreateSession),prepareAttachment,checkAttachmentAdmission,confirmAttachment,cancelAttachment,removeOwnedAttachment,sendOwnedAttachment,dispose};
 }

@@ -12,7 +12,7 @@ function pageSettings(input) {
         const u = new URL(location.href);
         if (input.instructionQuery && input.operation.startsWith("instruction-") && u.href === "https://chatgpt.com/settings/personalization?instructions=chatgpt")
             return "https://chatgpt.com/settings/personalization";
-        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
     }
     catch {
         return null;
@@ -139,7 +139,7 @@ function pageSettings(input) {
     if (input.document && state.document !== input.document)
         return refuse("document-changed");
     const livePopups = () => shown(document, '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
-    if (/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}\/permissions$/u.test(route)) {
+    if (/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}\/permissions$/u.test(route)) {
         // Explicitly opened from the exact active app detail. Merely landing on
         // another permission route must not authorize its content or actions.
         const target = input.pluginDetail;
@@ -237,7 +237,7 @@ function pageSettings(input) {
         location.assign(target.route);
         return { status: "dispatched", action: "plugin-permissions-back", destination: target.route };
     }
-    if (/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(route)) {
+    if (/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}$/u.test(route)) {
         // A deep app settings page is never a generic settings route. It is
         // readable only following the exact previously offered native row.
         const target = input.pluginDetail;
@@ -265,7 +265,7 @@ function pageSettings(input) {
         const sections = Array.from(detail.children).filter(n => n.matches("section") && visible(n));
         const skills = sections.filter(section => section.children.length === 2 && section.children[0] instanceof HTMLDivElement &&
             section.children[1] instanceof HTMLDivElement && ["Beceriler", "Skills"].includes(display(section.children[0])));
-        const counts = { sections: sections.length, skills: skills.length, rows: 0, verified: 0, ambiguous: 0 };
+        const counts = { sections: sections.length, skills: skills.length, rows: 0, verified: 0, ambiguous: 0, rowShape: 0, titleShape: 0, titleText: 0, titleProof: 0, switchShape: 0, switchLabel: 0, mutable: 0, permissionShape: 0, permissionLabel: 0, permissionValue: 0, permissionAction: 0 };
         const toolEvidence = [];
         if (skills.length === 1) {
             const grid = skills[0].children[1], candidates = Array.from(grid.children).filter(visible);
@@ -283,11 +283,28 @@ function pageSettings(input) {
                         counts.ambiguous++;
                         continue;
                     }
-                    const titleNode = action.children[0], name = display(titleNode);
+                    counts.rowShape++;
+                    // Real provider skill rows have a primary/description pair
+                    // nested in the left copy wrapper, with a separate icon slot.
+                    // Reading the entire wrapper would concatenate description and
+                    // fail the independent switch label check for every skill.
+                    const left = action.children[0], right = action.children[1];
+                    const copy = left.children.length === 1 && left.children[0] instanceof HTMLDivElement && left.children[0].children.length === 2 ? left.children[0] : null;
+                    const nestedTitle = copy?.children[0], nestedDescription = copy?.children[1];
+                    const pair = Boolean(nestedTitle instanceof HTMLDivElement && nestedDescription instanceof HTMLDivElement &&
+                        nestedTitle.classList.contains("text-default") && nestedTitle.classList.contains("font-medium") && nestedTitle.classList.contains("break-words") &&
+                        nestedDescription.classList.contains("text-secondary") && nestedDescription.classList.contains("text-xs") && nestedDescription.classList.contains("leading-4") &&
+                        right.children.length === 1 && right.children[0].matches("svg") && !nestedTitle.querySelector("button,a,input,textarea,select,[role=button],[role=link],[contenteditable]"));
+                    // Retain the already proved simpler direct title/description
+                    // layout only when its direct title matches the actual switch.
+                    const titleNode = pair ? nestedTitle : left, name = display(titleNode);
+                    if (pair)
+                        counts.titleShape++;
                     if (!name || !visible(titleNode) || !bounded(name)) {
                         counts.ambiguous++;
                         continue;
                     }
+                    counts.titleText++;
                     // Same detached-layout rule as verified catalog names: exact
                     // title DIV under the actual tool row, positive own innerText,
                     // bounded matching raw text, no hidden/foreign text.
@@ -322,16 +339,19 @@ function pageSettings(input) {
                         counts.ambiguous++;
                         continue;
                     }
+                    counts.titleProof++;
                     const switches = shown(control, 'button[role="switch"]');
                     if (switches.length !== 1 || shown(control, 'button,input,select,textarea,[role="button"],[role="switch"],[role="checkbox"]').some(n => n !== switches[0])) {
                         counts.ambiguous++;
                         continue;
                     }
+                    counts.switchShape++;
                     const node = switches[0], aria = node.getAttribute("aria-label"), checked = node.getAttribute("aria-checked");
                     if (seen.has(node) || ![`${name} kullan`, `Use ${name}`].includes(aria || "") || checked !== "true" && checked !== "false") {
                         counts.ambiguous++;
                         continue;
                     }
+                    counts.switchLabel++;
                     const selected = checked === "true", visibleState = display(node);
                     const stateNames = selected ? ["On", "Açık"] : ["Off", "Kapalı"];
                     const allowedNames = [aria, name, ...stateNames];
@@ -348,6 +368,8 @@ function pageSettings(input) {
                     const mutable = node.type === "button" && !node.form && localAction(node) && !node.disabled && node.getAttribute("aria-disabled") !== "true" && !node.hasAttribute("data-disabled") &&
                         node.getAttribute("aria-busy") !== "true" && !node.hasAttribute("aria-expanded") && (!node.getAttribute("aria-haspopup") || node.getAttribute("aria-haspopup") === "false") &&
                         (!visibleState || stateNames.includes(visibleState)) && (explicitTitle === null || allowedNames.includes(explicitTitle)) && linkedSafe;
+                    if (mutable)
+                        counts.mutable++;
                     seen.add(node);
                     proposed.push({ name, selected, node, row, mutable });
                 }
@@ -368,11 +390,25 @@ function pageSettings(input) {
         const permissionNames = ["İzin", "Permission"], permissionDetails = ["ChatGPT'nin bu eklentiyi kullanırken ne zaman izin istemesi gerektiğini seç", "Choose when ChatGPT should ask for permission when using this plugin"];
         const permissionValues = ["Her zaman sor", "Salt okunurlara izin ver", "Salt okunur araçlara izin ver", "Düşük riskli araçlara izin ver", "Tümüne izin ver", "Tüm araçlara izin ver", "Always ask", "Allow read-only tools", "Allow low-risk tools", "Allow all", "Allow all tools"];
         const permissionRows = shown(detail, "button").filter(n => {
-            if (!(n instanceof HTMLButtonElement) || n.type !== "button" || n.form || !localAction(n) || n.disabled || n.getAttribute("aria-disabled") === "true" || n.hasAttribute("data-disabled") || n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby") || n.hasAttribute("title") || n.children.length !== 2)
+            if (!(n instanceof HTMLButtonElement) || n.type !== "button" || n.form || n.children.length !== 2)
                 return false;
             const left = n.children[0], right = n.children[1], copy = left?.children[1], value = right?.children[0];
-            return left instanceof HTMLDivElement && right instanceof HTMLDivElement && left.children.length === 2 && right.children.length === 2 && copy instanceof HTMLDivElement && copy.children.length === 2 &&
-                permissionNames.includes(display(copy.children[0])) && permissionDetails.includes(display(copy.children[1])) && value instanceof HTMLSpanElement && visible(value) && permissionValues.includes(display(value));
+            const shape = left instanceof HTMLDivElement && right instanceof HTMLDivElement && left.children.length === 2 && right.children.length === 2 && copy instanceof HTMLDivElement && copy.children.length === 2 && value instanceof HTMLSpanElement;
+            if (!shape)
+                return false;
+            if (!permissionNames.includes(display(copy.children[0])))
+                return false;
+            counts.permissionShape++;
+            if (!permissionDetails.includes(display(copy.children[1])))
+                return false;
+            counts.permissionLabel++;
+            if (!visible(value) || !permissionValues.includes(display(value)))
+                return false;
+            counts.permissionValue++;
+            if (!localAction(n) || n.disabled || n.getAttribute("aria-disabled") === "true" || n.hasAttribute("data-disabled") || n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby") || n.hasAttribute("title"))
+                return false;
+            counts.permissionAction++;
+            return true;
         });
         if (permissionRows.length === 1) {
             const permission = permissionRows[0];
@@ -384,7 +420,7 @@ function pageSettings(input) {
         const details = shown(header, 'button').filter(n => ["Ayrıntıları görüntüle", "View details"].includes(display(n)));
         if (details.length === 1)
             rows.push({ node: null, action: "unavailable", item: { id: "plugin-view-details", label: "View details", disabled: true, kind: "dialog" } });
-        rows.push({ node: null, action: "unavailable", item: { id: "plugin-detail-diagnostic", label: "Other connected app settings are read-only", detail: `plugin-detail: sections=${counts.sections}; skills=${counts.skills}; rows=${counts.rows}; verified=${counts.verified}; ambiguous=${counts.ambiguous}; disconnect=${disconnect.length}; details=${details.length}`, disabled: true, kind: "dialog" } });
+        rows.push({ node: null, action: "unavailable", item: { id: "plugin-detail-diagnostic", label: "Other connected app settings are read-only", detail: `plugin-detail: sections=${counts.sections}; skills=${counts.skills}; rows=${counts.rows}; verified=${counts.verified}; ambiguous=${counts.ambiguous}; disconnect=${disconnect.length}; details=${details.length}; toolGates=${counts.rowShape}/${counts.titleShape}/${counts.titleText}/${counts.titleProof}/${counts.switchShape}/${counts.switchLabel}/${counts.mutable}; permissionGates=${counts.permissionShape}/${counts.permissionLabel}/${counts.permissionValue}/${counts.permissionAction}`, disabled: true, kind: "dialog" } });
         const fingerprint = JSON.stringify([state.document, route, target.label, rows.map(r => r.item)]);
         const view = { route, document: state.document, category: "Plugins", title: target.label, fingerprint, items: rows.map(r => r.item), popup: false, partial: true, popupPage: null, popupDiagnostic: "plugin-detail-readonly", pluginDetailOpen: true, navigation: [] };
         if (input.operation.startsWith("plugin-tool-")) {
@@ -2401,13 +2437,13 @@ function pageSettings(input) {
             try {
                 const u = new URL(link.href);
                 return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash &&
-                    /^\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(u.pathname);
+                    /^\/settings\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}$/u.test(u.pathname);
             }
             catch {
                 return false;
             }
         };
-        const globalCandidates = shown(document, 'a[href^="/settings/plugins-settings/plugin_asdk_app_"],a[href^="https://chatgpt.com/settings/plugins-settings/plugin_asdk_app_"]').filter(outsideNav).filter(exactPluginLink);
+        const globalCandidates = shown(document, 'a[href^="/settings/plugins-settings/plugin_asdk_app_"],a[href^="https://chatgpt.com/settings/plugins-settings/plugin_asdk_app_"],a[href^="/settings/plugins-settings/plugin_connector_"],a[href^="https://chatgpt.com/settings/plugins-settings/plugin_connector_"]').filter(outsideNav).filter(exactPluginLink);
         counts.globalLinks = Math.min(globalCandidates.length, 99);
         counts.regionLinks = Math.min(globalCandidates.filter(link => region?.contains(link)).length, 99);
         counts.outerLinks = Math.min(globalCandidates.filter(link => !region?.contains(link)).length, 99);
@@ -2454,7 +2490,7 @@ function pageSettings(input) {
                             if (region && globalCandidates.every(link => region.contains(link)) && region.contains(cluster)) {
                                 const appName = (value) => {
                                     const name = bounded(value);
-                                    if (!name || !/\p{L}/u.test(name) || /(?:plugin_asdk_app_|[a-f0-9]{24,}|(?:https?:\/\/|@))/iu.test(name) ||
+                                    if (!name || !/\p{L}/u.test(name) || /(?:plugin_(?:asdk_app_|connector_(?:1p_)?)|[a-f0-9]{24,}|(?:https?:\/\/|@))/iu.test(name) ||
                                         /^(?:Settings|Manage|Configure|Details|Open|Connect|Disconnect|Enable|Disable|Permission|Permissions|Connected|Installed|Enabled|Disabled|Active|Inactive|Allow|Deny|Always|Never|Automatic|Ask|Ayarlar|Yönet|Ayrıntılar|Bağla|Bağlantıyı kes|Bağlı|Yüklü|Etkin|Devre dışı)$/iu.test(name) ||
                                         /\b(?:always allow|always ask|ask each time|ask every time|never allow|permission|permissions|disconnect|grant access|revoke access|open settings|manage app)\b/iu.test(name) ||
                                         /^(?:Connected (?:to|with)|Installed (?:on|in)|Bağlı olduğu|Bağlantı kuruldu|Yüklendiği yer)\b/iu.test(name))
@@ -3320,13 +3356,40 @@ function pageSettings(input) {
         const item = catalog.items.find(x => x.row.id === grant.rowId && x.name === grant.label);
         if (!item)
             return waiting("shortcut-row-unverified");
-        const capture = shown(item.row, 'input[data-codex-shortcut-capture]').filter((n) => n instanceof HTMLInputElement && n.type === "text" && n.readOnly && !n.disabled && !n.form && n.getAttribute("aria-disabled") !== "true" && [`Shortcut for ${item.name}`, `Keyboard shortcut for ${item.name}`, `Set shortcut for ${item.name}`, `${item.name} için kısayol`, `${item.name} için klavye kısayolu`, `${item.name} için kısayol ayarla`, `${item.name} için kısayol kaydı`].includes(n.getAttribute("aria-label") || "") && !n.closest('a,[role="link"],form'));
-        const cancel = shortcutButton(item.row, item.name, "cancel");
-        const soleEditor = capture.length === 1 && Boolean(cancel) && shown(item.row, 'button,[role="button"]').every(node => node === cancel) &&
-            shown(item.row, 'input,textarea,select,[contenteditable],[role="textbox"]').length === 1 && document.querySelectorAll('input[data-codex-shortcut-capture]').length === 1;
+        const captureNames = [`Shortcut for ${item.name}`, `Keyboard shortcut for ${item.name}`, `Set shortcut for ${item.name}`, `Record shortcut for ${item.name}`, `Record keyboard shortcut for ${item.name}`, `Shortcut recording for ${item.name}`, `Shortcut capture for ${item.name}`, `${item.name} shortcut recording`, `${item.name} için kısayol`, `${item.name} için klavye kısayolu`, `${item.name} için kısayol ayarla`, `${item.name} için kısayol kaydı`];
+        const readCapture = () => {
+            const raw = shown(item.row, 'input[data-codex-shortcut-capture]');
+            const physical = raw.filter((n) => n instanceof HTMLInputElement && n.type === "text" && n.readOnly && !n.disabled && !n.form && n.getAttribute("aria-disabled") !== "true" && !n.closest('a,[role="link"],form'));
+            const capture = physical.filter(n => captureNames.includes(n.getAttribute("aria-label") || "") && !n.hasAttribute("aria-labelledby") && !n.hasAttribute("title"));
+            const cancel = shortcutButton(item.row, item.name, "cancel");
+            const buttons = shown(item.row, 'button,[role="button"]'), fields = shown(item.row, 'input,textarea,select,[contenteditable],[role="textbox"]');
+            const global = document.querySelectorAll('input[data-codex-shortcut-capture]').length;
+            const soleEditor = capture.length === 1 && Boolean(cancel) && buttons.length === 1 && buttons[0] === cancel && fields.length === 1 && fields[0] === capture[0] && global === 1;
+            const gate = `shortcut-editor-unverified-${Math.min(raw.length, 99)}-${Math.min(physical.length, 99)}-${Math.min(capture.length, 99)}-${Number(Boolean(cancel))}-${Math.min(buttons.length, 99)}-${Math.min(fields.length, 99)}-${Math.min(global, 99)}-${Number(document.activeElement === capture[0])}`;
+            return { capture, cancel, soleEditor, gate };
+        };
+        let proof = readCapture();
+        let { capture, cancel, soleEditor } = proof;
         if (input.operation === "shortcut-read") {
-            if (grant.phase !== "opening" || !soleEditor || !cancel || document.activeElement !== capture[0])
-                return waiting("shortcut-editor-unverified");
+            if (grant.phase !== "opening" || !soleEditor || !cancel)
+                return waiting(proof.gate);
+            if (document.activeElement !== capture[0] && !grant.focusAttempted) {
+                const exact = capture[0], exactCancel = cancel;
+                // Focus is local, not a key event or preference mutation. The
+                // hidden view can leave the exact owned capture unfocused after
+                // the Edit trigger. Attempt once and re-prove after handlers.
+                grant.focusAttempted = true;
+                exact.focus({ preventScroll: true });
+                if (Date.now() >= input.expiresAt || Date.now() >= grant.expires || location.href !== route || !item.row.isConnected || item.row.id !== grant.rowId ||
+                    shown(item.row, 'h3,[role="heading"][aria-level="3"]').filter(n => display(n) === grant.label).length !== 1)
+                    return refuse("shortcut-editor-stale");
+                proof = readCapture();
+                ({ capture, cancel, soleEditor } = proof);
+                if (!soleEditor || capture[0] !== exact || cancel !== exactCancel)
+                    return refuse("shortcut-editor-stale");
+            }
+            if (document.activeElement !== capture[0])
+                return waiting(proof.gate);
             grant.phase = "editing";
             grant.row = item.row;
             grant.input = capture[0];
@@ -4005,7 +4068,7 @@ function pageSettings(input) {
     }
     if (row.action === "plugin-detail" && !popup && category === "Plugins" && route === "https://chatgpt.com/settings/plugins-settings") {
         const catalog = pluginCatalogEvidence(), entry = catalog.entries.find(x => x.link === node && x.name === row.item.label && x.link.href === row.destination);
-        if (!entry || !row.destination || !visible(entry.link) || !/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(row.destination))
+        if (!entry || !row.destination || !visible(entry.link) || !/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}$/u.test(row.destination))
             return refuse("plugin-detail-target-changed");
         if (entry.link.hasAttribute("download") || entry.link.target && entry.link.target !== "_self" || entry.link.href !== row.destination)
             return refuse("plugin-detail-target-changed");
@@ -4134,7 +4197,7 @@ function pageSettings(input) {
 }
 function canonicalSettingsRoute(value) { try {
     const u = new URL(value);
-    return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+    return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
 }
 catch {
     return null;
@@ -4931,17 +4994,31 @@ export function createAssistantAccountSettings(contents, petContext) {
         shortcutEditor = null;
         busy = true;
         const deadline = Date.now() + 5500, route = prior?.view.route ?? editor?.route, document = prior?.view.document ?? editor?.document;
+        let machineReason = "not-observed";
         const compatible = () => Boolean(route && document && alive() && stillSelected() && Date.now() < deadline && canonicalSettingsRoute(contents.getURL()) === route && !contents.isLoadingMainFrame());
         async function call(request) {
-            if (!compatible())
+            if (!compatible()) {
+                machineReason = "owner-or-route-changed";
                 return null;
+            }
             const expiresAt = Math.min(deadline, Date.now() + 1200);
             let timer;
             try {
                 const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004, [{ code: `(${pageSettings.toString()})(${JSON.stringify({ ...request, owner, nonce: randomUUID(), route, document, mode: "section", expiresAt })})` }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
-                return compatible() && result && typeof result.status === "string" ? result : null;
+                if (!compatible()) {
+                    machineReason = "owner-or-route-changed";
+                    return null;
+                }
+                if (!result || typeof result.status !== "string") {
+                    machineReason = "isolated-operation-timeout";
+                    return null;
+                }
+                const receipt = result;
+                machineReason = receipt.status === "refused" || receipt.status === "waiting" ? receipt.reason : receipt.status;
+                return receipt;
             }
             catch {
+                machineReason = "isolated-context-unavailable";
                 return null;
             }
             finally {
@@ -4961,7 +5038,7 @@ export function createAssistantAccountSettings(contents, petContext) {
             if (operation === "open" && prior) {
                 const next = randomUUID(), r = await call({ operation: "shortcut-open", shortcut: next, id: id, fingerprint: prior.view.fingerprint });
                 if (r?.status !== "shortcut-opened")
-                    return menu("refused", "shortcut-unverified");
+                    return menu("refused", `shortcut-open-unverified:${machineReason}`);
                 while (compatible()) {
                     const read = await call({ operation: "shortcut-read", shortcut: next });
                     if (read?.status === "shortcut-editor") {
@@ -4972,13 +5049,13 @@ export function createAssistantAccountSettings(contents, petContext) {
                         break;
                     await sleep(120);
                 }
-                return uncertain("shortcut-editor-unconfirmed");
+                return uncertain(`shortcut-editor-unconfirmed:${machineReason}`);
             }
             if (!editor)
                 return refuse("shortcut-stale");
             const sent = await call(operation === "apply" ? { operation: "shortcut-apply", shortcut: editor.token, chord: chord } : { operation: "shortcut-cancel", shortcut: editor.token });
             if (sent?.status !== (operation === "apply" ? "shortcut-applied" : "shortcut-cancelled"))
-                return uncertain("shortcut-action-unconfirmed");
+                return uncertain(`shortcut-action-unconfirmed:${machineReason}`);
             while (compatible()) {
                 const read = await call({ operation: operation === "apply" ? "shortcut-verify" : "shortcut-return", shortcut: editor.token });
                 if (read?.status === (operation === "apply" ? "shortcut-verified" : "shortcut-cancelled"))
@@ -4987,7 +5064,7 @@ export function createAssistantAccountSettings(contents, petContext) {
                     break;
                 await sleep(120);
             }
-            return uncertain("shortcut-action-unconfirmed");
+            return uncertain(`shortcut-action-unconfirmed:${machineReason}`);
         }
         finally {
             busy = false;

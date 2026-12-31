@@ -317,7 +317,7 @@ function sidebarOperation(input) {
             const allow = move || copy || archive || collection && ["pin", "unpin", "rename"].includes(id) && safeAction(item) && !item.hasAttribute("aria-haspopup") && exactNamed(item, match[0][1]);
             if (allow)
                 choices.set(id, item);
-            items.push({ id, label: copy ? "Copy conversation link" : raw, disabled: !allow, ...(!allow && (id === "pin" || id === "unpin") ? { detail: "sidebar-pin-menu-control" } : {}), ...(id === "archive" ? { confirmation: true } : {}), ...(id === "rename" ? { text: true } : {}) });
+            items.push({ id, label: copy ? "Copy conversation link" : raw, disabled: !allow, ...(!allow && (id === "pin" || id === "unpin") ? { detail: "sidebar-pin-menu-control" } : {}), ...(id === "archive" ? { confirmation: true, ...(!allow ? { detail: "sidebar-archive-menu-control" } : {}) } : {}), ...(id === "rename" ? { text: true } : {}) });
         }
         if (choices.has("pin") && choices.has("unpin"))
             return null;
@@ -332,35 +332,77 @@ function sidebarOperation(input) {
             return "projects";
         return null;
     };
+    const exactSectionTitle = (heading, button) => {
+        // The current provider's H2 contains its one toggle. The toggle has
+        // one visible direct title SPAN, a hidden keyboard-help SPAN and a
+        // decorative arrow. Detached WebContents may expose the hidden help
+        // in innerText or reject the H2's nested button in generic text walks.
+        if (heading.children.length === 1 && heading.firstElementChild === button) {
+            const children = Array.from(button.children);
+            const titles = children.filter(child => child.matches('span.min-w-0.truncate') && visible(child));
+            const hidden = children.filter(child => child.matches('span[hidden][id]') && !rendered(child));
+            const icons = children.filter(child => child.namespaceURI === "http://www.w3.org/2000/svg" && child.localName === "svg" && child.getAttribute("aria-hidden") === "true" && !child.querySelector('text,a,[href],[xlink\\:href]'));
+            const stray = (node) => Array.from(node.childNodes).some(child => child.nodeType === Node.TEXT_NODE && Boolean(child.nodeValue?.trim()));
+            if (titles.length === 1 && hidden.length <= 1 && icons.length <= 1 && titles.length + hidden.length + icons.length === children.length && !stray(heading) && !stray(button)) {
+                const title = titles[0], direct = Array.from(title.childNodes);
+                if (!title.children.length && direct.filter(child => child.nodeType === Node.TEXT_NODE && Boolean(child.nodeValue?.trim())).length === 1) {
+                    const name = tidy(title.textContent ?? "");
+                    if (name && category(name)) {
+                        // An exact hidden help suffix is not visible heading text.
+                        const help = hidden.length ? tidy(hidden[0].textContent ?? "") : "";
+                        const names = [heading.innerText, button.innerText].map(value => tidy(value ?? "")).filter(Boolean);
+                        if (names.every(value => value === name || help && (value === name + help || value === name + " " + help)))
+                            return name;
+                    }
+                }
+            }
+            if (children.some(child => child.matches('span.min-w-0.truncate')))
+                return "";
+        }
+        // Older exact owned layouts keep the existing strict rendered proof.
+        const ownHeading = label(heading), ownToggle = label(button), name = ownHeading || ownToggle;
+        return name && (!ownHeading || ownHeading === name) && (!ownToggle || ownToggle === name) ? name : "";
+    };
+    const sectionFailures = new Map();
+    const sectionKind = (internal) => internal === "Pinned" ? "pinned" : internal === "Recents" ? "recent" : internal === "Projects" ? "projects" : null;
     const historySections = () => {
         const nav = historyNav(), sections = [];
+        sectionFailures.clear();
         if (!nav)
             return sections;
         const candidates = Array.from(nav.querySelectorAll('section[data-app-action-sidebar-section][data-app-action-sidebar-section-heading][data-app-action-sidebar-section-collapsed][data-sidebar-recents]'));
         if (candidates.length > 16)
             return sections;
         for (const section of candidates) {
-            const internal = section.getAttribute("data-app-action-sidebar-section-heading"), kind = internal === "Pinned" ? "pinned" : internal === "Recents" ? "recent" : internal === "Projects" ? "projects" : null;
-            if (!kind || !visible(section) || section.getAttribute("data-app-action-sidebar-section") !== "" || section.getAttribute("data-sidebar-recents") !== (kind === "recent" ? "true" : "false") ||
+            const internal = section.getAttribute("data-app-action-sidebar-section-heading"), kind = sectionKind(internal);
+            if (!kind)
+                continue;
+            sectionFailures.set(kind, "marker");
+            if (!visible(section) || section.getAttribute("data-app-action-sidebar-section") !== "" || section.getAttribute("data-sidebar-recents") !== (kind === "recent" ? "true" : "false") ||
                 candidates.filter(candidate => candidate.getAttribute("data-app-action-sidebar-section-heading") === internal).length !== 1)
                 continue;
-            const headings = shown(section, "h2").filter(heading => !heading.closest('[data-sidebar-archive-chatgpt-id],[data-sidebar-project-container-id]') && heading.closest('section[data-app-action-sidebar-section]') === section);
+            sectionFailures.set(kind, "heading");
+            const headings = shown(section, "h2").filter(heading => !heading.closest('[data-sidebar-archive-chatgpt-id],[data-sidebar-project-container-id][data-sidebar-project-kind]') && heading.closest('section[data-app-action-sidebar-section]') === section);
             if (headings.length !== 1)
                 continue;
             const heading = headings[0];
+            sectionFailures.set(kind, "toggle");
             const toggles = shown(section, 'button[data-app-action-sidebar-section-toggle][aria-expanded]').filter(button => button.closest('section[data-app-action-sidebar-section]') === section);
             if (toggles.length !== 1 || !(toggles[0] instanceof HTMLButtonElement))
                 continue;
             const button = toggles[0];
             if (!button.contains(heading) && !heading.contains(button))
                 continue;
-            const ownHeading = label(heading), ownToggle = label(button), name = ownHeading || ownToggle;
-            if (!name || category(name) !== kind || ownHeading && ownHeading !== name || ownToggle && ownToggle !== name ||
+            sectionFailures.set(kind, "label");
+            const name = exactSectionTitle(heading, button);
+            if (!name || category(name) !== kind ||
                 [heading.getAttribute("aria-label"), button.getAttribute("aria-label"), heading.getAttribute("title"), button.getAttribute("title")].filter(value => Boolean(value?.trim())).some(value => tidy(value) !== name))
                 continue;
+            sectionFailures.set(kind, "expanded");
             const expanded = button.getAttribute("aria-expanded") === "true";
             if (!["true", "false"].includes(button.getAttribute("aria-expanded") ?? "") || section.getAttribute("data-app-action-sidebar-section-collapsed") !== String(!expanded))
                 continue;
+            sectionFailures.set(kind, "content");
             let content = null;
             for (let owner = heading.parentElement, depth = 0; owner && section.contains(owner) && depth < 6; owner = owner.parentElement, depth++) {
                 const headingChild = Array.from(owner.children).find(child => child === heading || child.contains(heading));
@@ -374,15 +416,54 @@ function sidebarOperation(input) {
             }
             if (!content || content.getAttribute("aria-hidden") !== (expanded ? "false" : "true") || content.contains(button))
                 continue;
+            const exactLabelledBy = (node) => {
+                if (!node.hasAttribute("aria-labelledby"))
+                    return true;
+                const ids = (node.getAttribute("aria-labelledby") ?? "").trim().split(/\s+/u).filter(Boolean);
+                if (!ids.length || ids.length > 8 || new Set(ids).size !== ids.length)
+                    return false;
+                const labels = ids.map(id => {
+                    const matches = document.querySelectorAll('#' + CSS.escape(id));
+                    return matches.length === 1 && visible(matches[0]) ? (matches[0] === heading || matches[0] === button ? name : label(matches[0])) : "";
+                });
+                return labels.every(Boolean) && labels.join(" ") === name;
+            };
+            sectionFailures.set(kind, "label");
+            if (!exactLabelledBy(heading) || !exactLabelledBy(button) || !exactLabelledBy(content))
+                continue;
+            sectionFailures.delete(kind);
             sections.push({ kind, content, expanded });
         }
         return sections;
     };
+    let groupFailure = "section";
     const groupOf = (row) => {
-        if (row.row.closest('[data-sidebar-project-container-id]'))
+        groupFailure = "section";
+        // Only the provider's paired project-container owner denotes a
+        // project. Its unpaired decorative markers also appear on ordinary
+        // rows. Project URLs themselves never admit pin/archive as history.
+        if (input.id.startsWith("/g/") || row.row.closest('[data-sidebar-project-container-id][data-sidebar-project-kind]')) {
+            groupFailure = "project";
             return "";
+        }
         const owners = historySections().filter(section => section.expanded && section.content.contains(row.row));
-        return owners.length === 1 ? owners[0].kind : "";
+        if (owners.length === 1) {
+            const physical = row.row.closest('section[data-app-action-sidebar-section][data-app-action-sidebar-section-heading]');
+            if (!physical || sectionKind(physical.getAttribute("data-app-action-sidebar-section-heading")) !== owners[0].kind || !physical.contains(owners[0].content)) {
+                groupFailure = "physical";
+                return "";
+            }
+            groupFailure = "ready";
+            return owners[0].kind;
+        }
+        if (owners.length > 1) {
+            groupFailure = "multiple";
+            return "";
+        }
+        const actual = row.row.closest('section[data-app-action-sidebar-section][data-app-action-sidebar-section-heading]');
+        const kind = sectionKind(actual?.getAttribute("data-app-action-sidebar-section-heading") ?? null);
+        groupFailure = kind ? sectionFailures.get(kind) ?? "content" : "section";
+        return "";
     };
     const pinGate = (state, action) => {
         if (action !== "pin" && action !== "unpin")
@@ -390,11 +471,12 @@ function sidebarOperation(input) {
         const row = current(state), source = action === "pin" ? "recent" : "pinned", destination = action === "pin" ? "pinned" : "recent";
         if (!row)
             return "sidebar-pin-row-owner";
-        if (state.group !== source || groupOf(row) !== source)
-            return "sidebar-pin-source-section";
+        const currentGroup = groupOf(row);
+        if (state.group !== source || currentGroup !== source)
+            return "sidebar-pin-source-" + (currentGroup ? "group-mismatch" : groupFailure);
         const target = historySections().find(section => section.kind === destination);
         if (!target)
-            return "sidebar-pin-destination-section";
+            return "sidebar-pin-destination-" + (sectionFailures.get(destination) ?? "section");
         return target.expanded ? null : "sidebar-pin-destination-collapsed";
     };
     const archiveSource = (state, found) => {
@@ -420,7 +502,7 @@ function sidebarOperation(input) {
         if (!parsed)
             return null;
         for (const item of parsed.items) {
-            const gate = item.id === "archive" && !archiveSource(state, found) ? "sidebar-archive-source-unverified" : pinGate(state, item.id);
+            const gate = item.id === "archive" && !archiveSource(state, found) ? (input.route.endsWith("/c/" + input.id.split("/").at(-1)) ? "sidebar-archive-active-conversation" : input.id.startsWith("/g/") ? "sidebar-archive-project-conversation" : "sidebar-archive-source-unverified") : pinGate(state, item.id);
             if (gate && !item.disabled) {
                 item.disabled = true;
                 item.detail = gate;
