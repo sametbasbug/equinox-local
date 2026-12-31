@@ -550,9 +550,9 @@ function pageSettings(input) {
     // cluster. No link, internal app ID, permission value or other row text
     // enters the receipt. There is intentionally no navigation or mutation.
     function pluginCatalogEvidence() {
-        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0, headingRows: 0, markedRows: 0, uniqueTextRows: 0, linkTextRows: 0, linkAriaRows: 0, linkLinkedRows: 0, siblingNamed: 0, ambiguousTitles: 0 };
+        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0, headingRows: 0, markedRows: 0, uniqueTextRows: 0, linkTextRows: 0, linkAriaRows: 0, linkLinkedRows: 0, siblingNamed: 0, ambiguousTitles: 0, primaryTitle: 0 };
         let names = [];
-        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}` });
+        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}; primaryTitle=${counts.primaryTitle}` });
         if (category !== "Plugins" || popup || !visible(heading) || !navRoot)
             return diagnostic();
         // First prove actual visible exact source-known settings links outside
@@ -714,6 +714,35 @@ function pageSettings(input) {
                                         return "";
                                     return accessible;
                                 };
+                                // The actual connected-app settings row uses a linked title
+                                // DIV with exact typography tokens next to a separate
+                                // description DIV. Both are independently rendered; do not
+                                // concatenate status, account or permission strings into a name.
+                                const primaryTitle = (link, row) => {
+                                    const candidates = shown(link, 'div.text-default.font-medium.break-words').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
+                                    const descriptions = shown(link, 'div.text-xs.leading-4.text-secondary').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
+                                    if (!candidates.length)
+                                        return { status: "absent" };
+                                    if (candidates.length !== 1 || descriptions.length !== 1 || candidates[0].contains(descriptions[0]) || descriptions[0].contains(candidates[0]))
+                                        return { status: "conflict" };
+                                    const node = candidates[0], description = descriptions[0], name = appName(display(node)), parts = renderedParts(node, row);
+                                    const detail = renderedParts(description, row), all = renderedParts(link, row);
+                                    if (!name || !parts || parts.length !== 1 || parts[0] !== name || !detail || !all || all.filter(x => x === name).length !== 1 || all.some(p => p && p !== name && !detail.includes(p)))
+                                        return { status: "conflict" };
+                                    for (const attr of ["aria-label", "title"]) {
+                                        const actual = link.getAttribute(attr);
+                                        if (actual !== null && bounded(actual) !== name && !titleAction(actual))
+                                            return { status: "conflict" };
+                                    }
+                                    const labelled = link.getAttribute("aria-labelledby");
+                                    if (labelled !== null) {
+                                        const ids = labelled.split(/\s+/u).filter(Boolean);
+                                        if (ids.length !== 1 || document.querySelectorAll('#' + CSS.escape(ids[0])).length !== 1 || document.getElementById(ids[0]) !== node)
+                                            return { status: "conflict" };
+                                    }
+                                    counts.primaryTitle++;
+                                    return { status: "valid", name };
+                                };
                                 const titleAction = (value) => /^(?:Settings|App settings|Plugin settings|Open settings|Manage|Manage app|Configure|Details|Ayarlar|Uygulama ayarları|Eklenti ayarları|Yönet|Ayrıntılar)$/iu.test(bounded(value));
                                 const siblingName = (link, row) => {
                                     const headingNodes = shown(row, 'h2,h3,h4,h5,h6,[role="heading"][aria-level]').filter(n => outsideNav(n) && !link.contains(n) && !n.contains(link));
@@ -775,9 +804,14 @@ function pageSettings(input) {
                                 };
                                 const proposed = rowChildren.map(row => {
                                     const link = globalCandidates.find(link => row.contains(link));
-                                    const sibling = siblingName(link, row), direct = exactName(link, row);
-                                    if (sibling.status === "conflict")
+                                    const sibling = siblingName(link, row), direct = exactName(link, row), primary = primaryTitle(link, row);
+                                    if (sibling.status === "conflict" || primary.status === "conflict")
                                         return "";
+                                    if (primary.status === "valid") {
+                                        if (direct && direct !== primary.name || sibling.status === "valid" && sibling.name !== primary.name)
+                                            return "";
+                                        return primary.name;
+                                    }
                                     if (direct)
                                         return sibling.status === "valid" && sibling.name !== direct ? "" : direct;
                                     if (sibling.status === "valid") {
