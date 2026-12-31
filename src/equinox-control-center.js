@@ -1068,7 +1068,11 @@ function renderSidebarRowMenu(focus = false) {
     status.hidden = !menu.busy && !menu.notice;
     setText("assistant-native-sidebar-menu-status", menu.busy ? "Loading options…" : menu.notice);
     const operationLocked = menu.busy || !!assistantNativeAction || !!assistantMenuState || assistantProviderOpen || projectOperationBlocked(menu.tabId) || transcriptBlocksTab(menu.tabId);
-    $("assistant-native-sidebar-menu-close").disabled = operationLocked;
+    const close = $("assistant-native-sidebar-menu-close"), submenu = menu.menu?.projectTargets !== undefined;
+    close.disabled = operationLocked;
+    close.textContent = menu.uncertain ? "↻" : submenu ? "‹" : "×";
+    close.title = localizeUiText(menu.uncertain ? "Recover menu" : submenu ? "Back to conversation actions" : "Close");
+    close.setAttribute("aria-label", close.title);
     $("assistant-native-sidebar-menu-recover").hidden = !menu.uncertain;
     $("assistant-native-sidebar-menu-recover").disabled = operationLocked;
     rename.hidden = !menu.rename;
@@ -1194,7 +1198,10 @@ async function invokeSidebarRowMenu(menu, operation, action, text, projectId) {
         return false;
     menu.busy = false;
     const fresh = verifiedSidebarRowMenu(receipt?.menu);
-    if (receipt?.outcome === "confirmed" && fresh && (operation === "open" && fresh.projectTargets === undefined || operation === "recover" || operation === "act" && action === "move-project" && fresh.projectTargets !== undefined)) {
+    const restoredParent = menu.menu?.projectTargets !== undefined && fresh?.projectTargets === undefined && !!fresh && fresh.token !== menu.menu.token;
+    if (receipt?.outcome === "confirmed" && fresh && (operation === "open" && fresh.projectTargets === undefined ||
+        operation === "recover" && (menu.menu?.projectTargets === undefined || fresh.projectTargets !== undefined || restoredParent) ||
+        operation === "act" && action === "move-project" && fresh.projectTargets !== undefined || operation === "close" && restoredParent)) {
         menu.menu = fresh;
         menu.rename = false;
         menu.uncertain = false;

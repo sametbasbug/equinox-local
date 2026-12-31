@@ -192,6 +192,7 @@ const TR_UI = Object.freeze({
     "Fork conversation": "Sohbeti dallandır",
     "Back": "Geri",
     "Move to project": "Projeye taşı",
+    "Back to conversation actions": "Sohbet işlemlerine dön",
     "Choose the destination for this conversation.": "Bu sohbetin taşınacağı projeyi seç.",
     "No verified project destinations are currently available.": "Şu anda doğrulanmış bir hedef proje kullanılamıyor.",
     "Copy conversation link": "Sohbet bağlantısını kopyala",
