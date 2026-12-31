@@ -17,7 +17,7 @@ type AssistantProviderRun = {text:string;format:"plain"|"strong"|"emphasis"|"cod
 type AssistantProviderActivity = {id:string;turnId:string;scopeId:string;state:string;operation:string;command:string;stdout:string;stderr:string;result:string;error:string;exit:number|null;duration:number|null;truncated:boolean;order:number;placement:"before"|"after"};
 type AssistantNativeMenuKind = "model"|"effort"|"files"|"account"|"history";
 type AssistantNativeMenuItem = {id:string;label:string;detail?:string;selected?:boolean;disabled?:boolean;kind?:"choice"|"submenu"|"dialog"};
-type AssistantNativeMenu = {token:string;title:string;items:AssistantNativeMenuItem[]};
+type AssistantNativeMenu = {token:string;title:string;items:AssistantNativeMenuItem[];partial?:boolean};
 type AssistantNativeMenuReceipt = AssistantProviderReceipt & {menu?:AssistantNativeMenu};
 type AssistantContextInsertion = {tabId:string;route:string;text:string};
 type AssistantNativeMenuRequest = {tabId:string;route:string;kind:AssistantNativeMenuKind;operation:"open"|"select"|"close"|"query"|"recover";token?:string;id?:string;query?:string};
@@ -862,9 +862,20 @@ function renderAssistantMessageBlocks(host:HTMLElement,item:AssistantProviderSna
   for(const block of item.blocks){
     if(block.kind==="opaque"){
       const placeholder=document.createElement("div");placeholder.className="assistant-native-interactive assistant-native-opaque-block";
-      if(block.omissionReason&&/^[a-z0-9_-]{1,80}$/u.test(block.omissionReason))placeholder.title=block.omissionReason;
-      const note=document.createElement("p");note.textContent=localizeUiText("This part of the message is not available in Assistant yet.");
-      placeholder.append(note);nodes.push(placeholder);
+      // The adapter emits fixed omission categories, never provider content.
+      // A visible title alone is not necessarily exposed by accessibility.
+      const reason=typeof block.omissionReason==="string"&&block.omissionReason.length<=80&&
+        /^(?:code-[a-z0-9-]+|interactive-code|interactive-content|inline-role|inline-shape|provider-island)$/u.test(block.omissionReason)?block.omissionReason:null;
+      const isCode=reason?.startsWith("code-")||reason==="interactive-code";
+      const note=document.createElement("p");note.textContent=localizeUiText(isCode?"Code block could not be verified.":"This part of the message is not available in Assistant yet.");
+      placeholder.append(note);
+      if(reason){
+        const diagnostic=localizeUiText("Block diagnostic")+": "+reason;
+        placeholder.title=reason;
+        placeholder.setAttribute("role","group");placeholder.setAttribute("aria-label",diagnostic);
+        const text=document.createElement("span");text.className="assistant-screen-reader-only";text.textContent=diagnostic;placeholder.append(text);
+      }
+      nodes.push(placeholder);
     }else if(block.kind==="paragraph"||block.kind==="heading"||block.kind==="quote"){
       const element=document.createElement(block.kind==="heading"?"h3":block.kind==="quote"?"blockquote":"p");
       if(block.kind==="heading"){
@@ -1260,6 +1271,10 @@ function renderAssistantMenu(focus=false,focusHistorySearch=false){
   categories.replaceChildren(...navigation);categories.hidden=!navigation.length;
   items.replaceChildren(...rows);
   $("assistant-native-account-empty").hidden=!account||menu.busy||!!menu.notice||!navigation.length||!!rows.length;
+  // Do not infer missing settings merely from a compact category. Report
+  // only a positive adapter omission or a declared unsupported row.
+  const incomplete=account&&!!menu.menu&&(menu.menu.partial===true||menu.menu.items.some(option=>option.kind==="dialog"));
+  $("assistant-native-account-partial").hidden=!incomplete;
   if(account)scrollHost.scrollTop=previousScroll;
   positionAssistantMenu();
   if(account&&menu.busy)popup.focus();

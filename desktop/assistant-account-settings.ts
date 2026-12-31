@@ -7,12 +7,12 @@ export type AssistantAccountSettingsItem = {
 };
 export type AssistantAccountSettingsReceipt = {
   outcome:"confirmed"|"refused"|"uncertain"; reason?:string;
-  menu?:{token:string;title:string;items:AssistantAccountSettingsItem[]};
+  menu?:{token:string;title:string;items:AssistantAccountSettingsItem[];partial?:boolean};
 };
 
 type Operation = "open"|"select"|"close";
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back";value?:string};
-type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;navigation:Array<{id:string;label:string;category:string}>};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable";value?:string};
+type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;navigation:Array<{id:string;label:string;category:string}>};
 type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string}|{status:"refused"|"waiting";reason:string};
 type PageInput = {owner:string;nonce:string;operation:"read"|"choose"|"dismiss";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number};
 
@@ -48,12 +48,17 @@ function pageSettings(input:PageInput):PageResult {
   const activePopups=shown(document,'[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
   const popupFor=(node:HTMLElement)=>{
     const controls=node.getAttribute("aria-controls");const popup=controls?document.getElementById(controls):null;
-    return node.getAttribute("aria-expanded")==="true"&&popup instanceof HTMLElement&&visible(popup)&&popup.matches('[role="listbox"],[role="menu"]')&&activePopups.every(x=>x===popup||popup.contains(x))?popup:null;
+    const expanded=node.getAttribute("aria-expanded"),kind=node.getAttribute("aria-haspopup");
+    // A dialog owner may expose aria-controls and aria-haspopup without an
+    // expanded attribute. It is admitted only after our explicit trigger
+    // and only while that exact controlled dialog is visible.
+    const validRole=popup instanceof HTMLElement&&(popup.matches('[role="listbox"],[role="menu"]')||kind==="dialog"&&popup.matches('[role="dialog"]'));
+    return (expanded==="true"||expanded===null&&kind==="dialog")&&validRole&&visible(popup)&&activePopups.every(x=>x===popup||popup.contains(x)&&!x.matches('[role="alertdialog"],[role="dialog"]'))?popup:null;
   };
   const drop=state.drop&&state.drop.route===route&&state.drop.heading.isConnected&&state.drop.node.isConnected?state.drop:null;
   const popup=drop?popupFor(drop.node):null;
   if(activePopups.length&&!popup)return refuse("unowned-popup");
-  if(drop&&!popup&&drop.node.getAttribute("aria-expanded")!=="true")delete state.drop;
+  if(drop&&!popup&&drop.node.getAttribute("aria-expanded")==="false")delete state.drop;
   const navCandidates=shown(document,'button,[role="button"],a[href]').filter(n=>categoryIndex(label(n))>=0) as HTMLElement[];
   // Exact catalog entries only: a duplicated or unproven visible button is
   // not a navigation target. Require a real multi-section settings sidebar,
@@ -90,37 +95,58 @@ function pageSettings(input:PageInput):PageResult {
     return Boolean(map[section]?.test(value));
   };
   const mutableLabel=(section:string,value:string)=>section!=="Data controls"&&safeLabel(section,value);
+  const safeOption=(text:string)=>Boolean(text&&text.length<=100&&!/(?:delete|remove account|sign.?out|permission|allow access|purchase|subscribe|upgrade|billing|payment|password|security key|authorize|disable security|sil|hesabı kaldır|oturumu kapat|izin ver|satın al|abone ol|yükselt|ödeme|parola|yetkilendir)/iu.test(text));
+  const popupSelector='[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"],button[aria-haspopup="dialog"],button[aria-haspopup="true"],[role="button"][aria-haspopup="listbox"],[role="button"][aria-haspopup="menu"],[role="button"][aria-haspopup="dialog"],[role="button"][aria-haspopup="true"],button[aria-controls][aria-expanded],[role="button"][aria-controls][aria-expanded]';
+  const controlSelector='select,input[type="checkbox"],input[type="color"],[role="switch"],[role="checkbox"],'+popupSelector;
+  // Match only a known complete field name, optionally followed by a single
+  // bounded visible terminal state. This handles genuine accessible button
+  // names such as "App language Auto detect" without forwarding whole rows.
+  const splitField=(value:string)=>{
+    if(safeLabel(category,value))return {name:value,terminal:""};
+    const words=value.split(" ");
+    for(let i=words.length-1;i>0;i--){const name=words.slice(0,i).join(" "),terminal=words.slice(i).join(" ");if(safeLabel(category,name)&&safeOption(terminal))return{name,terminal};}
+    return null;
+  };
   const fieldLabel=(node:HTMLElement)=>{
-    const explicit=label(node);if(safeLabel(category,explicit))return explicit;
+    const name=label(node),explicit=splitField(name);if(explicit)return explicit.name;
+    if(name&&!safeOption(name))return "";
     if(node instanceof HTMLInputElement||node instanceof HTMLSelectElement){const labels=Array.from(node.labels??[]).filter(visible);if(labels.length===1){const value=display(labels[0]!);if(safeLabel(category,value))return value;}}
     // Recognize a single exact visible field label in the control's nearby
-    // row, without projecting the whole row or its explanatory/user data.
-    for(let ancestor=node.parentElement,depth=0;ancestor&&ancestor!==region&&depth<4;ancestor=ancestor.parentElement,depth++){
+    // row, without projecting descriptions or other account data. A generic
+    // button can contribute read-only evidence but never gain click rights
+    // without explicit popup semantics.
+    for(let ancestor=node.parentElement,depth=0;ancestor&&ancestor!==region&&depth<7;ancestor=ancestor.parentElement,depth++){
       const candidates=shown(ancestor,'label,[data-setting-label],h2,h3,p,span,div').filter(n=>!n.contains(node)&&!node.contains(n)&&n.children.length===0).map(display).filter(x=>safeLabel(category,x));
-      const controls=shown(ancestor,'select,input[type="checkbox"],[role="switch"],[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"]').filter(n=>n===node||!node.contains(n));
-      if(controls.length===1&&new Set(candidates).size===1)return candidates[0]!;
+      const controls=shown(ancestor,controlSelector+',button,[role="button"]').filter(n=>n===node||!node.contains(n)).filter(n=>!n.contains(node)||n===node);
+      if(controls.length===1&&controls[0]===node&&new Set(candidates).size===1)return candidates[0]!;
     }
     return "";
   };
-  const controlValue=(node:HTMLElement)=>{
+  const controlValue=(node:HTMLElement,name=fieldLabel(node))=>{
     if(node instanceof HTMLSelectElement)return bounded(node.selectedOptions.length===1?node.selectedOptions[0]!.label:"");
     if(node instanceof HTMLInputElement&&node.type==="checkbox")return node.checked?"true":"false";
+    if(node instanceof HTMLInputElement&&node.type==="color")return /^#[0-9a-f]{6}$/iu.test(node.value)?node.value:"";
     const checked=node.getAttribute("aria-checked");if(checked==="true"||checked==="false")return checked;
-    return bounded(node.getAttribute("aria-valuetext")||display(node));
+    const aria=bounded(node.getAttribute("aria-valuetext")||"");if(aria&&safeOption(aria))return aria;
+    for(const text of [label(node),display(node)]){
+      const field=splitField(text);
+      if(field&&equal(field.name,name)&&field.terminal)return field.terminal;
+      if(text&&!field&&safeOption(text)&&!equal(text,name))return text;
+    }
+    return "";
   };
-  const safeOption=(text:string)=>Boolean(text&&text.length<=100&&!/(?:delete|remove account|sign.?out|permission|allow access|purchase|subscribe|upgrade|billing|payment|password|security key|authorize|disable security|sil|hesabı kaldır|oturumu kapat|izin ver|satın al|abone ol|yükselt|ödeme|parola|yetkilendir)/iu.test(text));
   const rows:PageRow[]=[];
-  let title="Settings";
+  let title="Settings",partial=false;
   if(popup&&drop){
     title=drop.label;
     rows.push({item:{id:"back",label:"Back to settings",kind:"submenu"},node:drop.node,action:"back"});
-    const opts=shown(popup,'[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"]').filter(n=>n instanceof HTMLElement);
+    const opts=shown(popup,'[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="radio"]').filter(n=>n instanceof HTMLElement);
     if(!opts.length||opts.length>70)return waiting("popup-options-unverified");
     for(const node of opts as HTMLElement[]){
-      const name=label(node);if(!safeOption(name))continue;
+      const name=label(node);if(!safeOption(name)){partial=true;continue;}
       const check=node.getAttribute("role")==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&node.getAttribute("role")==="option";
       const status=node.getAttribute(node.getAttribute("role")==="option"?"aria-selected":"aria-checked");
-      if(check&&status!=="true"&&status!=="false")continue;
+      if((check||node.getAttribute("role")==="radio")&&status!=="true"&&status!=="false"){partial=true;continue;}
       rows.push({node,action:check?"check-option":"option",value:check?String(status!=="true"):name,item:{id:`option:${rows.length}`,label:name,selected:status==="true",disabled:disabled(node),kind:"choice"}});
     }
   }else if(input.mode==="categories"){
@@ -129,31 +155,47 @@ function pageSettings(input:PageInput):PageResult {
   }else{
     title=display(heading);
     rows.push({item:{id:"back",label:"Back to settings",kind:"submenu"},node:null,action:"back"});
+    let total=0,popups=0,generic=0,known=0,switches=0,selects=0;
     if(region){
-      const controls=shown(region,'select,input[type="checkbox"],[role="switch"],[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"]').filter(n=>n instanceof HTMLElement) as HTMLElement[];
-      const used=new Set<string>();
-      if(controls.length<=96)for(const node of controls){
-        if(controls.some(other=>other!==node&&other.contains(node)))continue;
-        const name=fieldLabel(node);if(!name||used.has(name))continue;used.add(name);
-        const value=controlValue(node);const toggle=(node instanceof HTMLInputElement&&node.type==="checkbox")||node.getAttribute("role")==="switch";
-        if(toggle){if(value!=="true"&&value!=="false")continue;rows.push({node,action:"toggle",value:value==="true"?"false":"true",item:{id:`control:${rows.length}`,label:name,selected:value==="true",disabled:disabled(node)||!mutableLabel(category,name),kind:"choice"}});}
-        else if(!mutableLabel(category,name))continue;
-        else if(node instanceof HTMLSelectElement){
-          if(node.multiple||node.options.length<1||node.options.length>70)continue;
-          // Each genuine select-option is represented directly, with the
-          // current label in group context; no arbitrary string is accepted.
-          const selectable=Array.from(node.options).filter(o=>!o.hidden&&!o.closest('[hidden]')).map(option=>({option,name:bounded(option.label)}));
-          for(const entry of selectable){if(!safeOption(entry.name))continue;rows.push({node,action:"option",value:String(entry.option.index),item:{id:`control:${rows.length}`,label:`${name}: ${entry.name}`,selected:entry.option.selected,disabled:disabled(node)||entry.option.disabled||Boolean(entry.option.parentElement?.hasAttribute("disabled")),kind:"choice"}});}
-        }else if(node.matches('[role="combobox"],button[aria-haspopup="listbox"],button[aria-haspopup="menu"]')){
-          rows.push({node,action:"dropdown",value:name,item:{id:`control:${rows.length}`,label:name,...(value&&safeOption(value)?{detail:value}:{}),disabled:disabled(node),kind:"submenu"}});
+      const controls=shown(region,controlSelector+',button,[role="button"]').filter(n=>n instanceof HTMLElement) as HTMLElement[];
+      const semantic=controls.filter(node=>node.matches(controlSelector));
+      const outer=controls.filter(node=>node.matches(controlSelector)?!semantic.some(other=>other!==node&&other.contains(node)):!semantic.some(other=>other.contains(node)||node.contains(other))&&!controls.some(other=>other!==node&&other.contains(node)));
+      total=Math.min(outer.length,999);popups=Math.min(outer.filter(n=>n.matches(popupSelector)).length,999);
+      generic=Math.min(outer.filter(n=>!n.matches(controlSelector)).length,999);
+      switches=Math.min(outer.filter(n=>n.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]')).length,999);
+      selects=Math.min(outer.filter(n=>n instanceof HTMLSelectElement).length,999);
+      if(outer.length<=160){
+        const candidates=outer.map(node=>({node,name:fieldLabel(node)}));
+        known=candidates.filter(x=>Boolean(x.name)).length;
+        for(const {node,name} of candidates){
+          if(!name){if(node.matches(controlSelector))partial=true;continue;}
+          // Duplicate field names are ambiguous. Do not admit either node.
+          if(candidates.filter(x=>x.name&&equal(x.name,name)).length!==1){partial=true;continue;}
+          const value=controlValue(node,name);const toggle=node.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]');
+          if(toggle){if(value!=="true"&&value!=="false"){partial=true;continue;}if(!mutableLabel(category,name))partial=true;rows.push({node,action:"toggle",value:value==="true"?"false":"true",item:{id:`control:${rows.length}`,label:name,selected:value==="true",disabled:disabled(node)||!mutableLabel(category,name),kind:"choice"}});}
+          else if(!mutableLabel(category,name)){partial=true;continue;}
+          else if(node instanceof HTMLSelectElement){
+            if(node.multiple||node.options.length<1||node.options.length>70){partial=true;continue;}
+            const selectable=Array.from(node.options).filter(o=>!o.hidden&&!o.closest('[hidden]')).map(option=>({option,name:bounded(option.label)}));
+            for(const entry of selectable){if(!safeOption(entry.name)){partial=true;continue;}rows.push({node,action:"option",value:String(entry.option.index),item:{id:`control:${rows.length}`,label:`${name}: ${entry.name}`,selected:entry.option.selected,disabled:disabled(node)||entry.option.disabled||Boolean(entry.option.parentElement?.hasAttribute("disabled")),kind:"choice"}});}
+          }else if(node.matches(popupSelector)){
+            rows.push({node,action:"dropdown",value:name,item:{id:`control:${rows.length}`,label:name,...(value&&safeOption(value)?{detail:value}:{}),disabled:disabled(node),kind:"submenu"}});
+          }else{
+            // Actual known field and state, but no established selectable
+            // popup or toggle: display only, never treat a button as a
+            // generic click path. Color fields may have a genuine hex value.
+            partial=true;
+            rows.push({node,action:"unavailable",item:{id:`control:${rows.length}`,label:name,...(value&&safeOption(value)?{detail:value}:{}),disabled:true,kind:"dialog"}});
+          }
         }
-      }
+      }else partial=true;
     }
-    if(rows.length===1)rows.push({node:null,action:"back",item:{id:"unavailable",label:"No supported controls in this section",kind:"dialog",disabled:true}});
+    if(rows.length===1){partial=true;rows.push({node:null,action:"unavailable",item:{id:"unavailable",label:"No supported controls in this section",detail:`settings-controls: region=${region?1:0}; controls=${total}; popup=${popups}; generic=${generic}; switch=${switches}; select=${selects}; known=${known}`,kind:"dialog",disabled:true}});}
+
   }
   if(rows.length===0||rows.length>100||new Set(rows.map(r=>r.item.id)).size!==rows.length)return refuse("rows-unverified");
-  const fingerprint=JSON.stringify([state.document,route,input.mode,category,Boolean(popup),rows.map(r=>[r.item,r.action,r.value])]);
-  const view:PageRead={route,document:state.document,category,title,fingerprint,items:rows.map(r=>r.item),popup:Boolean(popup),navigation:rows.filter(r=>r.action==="navigate"&&r.value&&!r.item.disabled).map(r=>({id:r.item.id,label:r.item.label,category:r.value!}))};
+  const fingerprint=JSON.stringify([state.document,route,input.mode,category,Boolean(popup),partial,rows.map(r=>[r.item,r.action,r.value])]);
+  const view:PageRead={route,document:state.document,category,title,fingerprint,items:rows.map(r=>r.item),popup:Boolean(popup),partial,navigation:rows.filter(r=>r.action==="navigate"&&r.value&&!r.item.disabled).map(r=>({id:r.item.id,label:r.item.label,category:r.value!}))};
   if(input.operation==="read"){
     state.last={fingerprint,rows,mode:input.mode,route,category};return{status:"ready",view};
   }
@@ -175,7 +217,8 @@ function pageSettings(input:PageInput):PageResult {
   const previous=prior.rows.find(r=>r.item.id===input.id);
   const readOnlyCategory=input.mode==="categories"&&!popup&&row.action==="navigate"&&previous?.action==="navigate"&&
     previous.item.label===row.item.label&&previous.value===row.value&&!previous.item.disabled;
-  if(!readOnlyCategory&&(input.fingerprint!==fingerprint||rows.length!==prior.rows.length||rows.some((r,i)=>r.node!==prior.rows[i]!.node)))return refuse("menu-node-changed");
+  const localBack=input.mode==="section"&&!popup&&row.action==="back"&&row.item.id==="back"&&previous?.action==="back"&&previous.item.id==="back"&&previous.node===null&&row.node===null;
+  if(!readOnlyCategory&&!localBack&&(input.fingerprint!==fingerprint||rows.length!==prior.rows.length||rows.some((r,i)=>r.node!==prior.rows[i]!.node)))return refuse("menu-node-changed");
   const node=row.node;
   delete state.last;
   if(row.action==="back"){
@@ -192,7 +235,9 @@ function pageSettings(input:PageInput):PageResult {
   }
   if(row.action==="dropdown"&&!popup&&mutableLabel(category,row.item.label)&&node.getAttribute("aria-expanded")!=="true"){
     state.drop={node,heading,label:row.item.label,route,category};
-    node.focus({preventScroll:true});node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
+    node.focus({preventScroll:true});
+    if(node.getAttribute("aria-haspopup")==="dialog")node.click();
+    else node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"dropdown",label:row.item.label};
   }
   if(row.action==="option"&&node instanceof HTMLSelectElement&&!popup){
@@ -206,7 +251,9 @@ function pageSettings(input:PageInput):PageResult {
     return{status:"dispatched",action:"check-option",label:row.item.label,before,expected:row.value!};
   }
   if(row.action==="option"&&popup&&drop&&popup.contains(node)&&mutableLabel(category,drop.label)&&safeOption(row.item.label)){
-    const before=controlValue(drop.node);node.focus({preventScroll:true});node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
+    const before=controlValue(drop.node,drop.label);node.focus({preventScroll:true});
+    if(node.getAttribute("role")==="radio")node.click();
+    else node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"option",label:drop.label,before,expected:row.value!};
   }
   return refuse();
@@ -250,8 +297,27 @@ export function createAssistantAccountSettings(contents:WebContents) {
         await sleep(80);
       }return null;
     };
+    const readSettledSection=async(predicate:(view:PageRead)=>boolean,ms=4300):Promise<PageRead|null>=>{
+      const until=Math.min(deadline,Date.now()+ms);let latest:PageRead|null=null,seenAt=0,stableAt=0,positive=0;
+      while(alive()&&stillSelected()&&Date.now()<until){
+        const result=await call({operation:"read",mode:"section"});
+        if(result?.status==="ready"&&predicate(result.view)){
+          const now=Date.now(),view=result.view;
+          if(!seenAt)seenAt=now;
+          if(latest?.fingerprint===view.fingerprint)positive++;
+          else{stableAt=now;positive=1;}
+          latest=view;
+          const unsupported=view.items.every(item=>item.id==="back"||item.disabled&&item.kind==="dialog");
+          // Let slow provider rows hydrate before issuing an actionable menu
+          // token. A genuinely unknown category still yields a bounded result.
+          if(positive>=3&&now-stableAt>=340&&now-seenAt>=(unsupported?1800:1350))return view;
+        }else if(result?.status==="ready"){machineReason="observed-state-differs";latest=null;seenAt=0;stableAt=0;positive=0;}
+        await sleep(120);
+      }
+      return alive()&&stillSelected()&&latest&&Date.now()-stableAt>=200&&positive>=2?latest:null;
+    };
     const present=(view:PageRead,mode:PageInput["mode"],outcome:"confirmed"|"refused"|"uncertain"="confirmed",reason?:string):AssistantAccountSettingsReceipt=>{
-      const next=randomUUID();current={token:next,view,mode};return{outcome,...(reason?{reason}:{}),menu:{token:next,title:view.title,items:view.items}};
+      const next=randomUUID();current={token:next,view,mode};return{outcome,...(reason?{reason}:{}),menu:{token:next,title:view.title,items:view.items,...(view.partial?{partial:true}:{})}};
     };
     try{
       if(operation==="open"){
@@ -282,7 +348,7 @@ export function createAssistantAccountSettings(contents:WebContents) {
         // A full navigation can destroy the click's isolated context before
         // its receipt returns. Never click again. A later exact destination
         // observation is sufficient only for this non-mutating navigation.
-        const next=await readUntil("section",v=>v.category===requestedCategory.category&&!v.popup,5000);
+        const next=await readSettledSection(v=>v.category===requestedCategory.category&&!v.popup,5000);
         return next?present(next,"section"):uncertain(`settings-navigation-unconfirmed:${dispatchReason}:${machineReason}`);
       }
       const result=await call({operation:"choose",mode,route:view.route,document:view.document,fingerprint:view.fingerprint,id:id!});
@@ -293,7 +359,7 @@ export function createAssistantAccountSettings(contents:WebContents) {
       if(result.action==="navigate")return uncertain("settings-navigation-not-admitted");
       if(result.action==="back"){
         const nextMode=view.popup?"section":"categories";
-        const next=await readUntil(nextMode,v=>!v.popup&&v.route===view.route,1500);return next?present(next,nextMode):uncertain("settings-navigation-unconfirmed");
+        const next=nextMode==="section"?await readSettledSection(v=>!v.popup&&v.route===view.route,2200):await readUntil(nextMode,v=>!v.popup&&v.route===view.route,1500);return next?present(next,nextMode):uncertain("settings-navigation-unconfirmed");
       }
       if(result.action==="dropdown"){
         const next=await readUntil("section",v=>v.popup&&v.title===result.label&&v.route===view.route,1700);return next?present(next,"section"):uncertain("settings-options-unconfirmed");
@@ -309,7 +375,7 @@ export function createAssistantAccountSettings(contents:WebContents) {
       }
       // A genuine option/switch is never clicked a second time. Read only
       // after dispatch, and require the expected selected value or state.
-      const expected=(v:PageRead)=>v.route===view.route&&!v.popup&&v.items.some(item=>result.action==="toggle"?item.label===result.label&&item.selected===(result.expected==="true"):item.selected&&item.label===result.label||item.label===result.label&&item.detail===result.expected);
+      const expected=(v:PageRead)=>v.route===view.route&&v.items.some(item=>result.action==="toggle"?!v.popup&&item.label===result.label&&item.selected===(result.expected==="true"):v.popup?v.title===result.label&&item.label===result.expected&&item.selected===true:item.selected&&item.label===result.label||item.label===result.label&&item.detail===result.expected);
       const next=await readUntil("section",expected,2300);
       if(next)return present(next,"section");
       const fresh=await readUntil("section",v=>v.route===view.route&&!v.popup,500);
