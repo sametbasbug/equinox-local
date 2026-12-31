@@ -579,7 +579,13 @@ export async function createEquinoxLocalRuntime({ platform = process.platform, a
     const createMcpServer = () => new McpServer({
         name: SERVER_NAME,
         version: SERVER_VERSION,
-    }, { instructions: HARNESS_INSTRUCTIONS });
+    }, {
+        instructions: HARNESS_INSTRUCTIONS,
+        // MCP Apps is a stable opt-in protocol extension. The existing linked
+        // HTML resources and text fallback implement it; advertise the extension
+        // on discovery as well as the tool metadata for conforming modern hosts.
+        capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
+    });
     const server = createMcpServer();
     const createMcpSession = recordMcpRegistrations(server, createMcpServer);
     let httpIngress = null;

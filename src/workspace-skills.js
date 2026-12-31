@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { hash as cryptoHash, randomUUID } from "node:crypto";
 import { isSensitiveAgentName, hasUnsafeWindowsPathSegment } from "./equinox-local-agent-path-policy.js";
 import { readBoundedNormalFile } from "./equinox-local-safe-file.js";
 import { inspectPrivateStatePath, protectWindowsPrivateStatePath, verifyWindowsPrivateStateAcl } from "./equinox-local-private-state.js";
@@ -10,7 +10,7 @@ const MAX_PACKAGE = 256 * 1024, MAX_FILE = 64 * 1024, MAX_ENTRIES = 128, MAX_DEP
 const ENTRY = "SKILL.md";
 const ID = /^skill-[a-f0-9-]{36}$/u, SHA = /^[a-f0-9]{64}$/u;
 const PROJECT = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
-const hash = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+const hash = (text) => cryptoHash("sha256", text, "hex");
 const plain = (value, max) => typeof value === "string" && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value);
 const validText = (value) => typeof value === "string" && !!value.trim() && Buffer.byteLength(value, "utf8") <= MAX_TEXT && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffd\u202a-\u202e\u2066-\u2069]/u.test(value);
 const containsPrivateKey = (value) => /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}/u.test(value);

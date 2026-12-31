@@ -1,4 +1,4 @@
-import {createHash} from "node:crypto";
+import {hash} from "node:crypto";
 import {z as schemaZ} from "zod/v4";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeMcpCallbackExtra, providerRequestIdFromExtra } from "./native-request-correlation.js";
@@ -509,7 +509,7 @@ export function createEquinoxLocalToolRegistrar({
       if(value&&typeof value==="object")return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,ordered(v)]));
       return value;
     }
-    return createHash("sha256").update(JSON.stringify(ordered({instructions,tools:[...publishedTools.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v)}))).digest("hex");
+    return hash("sha256",JSON.stringify(ordered({instructions,tools:[...publishedTools.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v)})),"hex");
   }
 
   const registerBoundary = ({

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { hash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assertDesktopScreenshotRoot, isOwnedDesktopCapture } from "./equinox-local-workspace-runtime.js";
@@ -135,7 +135,7 @@ function isInside(root, target) {
         !path.isAbsolute(relative));
 }
 function sha256(value) {
-    return createHash("sha256").update(value).digest("hex");
+    return hash("sha256", value, "hex");
 }
 function canonical(value) {
     if (Array.isArray(value)) {
