@@ -89,6 +89,34 @@ function pageSettings(input) {
         return false;
     } };
     const instructionButton = (node) => node instanceof HTMLButtonElement && node.type === "button" && !node.form && visible(node) && localAction(node) && node.getAttribute("aria-busy") !== "true" && !node.hasAttribute("aria-expanded") && (!node.getAttribute("aria-haspopup") || node.getAttribute("aria-haspopup") === "false");
+    const instructionAction = (node, kind, scope) => {
+        const names = {
+            edit: ["Düzenle", "Edit", "ChatGPT özel talimatlarını düzenle", "Edit ChatGPT custom instructions"],
+            save: ["Kaydet", "Save"], cancel: ["İptal", "Cancel"], back: ["Geri", "Back"],
+        };
+        const visibleNames = kind === "edit" ? ["Düzenle", "Edit"] : names[kind];
+        if (!scope.contains(node) || !visibleNames.includes(display(node)))
+            return false;
+        // An accessible label must never conceal a contradictory visible action.
+        // The only distinct edit labels allowed are the known ChatGPT-specific
+        // name and its exact generic visible Edit synonym. All explicit title
+        // and linked names must independently agree with the same semantics.
+        for (const attr of ["aria-label", "title"]) {
+            const value = node.getAttribute(attr);
+            if (value !== null && !names[kind].includes(bounded(value)))
+                return false;
+        }
+        const linked = node.getAttribute("aria-labelledby");
+        if (linked !== null) {
+            const ids = linked.split(/\s+/u).filter(Boolean);
+            if (ids.length !== 1)
+                return false;
+            const matches = document.querySelectorAll('#' + CSS.escape(ids[0]));
+            if (matches.length !== 1 || !scope.contains(matches[0]) || !visible(matches[0]) || !names[kind].includes(display(matches[0])))
+                return false;
+        }
+        return true;
+    };
     const instructionDisabled = (node) => node.disabled || node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled");
     const instructionTrigger = () => {
         if (!instructionCurrent())
@@ -109,7 +137,7 @@ function pageSettings(input) {
         if (chatgpt.length !== 1 || !instructionButton(chatgpt[0]) || instructionDisabled(chatgpt[0]))
             return null;
         const button = chatgpt[0], entry = button.closest("[data-settings-search-entry]");
-        if (!entry || !section.contains(entry) || !visible(entry) || shown(entry, "button").length !== 1)
+        if (!entry || !section.contains(entry) || !visible(entry) || shown(entry, "button").length !== 1 || !instructionAction(button, "edit", entry))
             return null;
         return button;
     };
@@ -160,7 +188,7 @@ function pageSettings(input) {
         }
         if (new Set(fields).size !== 4)
             return null;
-        const buttons = shown(main, "button"), save = buttons.filter(n => ["Kaydet", "Save"].includes(label(n))), cancel = buttons.filter(n => ["İptal", "Cancel"].includes(label(n))), back = buttons.filter(n => ["Geri", "Back"].includes(label(n)));
+        const buttons = shown(main, "button"), save = buttons.filter(n => instructionAction(n, "save", main)), cancel = buttons.filter(n => instructionAction(n, "cancel", main)), back = buttons.filter(n => instructionAction(n, "back", main));
         if (save.length !== 1 || cancel.length !== 1 || !instructionButton(save[0]) || !instructionButton(cancel[0]) || instructionDisabled(cancel[0]))
             return null;
         // Exact replacement editor owns four editable fields, two actions
