@@ -9,7 +9,7 @@ export type AssistantSidebarProject={id:string;title:string;kind:"project";activ
 export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean;actionable?:boolean};
 type ProjectTabId="project-tab:chats"|"project-tab:sources";
 type ProjectTab={id:ProjectTabId;label:string;selected:boolean};
-export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}}};
+export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}}};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
   route: string | null;
@@ -18,7 +18,7 @@ export type AssistantProviderSnapshot = {
   working: boolean;
   canSend: boolean;
   canStop: boolean;
-  messages: Array<{ id: string; role: "user" | "assistant"; text: string; complex: boolean; blocks?:AssistantProviderBlock[];projectionReason?:string;providerControls?:boolean;turnId?:string }>;
+  messages: Array<{ id: string; role: "user" | "assistant"; text: string; complex: boolean; blocks?:AssistantProviderBlock[];projectionReason?:string;providerControls?:boolean;turnId?:string;acceptedPrompt?:boolean }>;
   conversations: Array<{ id: string; title: string; active: boolean;group?:string;kind?:"chat"|"project";projectId?:string }>;
   sidebar?:AssistantSidebar;
   modelLabel?:string;
@@ -34,7 +34,7 @@ export type AssistantProviderSnapshot = {
   eligibilityReason?:string;
 };
 export type AssistantProviderAction =
-  | { kind: "send"; token: string; text: string }
+  | { kind: "send"; token: string; text: string; projectId?:string }
   | { kind: "stop"; token: string }
   | { kind:"remove-tool";token:string;mode:"web-search"|"image" }
   | { kind: "open"; token: string; id: string };
@@ -78,6 +78,8 @@ type NativeSidebarHistoryInput={operation:"scroll"|"verify";document:string};
 type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused"};
 type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"choose-home"|"close-menu"|"verify-close";expanded?:boolean};
 type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string};
+type ProjectComposerOwner={document:string;route:string;projectId:string;title:string;main:Element;row:Element;form:HTMLFormElement;composer:HTMLElement};
+type ProjectComposerInsertion={owner:ProjectComposerOwner;text:string};
 type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;homeDispatched?:boolean;closed?:boolean};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput;nativeAttachment?:NativeAttachmentInput;sidebarProject?:NativeSidebarProjectInput;sidebarHistory?:NativeSidebarHistoryInput;attachmentDelivery?:{files:readonly AssistantAttachmentFile[];text:string} };
 type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string;removedToolNonce?:string;toolRemovalAbsent?:boolean; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe;nativeAttachment?:NativeAttachmentProbe;sidebarProject?:NativeSidebarProjectProbe;sidebarHistory?:NativeSidebarHistoryProbe;attachmentDeliveredUser?:string };
@@ -99,6 +101,14 @@ function canonicalRoute(value:string):string|null {
        /^\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project\/?$/u.test(url.pathname))?
         url.origin+url.pathname.replace(/\/$/u,"") : null;
   } catch { return null; }
+}
+
+function projectHomeIdentity(value:string):string|null{
+  return /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(value)?.[1]??null;
+}
+function projectChatIdentity(value:string):{project:string;chat:string}|null{
+  const match=/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(value);
+  return match?{project:match[1]!,chat:match[2]!}:null;
 }
 
 // A fixed isolated-world function; the caller supplies only an opaque
@@ -371,7 +381,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         const boundAlias=admission?.document===docNonce&&admission.route===route&&admission.alias===alias;
         const nav=performance.getEntriesByType("navigation");
         const freshExactDocument=nav.length===1&&routeOf(nav[0]!.name)===route;
-        const admittedSend=admission?.document===docNonce&&!admission.route&&Date.now()<admission.expiresAt&&(!admission.alias||admission.alias===alias);
+        const admittedSend=admission?.document===docNonce&&!admission.route&&Date.now()<admission.expiresAt&&(!admission.alias||admission.alias===alias)&&(!admission.projectId||projectIdOf(route)===admission.projectId);
         if(boundAlias||(freshExactDocument||admittedSend)&&!admission?.route){
           const turns=boundedShown(candidate,'[data-turn-key]',128);
           const parents=turns?.filter(node=>!turns.some(other=>other!==node&&other.contains(node)))??[];
@@ -767,13 +777,18 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>;history?:NativeSidebarHistoryOwner};__equinoxAssistantSidebarHistoryAction?:{route:string;document:string;owner:NativeSidebarHistoryOwner};__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string}};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantProjectComposer?:ProjectComposerOwner;__equinoxAssistantProjectInsertion?:ProjectComposerInsertion;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>;history?:NativeSidebarHistoryOwner};__equinoxAssistantSidebarHistoryAction?:{route:string;document:string;owner:NativeSidebarHistoryOwner};__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string;projectId?:string}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
   if(world.__equinoxAssistantAliasAdmission&&!world.__equinoxAssistantAliasAdmission.route&&Date.now()>=world.__equinoxAssistantAliasAdmission.expiresAt)delete world.__equinoxAssistantAliasAdmission;
   if(!world.__equinoxAssistantHydration||world.__equinoxAssistantHydration.route!==originRoute)
     world.__equinoxAssistantHydration={route:originRoute,since:Date.now(),lastWorking:0};
   const hydration=world.__equinoxAssistantHydration;
+  // Retire old composer ownership when the actual project document/route
+  // is no longer current. Never use a stale inserted draft for another page.
+  if(world.__equinoxAssistantProjectComposer&&(world.__equinoxAssistantProjectComposer.document!==docNonce||world.__equinoxAssistantProjectComposer.route!==originRoute||!world.__equinoxAssistantProjectComposer.composer.isConnected))delete world.__equinoxAssistantProjectComposer;
+  if(world.__equinoxAssistantProjectInsertion&&(world.__equinoxAssistantProjectInsertion.owner.document!==docNonce||world.__equinoxAssistantProjectInsertion.owner.route!==originRoute||!world.__equinoxAssistantProjectInsertion.owner.composer.isConnected))delete world.__equinoxAssistantProjectInsertion;
+
   if(world.__equinoxAssistantOwnedHint&&(world.__equinoxAssistantOwnedHint.document!==docNonce||
     world.__equinoxAssistantOwnedHint.route!==originRoute||!world.__equinoxAssistantOwnedHint.node.isConnected)){
     delete world.__equinoxAssistantOwnedHint;delete world.__equinoxAssistantHintInsertion;
@@ -1117,7 +1132,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   const safeSidebarButton=(node:HTMLButtonElement,hoverAction=false)=>node.isConnected&&(controlShown(node)||hoverAction&&semanticControlShown(node,true)&&node.getBoundingClientRect().width>=2&&node.getBoundingClientRect().height>=2)&&enabled(node)&&!node.form&&
     !["submit","reset"].includes((node.getAttribute("type")??"").toLowerCase())&&!node.closest('a,area,[href],[role="link"]')&&
     !["form","formaction","formtarget","formmethod","formenctype","formnovalidate","target"].some(attribute=>node.hasAttribute(attribute));
-  const sidebarContext=()=>{
+  const sidebarContext=(projectDraft?:ProjectComposerInsertion)=>{
     if(document.readyState==="loading"||modalReason()||document.querySelector('form[data-logged-out]'))return null;
     const sidebars=shown(document,'#app-shell-sidebar');
     if(sidebars.length!==1)return null;
@@ -1126,7 +1141,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const forms=shown(document,'form[data-chatgpt-composer]');
     if(forms.length>1)return null;
     const form=forms[0],editors=form?shown(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]'):[];
-    if(form&&(editors.length!==1||!emptyEditor(editors[0]!)||outsideEditor(form,editors[0]!)||stopButtons(form)?.length!==0||
+    const exactProjectDraft=Boolean(projectDraft&&projectDraft.owner.document===docNonce&&projectDraft.owner.route===originRoute&&projectDraft.owner.form===form&&projectDraft.owner.composer===editors[0]&&exactText(editors[0]!)===projectDraft.text&&!editorHasObjects(editors[0]!));
+    if(form&&(editors.length!==1||!emptyEditor(editors[0]!)&&!exactProjectDraft||outsideEditor(form,editors[0]!)||stopButtons(form)?.length!==0||
       form.querySelector(attachmentSelector)||all(form,'input[type="file"]').some(node=>Boolean((node as HTMLInputElement).files?.length))))return null;
     if(!form&&!projectRouteOf(originRoute)||!form&&shown(document,'[contenteditable="true"],textarea').length)return null;
     const scope=transcriptOwner(originRoute).scope;
@@ -1157,8 +1173,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
     return{owners,panel,selected:selected[0]!};
   };
   let projectPageGate="sidebar-project-page-context";
-  const projectPageContext=()=>{
-    const sidebar=sidebarContext();
+  const projectPageContext=(projectDraft?:ProjectComposerInsertion)=>{
+    const sidebar=sidebarContext(projectDraft);
     if(!sidebar||!projectRouteOf(originRoute)){projectPageGate="sidebar-project-page-context";return null;}
     const navigation=sidebarProjection(sidebar),project=navigation.sidebar.projectPage;
     const main=boundedShown(document,'main[data-app-shell-main-surface="browser"]',8);
@@ -1180,10 +1196,51 @@ function providerOperation(input:ProbeInput):ProbeResult {
     projectPageGate="project-catalog";
     return{navigation,project,parent,main:main[0]!,tabs:projectTabs(main[0]!,project.id)};
   };
+  const sameProjectComposer=(a:ProjectComposerOwner,b:ProjectComposerOwner)=>a.document===b.document&&a.route===b.route&&a.projectId===b.projectId&&a.title===b.title&&a.main===b.main&&a.row===b.row&&a.form===b.form&&a.composer===b.composer;
+  let projectComposeGate="project-compose-context";
+  const projectComposer=(context:NonNullable<ReturnType<typeof projectPageContext>>,draft?:ProjectComposerInsertion):ProjectComposerOwner|null=>{
+    projectComposeGate="project-compose-context";
+    if(!projectRouteOf(originRoute)||context.parent.item.projectId!==projectIdOf(originRoute)||context.project.id!=="project:"+context.parent.item.projectId||context.tabs?.selected.item.id!=="project-tab:chats")return null;
+    projectComposeGate="project-compose-unique-form";
+    const forms=boundedShown(document,'form[data-chatgpt-composer]',8);
+    if(forms?.length!==1||!(forms[0] instanceof HTMLFormElement))return null;
+    const form=forms[0]!,self=(target:string|null)=>!target||target.toLowerCase()==="_self";
+    projectComposeGate="project-compose-form-or-pending";
+    if(!context.main.contains(form)||form.getAttribute("data-composer-placement")!=="home"||form.getAttribute("data-thread-find-composer")!=="true"||
+      form.hasAttribute("data-logged-out")||projectRouteOf(form.action)!==originRoute||!self(form.getAttribute("target"))||!self(document.querySelector("base[target]")?.getAttribute("target")??null)||
+      !["","post"].includes((form.getAttribute("method")??"").toLowerCase())||form.querySelector(attachmentSelector+', [data-system-hint-type], [data-prompt-link-href], [aria-busy="true"]')||
+      all(form,'input[type="file"]').some(node=>Boolean((node as HTMLInputElement).files?.length))||stopButtons(form)?.length!==0)return null;
+    projectComposeGate="project-compose-unique-editor";
+    const editors=boundedShown(form,'[data-composer-markdown][contenteditable="true"][role="textbox"]',8);
+    if(editors?.length!==1||!(editors[0] instanceof HTMLElement))return null;
+    projectComposeGate="project-compose-editor-owner";
+    const composer=editors[0]!,labels=[context.project.title+" içinde Yeni sohbet",context.project.title+" içinde yeni sohbet","New chat in "+context.project.title];
+    if(!labels.includes(composer.getAttribute("aria-label")??"")||composer.getAttribute("aria-multiline")!=="true"||!composer.closest('[data-composer-input][data-composer-input-variant="home"]')||
+      outsideEditor(form,composer)||editorHasObjects(composer)||knownHint(composer))return null;
+    projectComposeGate="project-compose-tool-active";
+    const controls=boundedShown(form,'button,[role="button"],[role="switch"],[role="checkbox"]',128);
+    if(!controls||controls.some(node=>["aria-pressed","aria-selected","aria-checked"].some(attr=>node.getAttribute(attr)==="true")||
+      /^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu.test(label(node))))return null;
+    const owner:ProjectComposerOwner={document:docNonce,route:originRoute,projectId:context.project.id,title:context.project.title,main:context.main,row:context.parent.row,form,composer};
+    projectComposeGate="project-compose-draft-active";
+    if(draft?(!sameProjectComposer(draft.owner,owner)||exactText(composer)!==draft.text):!emptyEditor(composer))return null;
+    projectComposeGate="project-compose-ready";return owner;
+  };
+  const projectSubmitButton=(owner:ProjectComposerOwner):HTMLButtonElement|null=>{
+    const {form}=owner,buttons=boundedShown(form,'button',128);
+    const sends=buttons?.filter(node=>node instanceof HTMLButtonElement&&(node.matches(sendSelector)||node.matches('[data-composer-body] button.bg-composer-primary[type="submit"]')&&sendLabel.test(label(node))));
+    if(sends?.length!==1||!(sends[0] instanceof HTMLButtonElement))return null;
+    const button=sends[0]!;
+    if(button.type!=="submit"||button.form!==form||!form.contains(button)||!controlShown(button)||!enabled(button)||!sendLabel.test(label(button))||
+      button.closest('a,area,[href],[role="link"]')||["form","formaction","formtarget","formmethod","formenctype","formnovalidate","target"].some(attr=>button.hasAttribute(attr))||
+      button.querySelector('a,area,[href],[role="link"],button,input,select,textarea,form,[contenteditable="true"],[role="button"]'))return null;
+    return button;
+  };
   const projectPageProjection=():ProbeResult=>{
     const sidebar=document.querySelector("#app-shell-sidebar");
     if(!sidebar||document.readyState==="loading"||document.querySelector('form[data-logged-out]'))return{observation:base("loading","provider-hydrating",originRoute)};
-    const context=projectPageContext();
+    const insertion=input.action?.kind==="send"&&input.phase==="click"?world.__equinoxAssistantProjectInsertion:undefined;
+    const context=projectPageContext(insertion);
     const navigation=context?.navigation??sidebarProjection(sidebar),project=navigation.sidebar.projectPage;
     const verified=Boolean(context);
     if(context&&project){
@@ -1215,12 +1272,44 @@ function providerOperation(input:ProbeInput):ProbeResult {
         }
       }else navigation.sidebar.partial=true;
     }
-    const observation:Observation={...base(verified?"ready":"provider",projectPageGate,originRoute),title:project?.title??"Project",
+    const composerOwner=context?projectComposer(context,insertion):null;
+    if(project){project.canCompose=Boolean(composerOwner&&!insertion);if(!project.canCompose)project.composeReason=projectComposeGate;}
+    const observation:Observation={...base(verified?"ready":"provider",projectPageGate,originRoute),title:project?.title??"Project",canSend:Boolean(composerOwner&&!insertion),
       conversations:navigation.conversations,sidebar:navigation.sidebar,identity:verified?JSON.stringify([docNonce,originRoute,"project-catalog",project!.id]):null};
-    if(!input.action&&!input.readinessOnly)world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners,...(navigation.history?{history:navigation.history}:{}),...(context?.tabs?{tabs:context.tabs.owners}:{})};
+    if(!input.action&&!input.readinessOnly){
+      world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners,...(navigation.history?{history:navigation.history}:{}),...(context?.tabs?{tabs:context.tabs.owners}:{})};
+      if(composerOwner&&!insertion)world.__equinoxAssistantProjectComposer=composerOwner;else delete world.__equinoxAssistantProjectComposer;
+    }
     if(input.readinessOnly)return{observation,documentNonce:docNonce,...(verified?{navigationProof:{route:originRoute,document:docNonce}}:{})};
     if(input.action){
       const action=input.action;
+      if(action.kind==="send"){
+        const refuseProject=(reason:string,uncertain=false):ProbeResult=>({observation,receipt:{outcome:uncertain?"uncertain":"refused",reason},documentNonce:docNonce});
+        const admitted=world.__equinoxAssistantProjectComposer;
+        if(!context||!composerOwner||!admitted||!sameProjectComposer(admitted,composerOwner)||input.expected!==observation.identity||action.projectId!==admitted.projectId||
+          !input.expiresAt||Date.now()>=input.expiresAt||projectRouteOf(location.href)!==originRoute||!action.text.trim()||action.text.length>12000)return refuseProject("project-composer-unverified",input.phase==="click");
+        if(input.phase==="insert"){
+          if(world.__equinoxAssistantProjectInsertion||!emptyEditor(admitted.composer))return refuseProject("project-composer-draft-active");
+          admitted.composer.focus();
+          const focused=projectPageContext(),fresh=focused?projectComposer(focused):null;
+          if(!fresh||!sameProjectComposer(admitted,fresh)||document.activeElement!==admitted.composer||!emptyEditor(admitted.composer)||Date.now()>=input.expiresAt)return refuseProject("project-composer-changed");
+          // Standard browser editing, exactly as normal native send.
+          try{if(!document.execCommand("insertText",false,action.text)||exactText(admitted.composer)!==action.text||editorHasObjects(admitted.composer))return refuseProject("project-insertion-unconfirmed",true);}
+          catch{return refuseProject("project-insertion-unconfirmed",true);}
+          world.__equinoxAssistantProjectInsertion={owner:admitted,text:action.text};
+          return {observation,stage:"inserted",documentNonce:docNonce};
+        }
+        if(input.phase!=="click"||!insertion||!sameProjectComposer(admitted,insertion.owner)||insertion.text!==action.text||document.activeElement!==admitted.composer||exactText(admitted.composer)!==action.text)return refuseProject("project-draft-changed",true);
+        const send=projectSubmitButton(admitted);
+        if(!send)return {observation,stage:"waiting",documentNonce:docNonce};
+        const freshContext=projectPageContext(insertion),fresh=freshContext?projectComposer(freshContext,insertion):null;
+        if(!fresh||!sameProjectComposer(admitted,fresh)||projectSubmitButton(fresh)!==send||document.activeElement!==admitted.composer||Date.now()>=input.expiresAt||projectRouteOf(location.href)!==originRoute)return refuseProject("project-send-changed",true);
+        // Preserve exact newly admitted project + prompt for SPA alias proof.
+        world.__equinoxAssistantAliasAdmission={document:docNonce,expiresAt:Date.now()+15000,expectedText:action.text,projectId:context.parent.item.projectId};
+        delete world.__equinoxAssistantProjectInsertion;delete world.__equinoxAssistantProjectComposer;
+        send.click(); // exactly one dispatch; no guessed URL or retry
+        return {observation,stage:"clicked",documentNonce:docNonce};
+      }
       if(action.kind!=="open"||!verified||input.expected!==observation.identity||!input.expiresAt||Date.now()>=input.expiresAt||
         projectRouteOf(location.href)!==originRoute)return{observation,receipt:{outcome:"refused",reason:"project-catalog-unavailable"}};
       const link=navigation.links.get(action.id),target=link?routeOf(link.href):null;
@@ -2598,7 +2687,18 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(!projectionReason&&(opaque||omitted||extraProviderIsland))projectionReason="provider-island";
       complex||=opaque||truncated||providerControls;bounded||=truncated;
       const typed=role==="assistant"&&!truncated&&safe.length>0&&safe.every(item=>!item.projection.reason||item.projection.partial);
-      messages.push({id:messageId,role,text,complex:opaque||truncated,
+      // New project delivery must see an actual accepted prompt identity,
+      // not an unaccepted draft, a synthetic turn alias or unrelated prose.
+      const acceptedPrompt=(()=>{
+        if(role!=="user"||opaque||truncated||providerControls||projectionReason||bodies.length!==1||!turnId||!id)return false;
+        const body=bodies[0]!,turn=body.closest('[data-turn-key]');
+        const accepted=body.closest('[data-chatgpt-search-unit-key$=":user"][data-chatgpt-search-message-ids][data-accepted-prompt-id]');
+        if(!turn||turn.getAttribute("data-turn-key")!==turnId||!accepted||!turn.contains(accepted)||!accepted.contains(body)||!(unit.contains(accepted)||accepted.contains(unit))||
+          accepted.getAttribute("data-accepted-prompt-id")!==id||accepted.getAttribute("data-chatgpt-search-message-ids")!==id)return false;
+        const matches=boundedShown(turn,'[data-chatgpt-search-unit-key$=":user"][data-chatgpt-search-message-ids][data-accepted-prompt-id]',8);
+        return matches?.length===1&&matches[0]===accepted;
+      })();
+      messages.push({id:messageId,role,text,complex:opaque||truncated,...(acceptedPrompt?{acceptedPrompt:true}:{}),
         ...(typed?{blocks:safe.flatMap(item=>item.projection.blocks)}:{}),
         ...(projectionReason?{projectionReason}:{}),
         ...(providerControls?{providerControls:true}:{}),...(turnId?{turnId}:{})});
@@ -3250,9 +3350,11 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return{outcome:"refused",reason:"stale-or-busy"};
     const previous=admitted;
     let request:Action;
+    const homeProject=projectHomeIdentity(previous.route);
     if(action.kind==="send"&&typeof action.text==="string"&&action.text.length<=12000&&action.text.trim()&&
-      !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(action.text)&&previous.canSend)
-      request={kind:"send",text:action.text};
+      !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(action.text)&&previous.canSend&&
+      (homeProject?action.projectId==="project:"+homeProject&&previous.projectIds.has(action.projectId):action.projectId===undefined))
+      request={kind:"send",text:action.text,...(action.projectId?{projectId:action.projectId}:{})};
     else if(action.kind==="stop"&&previous.canStop)request={kind:"stop"};
     else if(action.kind==="remove-tool"&&previous.toolRemovable&&previous.toolMode===action.mode)request={kind:"remove-tool",mode:action.mode};
     else if(action.kind==="open"&&typeof action.id==="string"&&previous.conversationIds.has(action.id))
@@ -3301,7 +3403,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
           if(!removedToolNonce)return{outcome:"uncertain",reason:"tool-remove-unconfirmed"};
         }
       }
-      const deadline=Date.now()+5000;
+      const deadline=Date.now()+(homeProject&&request.kind==="send"?9000:5000);
       while(alive()&&Date.now()<deadline){
         const check=await evaluate({nonce:randomUUID(),...(request.kind==="open"?{readinessOnly:true}:{})});
         const next=check?.observation;
@@ -3316,6 +3418,18 @@ export function createAssistantProviderAdapter(contents:WebContents) {
             if(next.route!==previous.route||next.lastUser!==previous.lastUser)return{outcome:"uncertain",reason:"provider-changed"};
             if(!next.working&&(next.status==="ready"||next.reason==="active-interactive"))return{outcome:"confirmed"};
           }else{
+            if(request.kind==="send"&&homeProject){
+              const destination=next.route?projectChatIdentity(next.route):null;
+              if(next.route!==previous.route&&(!destination||destination.project!==homeProject))return {outcome:"uncertain",reason:"project-send-route-changed"};
+              if(!stillSelected()||canonicalRoute(contents.getURL())!==next.route)return {outcome:"uncertain",reason:"provider-selection-changed"};
+              if(destination){
+                const previouslyKnown=[...previous.conversationIds].some(id=>projectChatIdentity("https://chatgpt.com"+id)?.chat===destination.chat);
+                const users=next.messages.filter(message=>message.role==="user");
+                if(!previouslyKnown&&previous.lastUser===null&&users.length===1&&users[0]!.acceptedPrompt===true&&!users[0]!.complex&&!users[0]!.projectionReason&&next.lastUser&&
+                  check.latestText===request.text&&users[0]!.text===request.text&&check.draft===false)return {outcome:"confirmed"};
+              }
+              await delay(80);continue;
+            }
             const expectedRoute=previous.route==="https://chatgpt.com/"?Boolean(next.route&&/^https:\/\/chatgpt\.com\/c\//u.test(next.route)):next.route===previous.route;
             if(!expectedRoute&&next.route!==previous.route)return{outcome:"uncertain",reason:"provider-changed"};
             const sameUserIdentityKind=previous.lastUser===null||Boolean(next.lastUser&&next.lastUser.startsWith("turn:")===previous.lastUser.startsWith("turn:"));

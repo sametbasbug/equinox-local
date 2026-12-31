@@ -78,7 +78,12 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
         requestJson: (request) => ipcRenderer.invoke("equinox-shell:control-request", request),
         assistantTabs: (value) => ipcRenderer.invoke("equinox-shell:assistant-tabs", value),
         assistantPresentation: (active = true, readinessOnly = false) => ipcRenderer.invoke("equinox-shell:assistant-presentation", active, readinessOnly),
-        assistantPresentationAct: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-act", value),
+        assistantPresentationAct: (value) => {
+            const action = value && typeof value === "object" ? value.action : undefined;
+            if (action?.kind === "send" && action.projectId !== undefined && !navigator.userActivation?.isActive)
+                return Promise.resolve({ outcome: "refused", reason: "project-send-user-gesture" });
+            return ipcRenderer.invoke("equinox-shell:assistant-presentation-act", value);
+        },
         assistantNativeMenu: (value) => {
             const request = value && typeof value === "object" ? value : null;
             // Native account choices include file pickers, preference writes and

@@ -1513,8 +1513,9 @@ function parseAssistantProviderAction(value) {
     const input = value;
     if (typeof input.token !== "string" || !input.token || input.token.length > 256 || input.token.includes("\0"))
         return null;
-    if (input.kind === "send" && Object.keys(input).length === 3 && typeof input.text === "string" && input.text.trim() && input.text.length <= 12_000 && !input.text.includes("\0"))
-        return { kind: "send", token: input.token, text: input.text };
+    if (input.kind === "send" && Object.keys(input).length === (input.projectId === undefined ? 3 : 4) && typeof input.text === "string" && input.text.trim() && input.text.length <= 12_000 && !input.text.includes("\0") &&
+        (input.projectId === undefined || typeof input.projectId === "string" && /^project:g-p-[a-f0-9]{32}$/u.test(input.projectId)))
+        return { kind: "send", token: input.token, text: input.text, ...(typeof input.projectId === "string" ? { projectId: input.projectId } : {}) };
     if (input.kind === "stop" && Object.keys(input).length === 2)
         return { kind: "stop", token: input.token };
     if (input.kind === "remove-tool" && Object.keys(input).length === 3 && (input.mode === "web-search" || input.mode === "image"))
@@ -1550,6 +1551,11 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
             if (!compatible())
                 return refuse("selection_changed");
             const route = restorableAssistantUrl(view.contents.getURL()), prior = tab.readyEvidence?.token === action.token && tab.readyEvidence.route === route ? tab.readyEvidence : null;
+            if (action.kind === "send") {
+                const project = route ? /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(route)?.[1] : undefined;
+                if (project ? (action.projectId !== "project:" + project || !prior || !prior.projects?.some(item => item.id === action.projectId) || tab.providerDraftPresent || Boolean(tab.sidebarProjectReview)) : action.projectId !== undefined)
+                    return refuse("project-send-owner-unavailable");
+            }
             if (tab.terminalReview && !prior)
                 return refuse("selection_changed");
             if (action.kind === "remove-tool" && (!prior?.toolRemovable || prior.toolMode !== action.mode || tab.providerDraftPresent || prior.working))
@@ -2432,9 +2438,13 @@ function assistantReviewOutcome(review, snapshot) {
     if (!route || snapshot.status === "loading" || snapshot.reason === "sign-in")
         return "unresolved";
     const sameRoute = route === review.route;
+    const startingProject = review.kind === "send" ? /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(review.route)?.[1] : undefined;
+    const newProjectChat = startingProject ? /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route) : null;
+    const projectDelivery = Boolean(startingProject && newProjectChat?.[1] === startingProject && review.prior && !review.prior.lastUserId &&
+        !review.prior.conversationIds.some(id => /^\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(id)?.[2] === newProjectChat?.[2]));
     if (review.outcome === "refused" && sameRoute)
         return review.kind === "send" ? "not-sent" : "refused";
-    const intended = review.kind === "open" ? route === review.targetRoute :
+    const intended = review.kind === "open" ? route === review.targetRoute : startingProject ? projectDelivery :
         sameRoute || review.kind === "send" && review.route === "https://chatgpt.com/" && /^https:\/\/chatgpt\.com\/c\/[A-Za-z0-9_-]{8,160}$/u.test(route);
     if (!intended)
         return "unresolved";
@@ -2460,7 +2470,9 @@ function assistantReviewOutcome(review, snapshot) {
         return "unresolved";
     if (review.prior.lastUserId && (!sameRoute || latest.id.startsWith("turn:") !== review.prior.lastUserId.startsWith("turn:") || !snapshot.messages.some(message => message.role === "user" && message.id === review.prior.lastUserId)))
         return "unresolved";
-    if (!review.prior.lastUserId && review.prior.route !== "https://chatgpt.com/")
+    if (!review.prior.lastUserId && review.prior.route !== "https://chatgpt.com/" && !projectDelivery)
+        return "unresolved";
+    if (startingProject && (!projectDelivery || latest.acceptedPrompt !== true || snapshot.messages.filter(message => message.role === "user").length !== 1))
         return "unresolved";
     return "sent";
 }
