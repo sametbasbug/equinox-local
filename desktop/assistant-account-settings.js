@@ -545,20 +545,19 @@ function pageSettings(input) {
         textDiagnostic += `; clean=${disabled(save) ? 1 : 0}`;
         return { field, form, save };
     };
-    // Connected-app structure diagnostics only. Prior QA confirmed a real
-    // Plugins directory and per-app settings, not its list/permission DOM.
-    // The existing connector-refresh module independently admits the exact
-    // development-app settings URL family. Count only bounded visible
-    // semantic rows attached to an exact catalog label, never serialize
-    // app names, IDs, permission values, links, or arbitrary account text.
-    function pluginCatalogDiagnostics() {
-        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0 };
-        const diagnostic = () => `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}`;
+    // Connected-app read-only catalogue. Every projected name belongs to an
+    // exact verified development-app settings link in one section-owned row
+    // cluster. No link, internal app ID, permission value or other row text
+    // enters the receipt. There is intentionally no navigation or mutation.
+    function pluginCatalogEvidence() {
+        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0 };
+        let names = [];
+        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}` });
         if (category !== "Plugins" || popup || !visible(heading) || !navRoot)
             return diagnostic();
-        // First count only visible exact source-known settings links outside
-        // navigation, independent of the ranked content region. Never read
-        // anchor text, app identifiers or permissions into a returned receipt.
+        // First prove actual visible exact source-known settings links outside
+        // navigation, independently of the ranked content region. Names are
+        // examined only after the full cluster and region ownership are proven.
         const exactPluginLink = (link) => {
             if (!(link instanceof HTMLAnchorElement) || link.hasAttribute("download") || link.target && link.target !== "_self")
                 return false;
@@ -581,7 +580,7 @@ function pageSettings(input) {
         }
         const seenGlobal = new Set(globalCandidates.map(link => link.href));
         counts.duplicateLinks = globalCandidates.length - seenGlobal.size;
-        // A cluster is diagnostic only, not a new action/content scope. Every
+        // A cluster never provides a new action/content scope. Every
         // candidate must belong to one exact heading-owned settings layout,
         // bounded before body or a second H1. Do not accept a detached sidebar
         // or unrelated document area simply because it uses the same URL family.
@@ -615,6 +614,57 @@ function pageSettings(input) {
                         if (rowChildren.length === globalCandidates.length && rowChildren.every(child => globalCandidates.filter(link => child.contains(link)).length === 1)) {
                             counts.rowCluster = 1;
                             counts.clusterRows = rowChildren.length;
+                            if (region && globalCandidates.every(link => region.contains(link)) && region.contains(cluster)) {
+                                const appName = (value) => {
+                                    const name = bounded(value);
+                                    if (!name || !/\p{L}/u.test(name) || /(?:plugin_asdk_app_|[a-f0-9]{24,}|(?:https?:\/\/|@))/iu.test(name) ||
+                                        /^(?:Settings|Manage|Configure|Details|Open|Connect|Disconnect|Enable|Disable|Permission|Permissions|Ayarlar|Yönet|Ayrıntılar|Bağla|Bağlantıyı kes)$/iu.test(name) ||
+                                        /\b(?:always allow|ask each time|never allow|permission|permissions|disconnect|grant access|revoke access|open settings|manage app)\b/iu.test(name))
+                                        return "";
+                                    return name;
+                                };
+                                const exactName = (link, row) => {
+                                    const direct = display(link), aria = link.getAttribute("aria-label"), linked = link.getAttribute("aria-labelledby"), title = link.getAttribute("title");
+                                    let accessible = "";
+                                    if (aria !== null) {
+                                        accessible = appName(aria);
+                                        if (!accessible)
+                                            return "";
+                                    }
+                                    if (linked !== null) {
+                                        const ids = linked.split(/\s+/u).filter(Boolean);
+                                        if (ids.length !== 1)
+                                            return "";
+                                        const matches = document.querySelectorAll('#' + CSS.escape(ids[0]));
+                                        const target = matches.length === 1 ? matches[0] : null;
+                                        if (!target || !row.contains(target) || !visible(target) || !outsideNav(target))
+                                            return "";
+                                        const named = appName(display(target));
+                                        if (!named || accessible && accessible !== named)
+                                            return "";
+                                        accessible = named;
+                                    }
+                                    // Treat only a single visible text leaf/direct name as
+                                    // link text. Never concatenate descriptions or status.
+                                    if (direct) {
+                                        const nodes = shown(link, "span,div,p,strong").filter(n => !n.children.length && Boolean(display(n)));
+                                        const leaf = nodes.length === 1 ? display(nodes[0]) : "";
+                                        if (nodes.length > 1 && !accessible)
+                                            return "";
+                                        const visibleName = appName(accessible && nodes.some(n => display(n) === accessible) ? accessible : leaf && leaf === direct ? leaf : direct);
+                                        if (!visibleName || accessible && accessible !== visibleName)
+                                            return "";
+                                        accessible = visibleName;
+                                    }
+                                    if (title !== null && (!accessible || appName(title) !== accessible))
+                                        return "";
+                                    return accessible;
+                                };
+                                const proposed = rowChildren.map(row => exactName(globalCandidates.find(link => row.contains(link)), row));
+                                names = proposed.filter(name => Boolean(name) && proposed.filter(other => equal(other, name)).length === 1);
+                                counts.named = names.length;
+                                counts.unnamed = proposed.length - names.length;
+                            }
                         }
                         else
                             counts.ambiguous = 1;
@@ -1454,7 +1504,10 @@ function pageSettings(input) {
         }
         if (category === "Plugins") {
             partial = true;
-            rows.push({ node: null, action: "unavailable", item: { id: "plugin-catalog-diagnostic", label: "Connected app catalog unavailable", detail: pluginCatalogDiagnostics(), disabled: true, kind: "dialog" } });
+            const catalog = pluginCatalogEvidence();
+            for (const [index, name] of catalog.names.entries())
+                rows.push({ node: null, action: "unavailable", item: { id: `plugin-catalog:${index}`, label: name, disabled: true, kind: "dialog" } });
+            rows.push({ node: null, action: "unavailable", item: { id: "plugin-catalog-diagnostic", label: catalog.names.length ? "Connected app settings are read-only" : "Connected app catalog unavailable", detail: catalog.detail, disabled: true, kind: "dialog" } });
         }
         if (category === "Archived chats") {
             const archive = archiveEvidence();
