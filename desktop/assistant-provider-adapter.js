@@ -1258,7 +1258,8 @@ function providerOperation(input) {
                     const exactLinked = Boolean(linked && (linked === found || linked.contains(found) || found.contains(linked)));
                     // The same search text alone could describe an unrelated
                     // search modal. Remount requires independent history identity.
-                    if (state.kind !== "history" || state.historyBefore === undefined || queryProof === undefined || state.ownedPopup.isConnected ||
+                    const sameVerifiedQuery = Boolean(queryProof && state.historyVerifiedQuery === queryProof && state.last);
+                    if (state.kind !== "history" || state.historyBefore === undefined && !sameVerifiedQuery || queryProof === undefined || state.ownedPopup.isConnected ||
                         (!independentlyNamed && !actualResult && !exactLinked) || historyInput(found, Boolean(linked), queryProof)?.value !== queryProof)
                         return null;
                 }
@@ -1365,7 +1366,7 @@ function providerOperation(input) {
             return result({ status: "dispatched" });
         }
         if (!same || !current)
-            return result({ status: "refused", reason: "native-menu-owner" });
+            return result({ status: "refused", reason: !current ? "native-menu-owner-missing" : current.route !== originRoute ? "native-menu-owner-route" : current.session !== request.session ? "native-menu-owner-session" : "native-menu-owner-kind" });
         const popup = popupFor(current);
         if (request.operation === "retry-trigger") {
             // Only the read-only tool-menu opening path is eligible for one click
@@ -1684,6 +1685,7 @@ function providerOperation(input) {
                 }
                 current.historyBefore = last.rows.map(row => ({ node: row.node, destination: row.destination, ...(row.hrefIdentity ? { hrefIdentity: row.hrefIdentity } : {}) }));
                 current.historyQuery = value;
+                delete current.historyVerifiedQuery;
                 delete current.last;
                 const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
                 if (!setter)
@@ -1740,6 +1742,11 @@ function providerOperation(input) {
                         return result({ status: "waiting", reason: `native-menu-history-d${countClass(links.length)}-r${countClass(rows.length)}-s${countClass(facts.filter(x => x.same).length)}-p${countClass(facts.filter(x => x.path).length)}-q${countClass(facts.filter(x => x.decorated).length)}-t${countClass(facts.filter(x => x.target && x.target !== "_self").length)}-v${countClass(facts.filter(x => x.eligible).length)}-n${countClass(facts.filter(x => x.title).length)}` });
                     }
                     delete current.historyBefore;
+                    // A nonempty explicit query with positive new results admits only
+                    // their observed logical canonical destination and title. It can
+                    // survive a provider search rendering remount, not another query.
+                    if (current.historyQuery && rows.length)
+                        current.historyVerifiedQuery = current.historyQuery;
                 }
             }
         }
@@ -1791,12 +1798,38 @@ function providerOperation(input) {
             current.last = { fingerprint: fingerprints, rows, popup };
             return result({ status: "open", fingerprint: fingerprints, items: rows.map(row => row.item), ...(request.kind === "history" ? { destinations: Object.fromEntries(rows.map(row => [row.item.id, row.destination])) } : {}), ...(request.kind === "effort" && sliders.length === 1 ? { current: sliderPosition(sliders[0])?.value ?? -1 } : {}) });
         }
-        if (request.operation !== "select" || request.expected !== fingerprints || current.last?.fingerprint !== fingerprints || current.last.popup !== popup ||
-            rows.length !== current.last.rows.length || rows.some((row, i) => row.node !== current.last.rows[i].node || row.hrefIdentity !== current.last.rows[i].hrefIdentity))
-            return result({ status: "refused" });
-        const target = rows.filter(row => row.item.id === request.id);
+        if (request.operation !== "select" || !current.last || request.expected !== current.last.fingerprint)
+            return result({ status: "refused", reason: "native-menu-selection-admission" });
+        const exactMenu = request.expected === fingerprints && current.last.popup === popup && rows.length === current.last.rows.length &&
+            !rows.some((row, i) => row.node !== current.last.rows[i].node || row.hrefIdentity !== current.last.rows[i].hrefIdentity);
+        let target = rows.filter(row => row.item.id === request.id);
+        const verifiedSearch = request.kind === "history" && Boolean(current.historyQuery && current.historyVerifiedQuery === current.historyQuery);
+        if (!exactMenu) {
+            if (!verifiedSearch)
+                return result({ status: "refused", reason: "native-menu-selection-changed" });
+            const original = current.last.rows.filter(row => row.item.id === request.id && !row.item.disabled && row.item.kind === "choice");
+            if (original.length !== 1 || !original[0].destination)
+                return result({ status: "refused", reason: "native-menu-history-selection" });
+            // Result lists are reactive, but the explicitly admitted destination
+            // and title cannot change. Rebind only one independently rendered,
+            // unique exact canonical target in the same verified search popup.
+            const admitted = original[0];
+            const linked = linkedRoot(current);
+            const searchInput = historyInput(popup, Boolean(linked && (linked === popup || linked.contains(popup) || popup.contains(linked))) || current.historyPopup === popup, current.historyQuery);
+            if (!searchInput || searchInput.value !== current.historyQuery || foreignPopup(popup, menus()))
+                return result({ status: "refused", reason: "native-menu-history-selection-owner" });
+            const candidates = boundedShown(popup, 'a[href]', 96);
+            if (!candidates)
+                return result({ status: "refused", reason: "native-menu-history-selection-owner" });
+            const matches = candidates.filter((node) => node instanceof HTMLAnchorElement && eligible(node) && !node.hasAttribute("download") &&
+                historyDestination(node) === admitted.destination);
+            if (matches.length !== 1 || historyTitle(matches[0]) !== admitted.item.label)
+                return result({ status: "refused", reason: "native-menu-history-selection-changed" });
+            target = rows.filter(row => row.node === matches[0] && row.destination === admitted.destination && row.item.label === admitted.item.label &&
+                row.newTabTarget === admitted.newTabTarget);
+        }
         if (target.length !== 1 || target[0].item.disabled || target[0].item.kind !== "choice")
-            return result({ status: "refused" });
+            return result({ status: "refused", reason: "native-menu-selection-choice" });
         const row = target[0];
         delete current.last;
         if (row.item.selected) {
@@ -1844,7 +1877,7 @@ function providerOperation(input) {
                 return result({ status: "refused" });
             // The local app owns the selected tab. Use only the explicitly
             // admitted, exact same-origin conversation href, not a guessed path.
-            if (row.newTabTarget || routeOf(row.node.href) !== row.destination)
+            if (verifiedSearch || row.newTabTarget || routeOf(row.node.href) !== row.destination)
                 location.assign(row.destination);
             else
                 row.node.click();
@@ -3029,7 +3062,7 @@ export function createAssistantProviderAdapter(contents) {
                 return null;
             if (!session.document && step === "status")
                 session.document = value.documentNonce;
-            if (value.nativeMenu?.reason && /^native-menu-[a-z0-9-]{1,80}$/u.test(value.nativeMenu.reason))
+            if (step !== "status" && step !== "recover-status" && value.nativeMenu?.reason && /^native-menu-[a-z0-9-]{1,80}$/u.test(value.nativeMenu.reason))
                 lastDiagnostic = value.nativeMenu.reason;
             return value.nativeMenu ?? null;
         };
@@ -3127,6 +3160,7 @@ export function createAssistantProviderAdapter(contents) {
                     }
                     if (opened?.status !== "dispatched")
                         return uncertain("native-menu-unconfirmed");
+                    lastDiagnostic = ""; // Initial nonce observation was not an admitted menu operation.
                 }
                 let view = await readUntil(session, value => value.status === "open" || value.status === "reveal" || value.status === "refused");
                 if (!view && kind === "files" && lastDiagnostic === "native-menu-trigger-click-required") {
