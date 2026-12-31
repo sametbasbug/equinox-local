@@ -963,6 +963,9 @@ function providerOperation(input) {
                 return "study";
             return "";
         };
+        const safeToolAction = (node) => !(node instanceof HTMLAnchorElement && Boolean(node.getAttribute("href"))) &&
+            !(node instanceof HTMLButtonElement && (node.getAttribute("type") === "submit" || node.type === "submit" && node.form !== null)) &&
+            !Array.from(node.querySelectorAll('a[href]')).some(link => Boolean(link.getAttribute("href")));
         const modeEvidence = (mode) => {
             // A selected chip is distinct from a merely named tool option. Only
             // an explicit accessible remove action or selected provider button
@@ -985,7 +988,7 @@ function providerOperation(input) {
             if (removals.length > 1)
                 return null;
             const item = removals[0];
-            const remove = item?.node instanceof HTMLElement && item.node.getAttribute("aria-disabled") !== "true" &&
+            const remove = item?.node instanceof HTMLElement && safeToolAction(item.node) && !item.node.matches(":disabled") && item.node.getAttribute("aria-disabled") !== "true" &&
                 !(item.node instanceof HTMLButtonElement && item.node.disabled) ? item.node : null;
             return { selected: matches.length > 0, remove };
         };
@@ -1126,8 +1129,13 @@ function providerOperation(input) {
                     return null;
                 const found = matching[0];
                 if (state.ownedPopup && state.ownedPopup !== found) {
+                    const independentlyNamed = historyNamed(found) || shown(found, 'input').some(input => [input.getAttribute("placeholder"), input.getAttribute("aria-label")].some(value => searchName(value ?? "")));
+                    const actualResult = shown(found, 'a[href]').some(node => node instanceof HTMLAnchorElement && Boolean(routeOf(node.href) && routeOf(node.href) !== "https://chatgpt.com/"));
+                    const exactLinked = Boolean(linked && (linked === found || linked.contains(found) || found.contains(linked)));
+                    // The same search text alone could describe an unrelated
+                    // search modal. Remount requires independent history identity.
                     if (state.kind !== "history" || state.historyBefore === undefined || queryProof === undefined || state.ownedPopup.isConnected ||
-                        historyInput(found, Boolean(linked), queryProof)?.value !== queryProof)
+                        (!independentlyNamed && !actualResult && !exactLinked) || historyInput(found, Boolean(linked), queryProof)?.value !== queryProof)
                         return null;
                 }
                 state.ownedPopup = found;
@@ -1264,11 +1272,11 @@ function providerOperation(input) {
         const panel = panelCandidates.length === 1 ? panelCandidates[0] : popup;
         const eligible = (node) => active(node) && visible(node) && popup.contains(node);
         const rows = [];
-        const isDisabled = (node) => node.getAttribute("aria-disabled") === "true" || node instanceof HTMLButtonElement && node.disabled || node.hasAttribute("data-disabled");
+        const isDisabled = (node) => node.getAttribute("aria-disabled") === "true" || node.matches(":disabled") || node.hasAttribute("data-disabled");
         const modelRows = all(panel, '[role="menuitemradio"]').filter(eligible);
         const ordinalSpeech = (node) => {
             const related = (node.getAttribute("aria-describedby") || "").split(/\s+/u).filter(Boolean).slice(0, 4)
-                .map(id => document.getElementById(id)).filter((target) => target instanceof HTMLElement && popup.contains(target))
+                .map(id => document.getElementById(id)).filter((target) => target instanceof HTMLElement && popup.contains(target) && active(target))
                 .map(target => target.textContent || "");
             const values = [node.getAttribute("aria-valuetext"), node.getAttribute("aria-label"), label(node), ...related];
             const matches = values.map(value => value?.replace(/\s+/gu, " ").trim().match(/^(.+?),?\s+(\d+)\s*(?:of|\/)\s*(\d+)(?:\.\s*Use Left and Right arrow keys to adjust power\.?)?$/iu))
@@ -1276,6 +1284,38 @@ function providerOperation(input) {
                 .map(match => ({ position: Number(match[2]), total: Number(match[3]), label: tidy(match[1].replace(/,$/u, ""), 80) }))
                 .filter(value => Number.isInteger(value.position) && Number.isInteger(value.total) && value.position >= 1 && value.position <= value.total && value.total <= 13);
             if (!matches.length || matches.some(match => match.position !== matches[0].position || match.total !== matches[0].total))
+                return null;
+            return matches[0];
+        };
+        const markerOrdinalSpeech = (node) => {
+            if (!node.matches('[data-reasoning-slider]') || all(panel, '[data-reasoning-slider]').filter(eligible).length !== 1)
+                return null;
+            const controls = all(node, 'button,a[href],input,select,textarea,[contenteditable="true"],[role="button"],[role="slider"],[role="switch"],[role="menuitem"],[tabindex]');
+            if (controls.some(control => active(control) && visible(control)))
+                return null;
+            // Exact Power marker, no interactive descendant. An accessible
+            // ordinal with explicit keyboard instruction is the positive proof
+            // required to use the marker's historical arrow-key handler.
+            const related = (node.getAttribute("aria-describedby") || "").split(/\s+/u).filter(Boolean).slice(0, 4)
+                .map(id => document.getElementById(id)).filter((target) => target instanceof HTMLElement && popup.contains(target) && active(target));
+            const leaves = all(node, 'span,div,p,output,label,[role="status"],[aria-live]');
+            if (leaves.length > 64)
+                return null;
+            const owned = leaves.filter(leaf => active(leaf) && (!leaf.children.length || leaf.matches('[role="status"],[aria-live]')) &&
+                (visible(leaf) || leaf.matches('[role="status"],[aria-live]') && getComputedStyle(leaf).display !== "none" && getComputedStyle(leaf).visibility === "visible"));
+            const values = [...new Set([...owned, ...related].map(leaf => (visible(leaf) ? textOf(leaf) : leaf.textContent || "").replace(/\s+/gu, " ").trim()).filter(value => value && value.length <= 180))];
+            const help = /^Use Left and Right arrow keys to adjust power\.?$/iu;
+            let instructed = values.some(value => help.test(value));
+            const matches = values.map(value => {
+                const exact = value.match(/^(.+?),?\s+(\d+)\s*(?:of|\/)\s*(\d+)(?:\.\s*(Use Left and Right arrow keys to adjust power\.?))?\.?$/iu);
+                if (!exact)
+                    return null;
+                if (exact[4] && help.test(exact[4]))
+                    instructed = true;
+                const position = Number(exact[2]), total = Number(exact[3]), name = tidy(exact[1].replace(/,$/u, ""), 80);
+                return Number.isInteger(position) && Number.isInteger(total) && position >= 1 && position <= total && total <= 13 && name ? { position, total, label: name } : null;
+            }).filter((match) => Boolean(match));
+            if (!instructed || !matches.length || matches.some(match => match.position !== matches[0].position || match.total !== matches[0].total || match.label !== matches[0].label))
                 return null;
             return matches[0];
         };
@@ -1301,7 +1341,10 @@ function providerOperation(input) {
             // The explicit accessible ordinal is the provider's user-visible
             // sequence. Numeric values can be arbitrary model effort enums;
             // arrows are verified against the next spoken position instead.
-            const spoken = ordinalSpeech(node), native = nativeRange(node);
+            const marker = markerOrdinalSpeech(node), regular = ordinalSpeech(node), native = nativeRange(node);
+            if (marker && regular && (marker.position !== regular.position || marker.total !== regular.total))
+                return null;
+            const spoken = marker ?? regular;
             if (native)
                 return spoken && (spoken.position !== native.value || spoken.total !== native.max) ? null :
                     { ...native, valueText: spoken?.label || native.valueText };
@@ -1313,14 +1356,15 @@ function providerOperation(input) {
         const reportedSliders = all(panel, '[role="slider"],[data-reasoning-slider], [data-reasoning-slider] [tabindex], [data-reasoning-slider] [aria-valuetext], [data-reasoning-slider] [aria-label], [data-reasoning-slider] input[type="range"], [data-reasoning-slider] button, [data-reasoning-slider] [role="button"]').filter(eligible);
         const focusable = (node) => node instanceof HTMLElement && node.tabIndex >= 0;
         const candidates = reportedSliders.filter(node => node instanceof HTMLElement && Boolean(sliderPosition(node)) &&
-            (Boolean(nativeRange(node)) || node.getAttribute("role") === "slider" || focusable(node) && Boolean(node.closest('[data-reasoning-slider]')) && Boolean(ordinalSpeech(node))));
+            (Boolean(nativeRange(node)) || Boolean(markerOrdinalSpeech(node)) || node.getAttribute("role") === "slider" || focusable(node) && Boolean(node.closest('[data-reasoning-slider]')) && Boolean(ordinalSpeech(node)) &&
+                (!node.matches('[data-reasoning-slider]') || node.hasAttribute("aria-valuetext") || node.hasAttribute("aria-label") || node.hasAttribute("aria-labelledby") || node.hasAttribute("aria-describedby"))));
         const samePower = (a, b) => {
             const ar = sliderPosition(a), br = sliderPosition(b);
             return Boolean(ar && br && ar.min === br.min && ar.max === br.max && ar.value === br.value);
         };
         const rank = (node) => (nativeRange(node) ? 4 : node.getAttribute("role") === "slider" ? 2 : 0) + (focusable(node) ? 1 : 0);
         const sliders = candidates.filter(node => !candidates.some(other => other !== node && (node.contains(other) || other.contains(node)) && samePower(node, other) && rank(other) > rank(node)));
-        const effortDiagnostic = () => `native-menu-effort-d${countClass(reportedSliders.length)}-r${countClass(reportedSliders.filter(node => node.getAttribute("role") === "slider").length)}-f${countClass(reportedSliders.filter(focusable).length)}-s${countClass(reportedSliders.filter(node => Boolean(ordinalSpeech(node))).length)}-n${countClass(reportedSliders.filter(node => Boolean(numericSlider(node))).length)}-v${countClass(sliders.length)}-i${countClass(reportedSliders.filter(node => node instanceof HTMLInputElement && node.type === "range").length)}-b${countClass(reportedSliders.filter(node => node instanceof HTMLButtonElement || node.getAttribute("role") === "button").length)}`;
+        const effortDiagnostic = () => `native-menu-effort-d${countClass(reportedSliders.length)}-r${countClass(reportedSliders.filter(node => node.getAttribute("role") === "slider").length)}-f${countClass(reportedSliders.filter(focusable).length)}-s${countClass(reportedSliders.filter(node => Boolean(ordinalSpeech(node))).length)}-n${countClass(reportedSliders.filter(node => Boolean(numericSlider(node))).length)}-v${countClass(sliders.length)}-i${countClass(reportedSliders.filter(node => node instanceof HTMLInputElement && node.type === "range").length)}-b${countClass(reportedSliders.filter(node => node instanceof HTMLButtonElement || node.getAttribute("role") === "button").length)}-p${countClass(reportedSliders.filter(node => Boolean(markerOrdinalSpeech(node))).length)}`;
         const toggleCandidates = all(panel, '[data-model-picker-view-toggle],[role="menuitem"][aria-expanded]').filter(eligible);
         const catalogToggle = toggleCandidates.length === 1 && toggleCandidates[0] instanceof HTMLElement ? toggleCandidates[0] : null;
         if (request.kind === "effort" && modelRows.length && !sliders.length) {
@@ -1480,7 +1524,7 @@ function providerOperation(input) {
             if (candidates.length > 96)
                 return result({ status: "refused" });
             for (const node of candidates) {
-                if (!(node instanceof HTMLElement) || !(node instanceof HTMLButtonElement || node.getAttribute("role") === "button" ||
+                if (!(node instanceof HTMLElement) || request.kind === "files" && !safeToolAction(node) || !(node instanceof HTMLButtonElement || node.getAttribute("role") === "button" ||
                     /^(?:menuitem|menuitemradio|option)$/u.test(node.getAttribute("role") ?? "") || node.tabIndex >= 0))
                     continue;
                 const name = controlName(node, whitelist);
@@ -1532,6 +1576,8 @@ function providerOperation(input) {
                 return result({ status: "refused", reason: "native-menu-effort-range" });
             const arrow = value < row.value ? "ArrowRight" : "ArrowLeft";
             if (row.node instanceof HTMLInputElement && row.node.type === "range" && nativeRange(row.node)) {
+                if (isDisabled(row.node))
+                    return result({ status: "refused", reason: "native-menu-effort-range" });
                 // Standard, user-admitted native range action. Do not set an
                 // arbitrary value or skip any provider position.
                 if (arrow === "ArrowRight")
@@ -1560,7 +1606,7 @@ function providerOperation(input) {
         }
         else if (request.kind === "files") {
             const mode = toolModeName(row.item.label);
-            if (!mode)
+            if (!mode || !safeToolAction(row.node) || isDisabled(row.node))
                 return result({ status: "refused" });
             current.toolIntent = mode;
             if (row.node instanceof HTMLButtonElement || row.node.getAttribute("role") === "option" ||
