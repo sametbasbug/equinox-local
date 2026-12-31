@@ -1094,23 +1094,37 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const sectionMarker=Boolean(recentSection&&recentSection.getAttribute("data-sidebar-recents")==="true"&&recentSection.getAttribute("data-app-action-sidebar-section")===""&&
       recentSection.getAttribute("data-app-action-sidebar-section-collapsed")==="false"&&recentSection.getAttribute("data-app-action-sidebar-section-heading")==="Recents");
     const contained=Boolean(scroll&&recentSection&&recent&&scroll.contains(recentSection)&&recentSection.contains(recent.content)&&recentSection.contains(recent.heading));
-    const uniqueSection=Boolean(scroll&&boundedShown(scroll,'section[data-sidebar-recents]',4)?.length===1);
+    const exactSections=scroll?boundedShown(scroll,'section[data-sidebar-recents="true"]',4):null;
+    const uniqueSection=Boolean(recentSection&&exactSections?.length===1&&exactSections[0]===recentSection);
     const overflow=scroll?getComputedStyle(scroll).overflowY:"";
     const recentAnchors=recent?boundedShown(recent.content,'a[data-interactive-row-link][href]',240):null;
-    const ids=recent?.item.items.flatMap(item=>item.kind==="chat"?[item.id]:[])??[];
+    const recentRows=recent?.item.items.filter((item):item is AssistantSidebarChat=>item.kind==="chat")??[];
+    const ids=recentRows.map(item=>item.id);
+    // Reuse the exact same physical rows already admitted into this group
+    // by sidebarProjection. Do not re-interpret an unrelated container ID
+    // marker as a project without the actual paired project-kind marker.
+    // Per-group instance ownership is stronger than matching equal URLs,
+    // titles or the first globally mirrored anchor.
+    const admittedRows=new Map<Element,string>();
+    for(const item of recentRows){const node=order.get(item);if(node)admittedRows.set(node,item.id);}
     const exact=recent?recentAnchors?.map(node=>{
-      if(!(node instanceof HTMLAnchorElement)||node.hasAttribute("download")||node.target&&node.target!=="_self"||node.closest('[data-sidebar-project-container-id]'))return null;
-      const route=routeOf(node.href);if(!route||route==="https://chatgpt.com/")return null;
-      const id=new URL(route).pathname,owner=node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
-      if(!owner||!recent.content.contains(owner)||!node.closest('[data-thread-title-trigger]')||owner.getAttribute("data-sidebar-archive-chatgpt-id")!==id.split("/").at(-1))return null;
-      return id;
+      if(!(node instanceof HTMLAnchorElement)||node.hasAttribute("download")||node.target&&node.target!=="_self"||
+        node.closest('[data-sidebar-project-container-id][data-sidebar-project-kind]'))return null;
+      const admittedId=admittedRows.get(node),route=routeOf(node.href);
+      if(!admittedId||!route||route==="https://chatgpt.com/"||new URL(route).pathname!==admittedId)return null;
+      const owner=node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
+      if(!owner||!recent.content.contains(owner)||!node.closest('[data-thread-title-trigger]')||owner.getAttribute("data-sidebar-archive-chatgpt-id")!==admittedId.split("/").at(-1))return null;
+      return admittedId;
     }):null;
     const top=scroll?.scrollTop??0,max=scroll?scroll.scrollHeight-scroll.clientHeight:0;
     const cap=conversations.length>=120||Boolean(recentAnchors&&recentAnchors.length>=120);
     const validMetrics=Boolean(scroll&&scroll.clientHeight>=2&&scroll.scrollHeight>=scroll.clientHeight&&Number.isFinite(top)&&top>=-1&&top<=max+1&&Number.isFinite(max)&&max>=0);
     const ordered=Boolean(exact&&exact.length===ids.length&&exact.every((id,index)=>id===ids[index]));
     const unique=Boolean(exact&&exact.every(Boolean)&&new Set(exact).size===exact.length);
-    if(recent&&recent.item.expanded&&scroll&&recentSection&&sectionMarker&&contained&&uniqueSection&&["auto","scroll"].includes(overflow)&&validMetrics&&unique&&(cap||ordered)){
+    // At the display cap the unprojected suffix is deliberately not admitted;
+    // report the cap only (never permit a scroll beyond it).
+    const capSafe=Boolean(cap&&exact&&exact.length>=ids.length&&ids.every((id,index)=>exact[index]===id)&&new Set(ids).size===ids.length);
+    if(recent&&recent.item.expanded&&scroll&&recentSection&&sectionMarker&&contained&&uniqueSection&&["auto","scroll"].includes(overflow)&&validMetrics&&(unique&&ordered||capSafe)){
       history={scroller:scroll,section:recentSection,heading:recent.heading,content:recent.content,ids:ids.slice(),
         state:cap?"limit":max-top>2?"available":"at-end",top,max};
     }
