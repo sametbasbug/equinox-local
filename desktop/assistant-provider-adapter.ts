@@ -219,10 +219,10 @@ function providerOperation(input:ProbeInput):ProbeResult {
   const world=window as Window & {__equinoxAssistantAdapterDocument?:string};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
-  function inspect():{observation:Observation;composer:HTMLElement|null;send:HTMLButtonElement|null;stop:HTMLButtonElement|null;links:Map<string,HTMLAnchorElement>;attachment:boolean;draft:boolean;latestText:string|null} {
+  function inspect():{observation:Observation;composer:HTMLElement|null;send:HTMLButtonElement|null;stop:HTMLButtonElement|null;links:Map<string,HTMLAnchorElement>;attachment:boolean;draft:boolean;activeInteractive:boolean;latestText:string|null} {
     const route=routeOf(location.href);
     const result={observation:base("loading","provider-loading",route),composer:null as HTMLElement|null,send:null as HTMLButtonElement|null,
-      stop:null as HTMLButtonElement|null,links:new Map<string,HTMLAnchorElement>(),attachment:false,draft:false,latestText:null as string|null};
+      stop:null as HTMLButtonElement|null,links:new Map<string,HTMLAnchorElement>(),attachment:false,draft:false,activeInteractive:false,latestText:null as string|null};
     const fallback=(reason:string)=>{result.observation=base("provider",reason,route);return result;};
     if(!route)return fallback("provider-route");
     if(document.readyState==="loading")return result;
@@ -369,6 +369,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       .some(node=>!node.closest(".eq-run-host"))||
       shown(currentTurn,'button').some(button=>/^(?:Approve|Allow|Deny|Reject|Confirm|Authorize|Onayla|İzin ver|Reddet|Yetkilendir)$/iu.test(label(button)))));
     const activeInteractive=activeComplex||unresolved;
+    result.activeInteractive=activeInteractive;
     const status=dirty||activeInteractive?"provider":"ready";
     result.observation={status,route,identity,lastUser,title:(document.title||"ChatGPT").trim().slice(0,200),working,
       canSend:status==="ready"&&!working&&Boolean(result.send||buttons.filter(button=>button.matches('[data-composer-body] button.bg-composer-primary')&&voiceLabel.test(label(button))).length===1),canStop:status==="ready"&&Boolean(result.stop)&&Boolean(lastUser),
@@ -388,7 +389,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(action.kind==="send"&&input.phase==="click"){
     // An explicit second phase sees only the exact draft inserted by the
     // immediately preceding phase, in the same document and turn.
-    if(before.reason!=="provider-draft"||!initial.composer||initial.attachment||
+    if(before.reason!=="provider-draft"||!initial.composer||initial.attachment||initial.activeInteractive||
       !initial.draft||exactText(initial.composer)!==action.text||
       document.activeElement!==initial.composer)
       return receipt("uncertain","provider-draft-changed");

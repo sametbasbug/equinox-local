@@ -271,7 +271,7 @@ function providerOperation(input) {
     function inspect() {
         const route = routeOf(location.href);
         const result = { observation: base("loading", "provider-loading", route), composer: null, send: null,
-            stop: null, links: new Map(), attachment: false, draft: false, latestText: null };
+            stop: null, links: new Map(), attachment: false, draft: false, activeInteractive: false, latestText: null };
         const fallback = (reason) => { result.observation = base("provider", reason, route); return result; };
         if (!route)
             return fallback("provider-route");
@@ -473,6 +473,7 @@ function providerOperation(input) {
             .some(node => !node.closest(".eq-run-host")) ||
             shown(currentTurn, 'button').some(button => /^(?:Approve|Allow|Deny|Reject|Confirm|Authorize|Onayla|İzin ver|Reddet|Yetkilendir)$/iu.test(label(button)))));
         const activeInteractive = activeComplex || unresolved;
+        result.activeInteractive = activeInteractive;
         const status = dirty || activeInteractive ? "provider" : "ready";
         result.observation = { status, route, identity, lastUser, title: (document.title || "ChatGPT").trim().slice(0, 200), working,
             canSend: status === "ready" && !working && Boolean(result.send || buttons.filter(button => button.matches('[data-composer-body] button.bg-composer-primary') && voiceLabel.test(label(button))).length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
@@ -492,7 +493,7 @@ function providerOperation(input) {
     if (action.kind === "send" && input.phase === "click") {
         // An explicit second phase sees only the exact draft inserted by the
         // immediately preceding phase, in the same document and turn.
-        if (before.reason !== "provider-draft" || !initial.composer || initial.attachment ||
+        if (before.reason !== "provider-draft" || !initial.composer || initial.attachment || initial.activeInteractive ||
             !initial.draft || exactText(initial.composer) !== action.text ||
             document.activeElement !== initial.composer)
             return receipt("uncertain", "provider-draft-changed");
