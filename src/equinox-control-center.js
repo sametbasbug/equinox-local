@@ -3582,13 +3582,21 @@ async function invokeAssistantShortcut(menu, operation, option, restoreFocus = t
     menu.busy = true;
     menu.notice = "";
     delete menu.reasonCode;
-    renderAssistantMenu();
-    renderAssistantPresentation();
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
+    let pending;
+    // Bind the trusted gesture before render/focus/draft synchronization,
+    // just like the native text and permission confirmation paths.
+    try {
+        pending = bridge.assistantAccountShortcut({ tabId: menu.tabId, route: menu.route, operation, token, ...(operation === "open" ? { id: option.id } : {}), ...(operation === "apply" ? { chord: editor.chord } : {}) });
+    }
+    catch { /* Never replay a captured shortcut. */ }
+    renderAssistantMenu();
+    renderAssistantPresentation();
     let receipt = { outcome: "uncertain" };
     try {
-        receipt = await bridge.assistantAccountShortcut({ tabId: menu.tabId, route: menu.route, operation, token, ...(operation === "open" ? { id: option.id } : {}), ...(operation === "apply" ? { chord: editor.chord } : {}) });
+        if (pending)
+            receipt = await pending;
     }
     catch { /* Never replay a captured shortcut. */ }
     if (!sameAssistantMenu(menu))
@@ -3619,15 +3627,16 @@ async function invokeAssistantShortcut(menu, operation, option, restoreFocus = t
         invalidateAssistantPresentation(true);
         return true;
     }
+    const diagnostic = typeof receipt.reason === "string" && receipt.reason.length <= 100 && /^(?:account-shortcut-|shortcut-)[a-z0-9:-]+$/u.test(receipt.reason) ? receipt.reason : "";
     if (editor) {
         editor.failed = true;
         editor.token = "";
-        menu.notice = "The keyboard shortcut change could not be verified. No key was sent again.";
+        menu.notice = "The keyboard shortcut change could not be verified. No key was sent again." + (diagnostic ? ` (${diagnostic})` : "");
         renderAssistantMenu(true);
         renderAssistantPresentation();
         return false;
     }
-    menu.notice = "The keyboard shortcut editor could not be opened.";
+    menu.accountRecoveryNotice = "The keyboard shortcut editor could not be opened." + (diagnostic ? ` (${diagnostic})` : "");
     return recoverAssistantAccountText(menu, restoreFocus);
 }
 function modelImprovementItem(item) {

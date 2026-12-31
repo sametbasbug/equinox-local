@@ -2641,9 +2641,14 @@ async function invokeAssistantShortcut(menu:AssistantNativeMenuState,operation:A
   const bridge=window.equinoxShell,editor=menu.shortcut,token=operation==="open"?menu.menu?.token:editor?.token;
   if(!bridge?.assistantAccountShortcut||!sameAssistantMenu(menu)||menu.kind!=="account"||menu.busy||menu.editor||menu.privacy||menu.pluginTool||menu.accountTextRecovery||!token||
     (operation==="open"?!option||!isAccountShortcutItem(option)||!menu.menu?.items.some(item=>item.id===option.id&&isAccountShortcutItem(item)):!editor||editor.failed||operation==="apply"&&!editor.chord))return false;
-  menu.busy=true;menu.notice="";delete menu.reasonCode;renderAssistantMenu();renderAssistantPresentation();++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
+  menu.busy=true;menu.notice="";delete menu.reasonCode;++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
+  let pending:Promise<AssistantAccountShortcutReceipt>|undefined;
+  // Bind the trusted gesture before render/focus/draft synchronization,
+  // just like the native text and permission confirmation paths.
+  try{pending=bridge.assistantAccountShortcut({tabId:menu.tabId,route:menu.route,operation,token,...(operation==="open"?{id:option!.id}:{}),...(operation==="apply"?{chord:editor!.chord!}:{})});}catch{/* Never replay a captured shortcut. */}
+  renderAssistantMenu();renderAssistantPresentation();
   let receipt:AssistantAccountShortcutReceipt={outcome:"uncertain"};
-  try{receipt=await bridge.assistantAccountShortcut({tabId:menu.tabId,route:menu.route,operation,token,...(operation==="open"?{id:option!.id}:{}),...(operation==="apply"?{chord:editor!.chord!}:{})});}catch{/* Never replay a captured shortcut. */}
+  try{if(pending)receipt=await pending;}catch{/* Never replay a captured shortcut. */}
   if(!sameAssistantMenu(menu))return false;
   menu.busy=false;const observed=receipt?.editor;
   if(receipt?.outcome==="confirmed"&&operation==="open"&&observed&&typeof observed.token==="string"&&observed.token!==token&&observed.token.length>0&&observed.token.length<=256&&observed.label===option!.label&&
@@ -2658,8 +2663,9 @@ async function invokeAssistantShortcut(menu:AssistantNativeMenuState,operation:A
     if(fresh){menu.menu=fresh;menu.notice="";renderAssistantMenu(true);renderAssistantPresentation();return false;}
     forgetAssistantMenu(restoreFocus,true);invalidateAssistantPresentation(true);return true;
   }
-  if(editor){editor.failed=true;editor.token="";menu.notice="The keyboard shortcut change could not be verified. No key was sent again.";renderAssistantMenu(true);renderAssistantPresentation();return false;}
-  menu.notice="The keyboard shortcut editor could not be opened.";return recoverAssistantAccountText(menu,restoreFocus);
+  const diagnostic=typeof receipt.reason==="string"&&receipt.reason.length<=100&&/^(?:account-shortcut-|shortcut-)[a-z0-9:-]+$/u.test(receipt.reason)?receipt.reason:"";
+  if(editor){editor.failed=true;editor.token="";menu.notice="The keyboard shortcut change could not be verified. No key was sent again."+(diagnostic?` (${diagnostic})`:"");renderAssistantMenu(true);renderAssistantPresentation();return false;}
+  menu.accountRecoveryNotice="The keyboard shortcut editor could not be opened."+(diagnostic?` (${diagnostic})`:"");return recoverAssistantAccountText(menu,restoreFocus);
 }
 function modelImprovementItem(item:AssistantNativeMenuItem){
   return item.id==="model-improvement"&&item.label==="Improve the model for everyone"&&item.kind==="choice"&&item.control==="privacy-switch"&&typeof item.selected==="boolean"&&!item.disabled;

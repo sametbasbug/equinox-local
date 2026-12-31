@@ -1833,7 +1833,7 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut",async(event,value:unkn
     if(!compatible())return refuse("account-shortcut-selection-changed");
     delete settings.textTarget;delete settings.privacyTarget;delete settings.shortcutTarget;delete settings.shortcutEditor;
     const result=await settings.adapter.actShortcut(operation as "open"|"apply"|"cancel",token,typeof fieldId==="string"?fieldId:undefined,validChord(chord)?chord:undefined,compatible).catch(():AssistantAccountShortcutReceipt=>({outcome:"uncertain",reason:"account-shortcut-unavailable"}));
-    if(!compatible()){if(accountSettingsView===settings)closeAccountSettingsView();return{outcome:"uncertain",reason:"account-shortcut-selection-changed"} as AssistantAccountShortcutReceipt;}
+    if(!compatible()){if(accountSettingsView===settings)closeAccountSettingsView();return{outcome:"uncertain",reason:`account-shortcut-selection-changed-${settings.closeCause??"owner"}`} as AssistantAccountShortcutReceipt;}
     if(result.outcome==="confirmed"&&operation==="open"&&result.editor&&bounded(result.editor.token,256)&&result.editor.token!==token&&result.editor.label===target?.label&&bounded(result.editor.label,100)&&(result.editor.current===undefined||bounded(result.editor.current,256))){
       settings.shortcutEditor={token:result.editor.token,label:result.editor.label};
       return{outcome:"confirmed",editor:{token:result.editor.token,label:result.editor.label,...(result.editor.current?{current:result.editor.current}:{})}} as AssistantAccountShortcutReceipt;
@@ -1842,7 +1842,7 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut",async(event,value:unkn
       if(result.menu)accountSettingTargets(settings,result);else closeAccountSettingsView();
       return{outcome:"confirmed",...(result.menu?{menu:result.menu}:{})} as AssistantAccountShortcutReceipt;
     }
-    closeAccountSettingsView();return{outcome:result.outcome==="refused"?"refused":"uncertain",reason:"account-shortcut-unverified"} as AssistantAccountShortcutReceipt;
+    closeAccountSettingsView();return{outcome:result.outcome==="refused"?"refused":"uncertain",reason:typeof result.reason==="string"&&result.reason.length<=100&&/^shortcut-[a-z0-9:-]+$/u.test(result.reason)?result.reason:"account-shortcut-unverified"} as AssistantAccountShortcutReceipt;
   },refuse("composer_busy"));}
   finally{if(assistantHumanActionId===tabIdNow)assistantHumanActionId=null;}
 });

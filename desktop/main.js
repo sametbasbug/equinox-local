@@ -2415,7 +2415,7 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut", async (event, value) 
             if (!compatible()) {
                 if (accountSettingsView === settings)
                     closeAccountSettingsView();
-                return { outcome: "uncertain", reason: "account-shortcut-selection-changed" };
+                return { outcome: "uncertain", reason: `account-shortcut-selection-changed-${settings.closeCause ?? "owner"}` };
             }
             if (result.outcome === "confirmed" && operation === "open" && result.editor && bounded(result.editor.token, 256) && result.editor.token !== token && result.editor.label === target?.label && bounded(result.editor.label, 100) && (result.editor.current === undefined || bounded(result.editor.current, 256))) {
                 settings.shortcutEditor = { token: result.editor.token, label: result.editor.label };
@@ -2429,7 +2429,7 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut", async (event, value) 
                 return { outcome: "confirmed", ...(result.menu ? { menu: result.menu } : {}) };
             }
             closeAccountSettingsView();
-            return { outcome: result.outcome === "refused" ? "refused" : "uncertain", reason: "account-shortcut-unverified" };
+            return { outcome: result.outcome === "refused" ? "refused" : "uncertain", reason: typeof result.reason === "string" && result.reason.length <= 100 && /^shortcut-[a-z0-9:-]+$/u.test(result.reason) ? result.reason : "account-shortcut-unverified" };
         }, refuse("composer_busy"));
     }
     finally {

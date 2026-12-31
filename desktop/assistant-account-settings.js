@@ -3356,13 +3356,40 @@ function pageSettings(input) {
         const item = catalog.items.find(x => x.row.id === grant.rowId && x.name === grant.label);
         if (!item)
             return waiting("shortcut-row-unverified");
-        const capture = shown(item.row, 'input[data-codex-shortcut-capture]').filter((n) => n instanceof HTMLInputElement && n.type === "text" && n.readOnly && !n.disabled && !n.form && n.getAttribute("aria-disabled") !== "true" && [`Shortcut for ${item.name}`, `Keyboard shortcut for ${item.name}`, `Set shortcut for ${item.name}`, `${item.name} için kısayol`, `${item.name} için klavye kısayolu`, `${item.name} için kısayol ayarla`, `${item.name} için kısayol kaydı`].includes(n.getAttribute("aria-label") || "") && !n.closest('a,[role="link"],form'));
-        const cancel = shortcutButton(item.row, item.name, "cancel");
-        const soleEditor = capture.length === 1 && Boolean(cancel) && shown(item.row, 'button,[role="button"]').every(node => node === cancel) &&
-            shown(item.row, 'input,textarea,select,[contenteditable],[role="textbox"]').length === 1 && document.querySelectorAll('input[data-codex-shortcut-capture]').length === 1;
+        const captureNames = [`Shortcut for ${item.name}`, `Keyboard shortcut for ${item.name}`, `Set shortcut for ${item.name}`, `Record shortcut for ${item.name}`, `Record keyboard shortcut for ${item.name}`, `Shortcut recording for ${item.name}`, `Shortcut capture for ${item.name}`, `${item.name} shortcut recording`, `${item.name} için kısayol`, `${item.name} için klavye kısayolu`, `${item.name} için kısayol ayarla`, `${item.name} için kısayol kaydı`];
+        const readCapture = () => {
+            const raw = shown(item.row, 'input[data-codex-shortcut-capture]');
+            const physical = raw.filter((n) => n instanceof HTMLInputElement && n.type === "text" && n.readOnly && !n.disabled && !n.form && n.getAttribute("aria-disabled") !== "true" && !n.closest('a,[role="link"],form'));
+            const capture = physical.filter(n => captureNames.includes(n.getAttribute("aria-label") || "") && !n.hasAttribute("aria-labelledby") && !n.hasAttribute("title"));
+            const cancel = shortcutButton(item.row, item.name, "cancel");
+            const buttons = shown(item.row, 'button,[role="button"]'), fields = shown(item.row, 'input,textarea,select,[contenteditable],[role="textbox"]');
+            const global = document.querySelectorAll('input[data-codex-shortcut-capture]').length;
+            const soleEditor = capture.length === 1 && Boolean(cancel) && buttons.length === 1 && buttons[0] === cancel && fields.length === 1 && fields[0] === capture[0] && global === 1;
+            const gate = `shortcut-editor-unverified-${Math.min(raw.length, 99)}-${Math.min(physical.length, 99)}-${Math.min(capture.length, 99)}-${Number(Boolean(cancel))}-${Math.min(buttons.length, 99)}-${Math.min(fields.length, 99)}-${Math.min(global, 99)}-${Number(document.activeElement === capture[0])}`;
+            return { capture, cancel, soleEditor, gate };
+        };
+        let proof = readCapture();
+        let { capture, cancel, soleEditor } = proof;
         if (input.operation === "shortcut-read") {
-            if (grant.phase !== "opening" || !soleEditor || !cancel || document.activeElement !== capture[0])
-                return waiting("shortcut-editor-unverified");
+            if (grant.phase !== "opening" || !soleEditor || !cancel)
+                return waiting(proof.gate);
+            if (document.activeElement !== capture[0] && !grant.focusAttempted) {
+                const exact = capture[0], exactCancel = cancel;
+                // Focus is local, not a key event or preference mutation. The
+                // hidden view can leave the exact owned capture unfocused after
+                // the Edit trigger. Attempt once and re-prove after handlers.
+                grant.focusAttempted = true;
+                exact.focus({ preventScroll: true });
+                if (Date.now() >= input.expiresAt || Date.now() >= grant.expires || location.href !== route || !item.row.isConnected || item.row.id !== grant.rowId ||
+                    shown(item.row, 'h3,[role="heading"][aria-level="3"]').filter(n => display(n) === grant.label).length !== 1)
+                    return refuse("shortcut-editor-stale");
+                proof = readCapture();
+                ({ capture, cancel, soleEditor } = proof);
+                if (!soleEditor || capture[0] !== exact || cancel !== exactCancel)
+                    return refuse("shortcut-editor-stale");
+            }
+            if (document.activeElement !== capture[0])
+                return waiting(proof.gate);
             grant.phase = "editing";
             grant.row = item.row;
             grant.input = capture[0];
@@ -4967,17 +4994,31 @@ export function createAssistantAccountSettings(contents, petContext) {
         shortcutEditor = null;
         busy = true;
         const deadline = Date.now() + 5500, route = prior?.view.route ?? editor?.route, document = prior?.view.document ?? editor?.document;
+        let machineReason = "not-observed";
         const compatible = () => Boolean(route && document && alive() && stillSelected() && Date.now() < deadline && canonicalSettingsRoute(contents.getURL()) === route && !contents.isLoadingMainFrame());
         async function call(request) {
-            if (!compatible())
+            if (!compatible()) {
+                machineReason = "owner-or-route-changed";
                 return null;
+            }
             const expiresAt = Math.min(deadline, Date.now() + 1200);
             let timer;
             try {
                 const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004, [{ code: `(${pageSettings.toString()})(${JSON.stringify({ ...request, owner, nonce: randomUUID(), route, document, mode: "section", expiresAt })})` }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
-                return compatible() && result && typeof result.status === "string" ? result : null;
+                if (!compatible()) {
+                    machineReason = "owner-or-route-changed";
+                    return null;
+                }
+                if (!result || typeof result.status !== "string") {
+                    machineReason = "isolated-operation-timeout";
+                    return null;
+                }
+                const receipt = result;
+                machineReason = receipt.status === "refused" || receipt.status === "waiting" ? receipt.reason : receipt.status;
+                return receipt;
             }
             catch {
+                machineReason = "isolated-context-unavailable";
                 return null;
             }
             finally {
@@ -4997,7 +5038,7 @@ export function createAssistantAccountSettings(contents, petContext) {
             if (operation === "open" && prior) {
                 const next = randomUUID(), r = await call({ operation: "shortcut-open", shortcut: next, id: id, fingerprint: prior.view.fingerprint });
                 if (r?.status !== "shortcut-opened")
-                    return menu("refused", "shortcut-unverified");
+                    return menu("refused", `shortcut-open-unverified:${machineReason}`);
                 while (compatible()) {
                     const read = await call({ operation: "shortcut-read", shortcut: next });
                     if (read?.status === "shortcut-editor") {
@@ -5008,13 +5049,13 @@ export function createAssistantAccountSettings(contents, petContext) {
                         break;
                     await sleep(120);
                 }
-                return uncertain("shortcut-editor-unconfirmed");
+                return uncertain(`shortcut-editor-unconfirmed:${machineReason}`);
             }
             if (!editor)
                 return refuse("shortcut-stale");
             const sent = await call(operation === "apply" ? { operation: "shortcut-apply", shortcut: editor.token, chord: chord } : { operation: "shortcut-cancel", shortcut: editor.token });
             if (sent?.status !== (operation === "apply" ? "shortcut-applied" : "shortcut-cancelled"))
-                return uncertain("shortcut-action-unconfirmed");
+                return uncertain(`shortcut-action-unconfirmed:${machineReason}`);
             while (compatible()) {
                 const read = await call({ operation: operation === "apply" ? "shortcut-verify" : "shortcut-return", shortcut: editor.token });
                 if (read?.status === (operation === "apply" ? "shortcut-verified" : "shortcut-cancelled"))
@@ -5023,7 +5064,7 @@ export function createAssistantAccountSettings(contents, petContext) {
                     break;
                 await sleep(120);
             }
-            return uncertain("shortcut-action-unconfirmed");
+            return uncertain(`shortcut-action-unconfirmed:${machineReason}`);
         }
         finally {
             busy = false;
