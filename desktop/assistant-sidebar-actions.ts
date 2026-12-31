@@ -218,7 +218,50 @@ function sidebarOperation(input:Input):Probe{
     if(choices.has("pin")&&choices.has("unpin"))return null;
     return {items,choices};
   };
-  const groupOf=(row:Row)=>{const container=row.row.closest('[data-sidebar-nav-list]')??row.row.parentElement;if(!container)return "";const heading=shown(container,'[role="heading"],h2,h3').filter(n=>!n.closest('[data-sidebar-archive-chatgpt-id]'));const previous=container.previousElementSibling;const labels=heading.map(label);if(previous&&visible(previous)&&previous.matches('[role="heading"],h2,h3'))labels.push(label(previous));const found=labels.filter(v=>/^(?:Pinned|Pinned chats|Sabitlenenler|Sabitlenmiş sohbetler|Recent|Recent chats|Son sohbetler|Sohbetler)$/iu.test(v));return found.length===1?found[0]!:"";};
+  // Actual provider history uses H2 disclosure buttons and a sibling
+  // aria-hidden section under the same physical wrapper. A chat under a
+  // pinned project is NOT itself evidence of a pinned chat.
+  type HistoryGroup="pinned"|"recent"|"projects";
+  const category=(name:string):HistoryGroup|null=>{
+    if(/^(?:Pinned|Pinned chats|Sabitlenenler|Sabitlenmiş sohbetler|Sabitlenen sohbetler)$/iu.test(name))return "pinned";
+    if(/^(?:Recent|Recents|Recent chats|Chats|Your chats|Yakın zamanlılar|Son sohbetler|Sohbetler|Sohbetleriniz)$/iu.test(name))return "recent";
+    if(/^(?:Projects|Projeler)$/iu.test(name))return "projects";
+    return null;
+  };
+  const historySections=()=>{
+    const nav=historyNav(),sections:Array<{kind:HistoryGroup;content:Element;expanded:boolean}>=[];
+    if(!nav)return sections;
+    const headings=shown(nav,"h2").filter(heading=>!heading.closest('[data-sidebar-archive-chatgpt-id],[data-sidebar-project-container-id]'));
+    if(headings.length>48)return sections;
+    for(const heading of headings){
+      const name=label(heading),kind=category(name);if(!kind||headings.filter(node=>category(label(node))===kind).length!==1)continue;
+      const inside=shown(heading,'button[aria-expanded]'),button=heading.closest('button[aria-expanded]')??(inside.length===1?inside[0]:null);
+      if(!(button instanceof HTMLButtonElement)||!["true","false"].includes(button.getAttribute("aria-expanded")??"")||
+        label(button)!==name||[button.getAttribute("aria-label"),button.getAttribute("title")].filter(value=>Boolean(value?.trim())).some(value=>tidy(value!)!==name))continue;
+      const expanded=button.getAttribute("aria-expanded")==="true";
+      let content:Element|null=null;
+      for(let owner=heading.parentElement,depth=0;owner&&owner!==nav&&depth<6;owner=owner.parentElement,depth++){
+        if(headings.filter(candidate=>owner!.contains(candidate)&&category(label(candidate))!==null).length!==1)break;
+        const headingChild=Array.from(owner.children).find(child=>child===heading||child.contains(heading));
+        const candidates=Array.from(owner.children).filter(child=>child!==headingChild&&child.matches('div[aria-hidden]'));
+        if(candidates.length===1){content=candidates[0]!;break;}
+        if(candidates.length>1)break;
+      }
+      if(!content||content.getAttribute("aria-hidden")!==(expanded?"false":"true"))continue;
+      sections.push({kind,content,expanded});
+    }
+    return sections;
+  };
+  const groupOf=(row:Row)=>{
+    if(row.row.closest('[data-sidebar-project-container-id]'))return "";
+    const owners=historySections().filter(section=>section.expanded&&section.content.contains(row.row));
+    return owners.length===1?owners[0]!.kind:"";
+  };
+  const pinEligible=(state:State,action:AssistantSidebarAction)=>{
+    if(action!=="pin"&&action!=="unpin")return true;
+    const row=current(state),source=action==="pin"?"recent":"pinned",destination=action==="pin"?"pinned":"recent";
+    return Boolean(row&&state.group===source&&groupOf(row)===source&&historySections().some(section=>section.kind===destination&&section.expanded));
+  };
   if(input.op==="open"){
     if(world.__equinoxNativeSidebarAction||popups().length)return no("sidebar-popup-conflict");
     const candidates=rows();if(candidates.length!==1)return no(candidates.length>1?"sidebar-row-identity":rowFailure);const row=candidates[0]!;
@@ -270,7 +313,10 @@ function sidebarOperation(input:Input):Probe{
       if(!exactInput(state.text))return no("sidebar-rename-changed");
       state.renameSaved=true;field.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));return {status:"dispatched"};
     }
-    if((state.dispatched==="pin"||state.dispatched==="unpin")&&candidates.length===1&&popups().length===0){const group=groupOf(candidates[0]!);const pinned=/^(?:Pinned|Pinned chats|Sabitlenenler|Sabitlenmiş sohbetler)$/iu.test(group);const wasPinned=/^(?:Pinned|Pinned chats|Sabitlenenler|Sabitlenmiş sohbetler)$/iu.test(state.group??"");if(group&&state.group&&pinned!==wasPinned&&pinned===(state.dispatched==="pin")){delete world.__equinoxNativeSidebarAction;return {status:"confirmed"};}}
+    if((state.dispatched==="pin"||state.dispatched==="unpin")&&candidates.length===1&&popups().length===0){
+      const group=groupOf(candidates[0]!),source=state.dispatched==="pin"?"recent":"pinned",destination=state.dispatched==="pin"?"pinned":"recent";
+      if(state.group===source&&group===destination&&label(candidates[0]!.anchor)===state.baseline){delete world.__equinoxNativeSidebarAction;return {status:"confirmed"};}
+    }
     return {status:"waiting"};
   }
   if(state.dispatched)return no("sidebar-action-pending");
@@ -295,6 +341,7 @@ function sidebarOperation(input:Input):Probe{
   }
   if(state.submenuTrigger)return no("sidebar-submenu-active");
   const parsed=parse(found);if(!parsed)return no("sidebar-menu-shape");
+  for(const item of parsed.items)if((item.id==="pin"||item.id==="unpin")&&!pinEligible(state,item.id)){item.disabled=true;parsed.choices.delete(item.id);}
   if(input.op==="read"){state.choices=parsed.choices;return {status:"open",items:parsed.items,document:state.document};}
   if(input.op!=="act"||!input.action||!state.choices)return no("sidebar-action-unadmitted");
   const action=input.action,node=parsed.choices.get(action);
