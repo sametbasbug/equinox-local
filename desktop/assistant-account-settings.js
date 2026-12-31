@@ -581,6 +581,113 @@ function pageSettings(input) {
         "voice-account-dictionary": { name: "Dictionary", kind: "dialog", mutable: false },
         "voice-read-aloud-model": { name: "Read aloud model", kind: "menu", mutable: true },
     };
+    const voiceMeaning = (node, entry, id) => {
+        // An ID and role are not sufficient authority: the actual visible or
+        // associated label must name the preference, and every direct label
+        // channel must agree. Never interpret activation text as a value.
+        const names = {
+            "voice-language": ["Language", "Spoken language", "Dil", "Konuşma dili"],
+            "voice-live-transcription": ["Always show live transcription", "Canlı transkripsiyonu her zaman göster"],
+            "voice-read-aloud-model": ["Read aloud model", "Sesli okuma modeli"],
+        };
+        const fields = names[id];
+        if (!fields)
+            return null;
+        const isField = (text) => fields.some(name => equal(text, name));
+        const raw = node.innerText || "", rendered = normalize(raw), lines = raw.split(/\n/u).map(normalize).filter(Boolean);
+        const acceptable = (text) => Boolean(bounded(text) && safeOption(text) && safeVoiceOption(text));
+        const isSwitch = id === "voice-live-transcription";
+        let current = "", positive = false;
+        if (isSwitch) {
+            if (rendered) {
+                if (!isField(rendered))
+                    return null;
+                positive = true;
+            }
+        }
+        else if (lines.length === 2 && isField(lines[0])) {
+            current = lines[1];
+            positive = true;
+        }
+        else {
+            // A menu may render its field label and current value inline or
+            // render only the current value, in which case explicit row label
+            // evidence is still mandatory.
+            const prefix = fields.find(name => rendered.toLowerCase().startsWith(name.toLowerCase() + " "));
+            if (prefix) {
+                current = rendered.slice(prefix.length + 1);
+                positive = true;
+            }
+            else if (!isField(rendered))
+                current = rendered;
+            else
+                positive = true;
+            if (!acceptable(current))
+                return null;
+        }
+        if (!isSwitch && !acceptable(current))
+            return null;
+        const agree = (rawLabel) => {
+            const value = normalize(rawLabel);
+            if (isField(value)) {
+                positive = true;
+                return true;
+            }
+            if (!acceptable(value))
+                return false;
+            if (!isSwitch && equal(value, current))
+                return true;
+            if (!isSwitch && fields.some(name => equal(value, name + " " + current))) {
+                positive = true;
+                return true;
+            }
+            return false;
+        };
+        for (const attribute of ["aria-label", "title"]) {
+            const actual = node.getAttribute(attribute);
+            if (actual !== null && !agree(actual))
+                return null;
+        }
+        const referenced = node.getAttribute("aria-labelledby");
+        if (referenced !== null) {
+            const ids = referenced.split(/\s+/u).filter(Boolean);
+            if (!ids.length || ids.length > 4 || new Set(ids).size !== ids.length)
+                return null;
+            const texts = [];
+            for (const ref of ids) {
+                const matches = document.querySelectorAll('#' + CSS.escape(ref));
+                const label = matches[0];
+                if (matches.length !== 1 || !label || !entry.contains(label) || !visible(label))
+                    return null;
+                const value = display(label);
+                if (!agree(value))
+                    return null;
+                texts.push(value);
+            }
+            if (!agree(texts.join(" ")))
+                return null;
+        }
+        if (node instanceof HTMLInputElement) {
+            for (const label of Array.from(node.labels ?? [])) {
+                if (!entry.contains(label) || !visible(label) || !agree(display(label)))
+                    return null;
+            }
+        }
+        // A uniquely owned ordinary row may show a separate visible field
+        // label next to a menu whose own text is solely its current value.
+        const otherControls = shown(entry, 'button,[role="button"],[role="switch"],input,select,[role="combobox"]').filter(n => n !== node && !node.contains(n) && !n.contains(node));
+        if (!otherControls.length) {
+            const separate = shown(entry, 'label,[data-setting-label],h2,h3,p,span,div').filter(n => !n.contains(node) && !node.contains(n));
+            for (const n of separate) {
+                const value = display(n);
+                if (isField(value))
+                    positive = true;
+                else if (fields.some(field => equal(value, field + " " + current)) && current)
+                    positive = true;
+            }
+        }
+        return positive ? { current } : null;
+    };
     const voiceOwner = (node, scope = region) => {
         if (category !== "Voice" || route !== "https://chatgpt.com/settings/voice" || !outsideNav(node) || !visible(node))
             return null;
@@ -595,7 +702,7 @@ function pageSettings(input) {
         if (candidates.length !== 1 || candidates[0] !== node ||
             !localAction(node) || node.closest('[data-settings-search-entry]') !== entry)
             return null;
-        return { id, spec, entry };
+        return { id, spec, entry, meaning: spec.mutable ? voiceMeaning(node, entry, id) : null };
     };
     const fieldLabel = (node, scope = region) => {
         const owned = voiceOwner(node, scope);
@@ -636,6 +743,8 @@ function pageSettings(input) {
             const state = node.getAttribute("aria-checked");
             return state === "true" || state === "false" ? state : "";
         }
+        if (voice?.spec.kind === "menu" && voice.meaning?.current)
+            return voice.meaning.current;
         if (voice?.id === "voice-read-aloud-model") {
             const lines = (node.innerText || "").split(/\n/u).map(x => bounded(x)).filter(Boolean);
             if (lines.length === 2 && /^(?:Read aloud model|Sesli okuma modeli)$/iu.test(lines[0]) && safeOption(lines[1]))
@@ -666,17 +775,7 @@ function pageSettings(input) {
         if (category !== "Voice")
             return true;
         const owner = voiceOwner(node);
-        if (owner)
-            return owner.spec.mutable && owner.spec.kind === "menu" && owner.spec.name === name && Boolean(controlValue(node, name)) && safeVoiceOption(controlValue(node, name));
-        // Preserve the pre-existing language-only compatibility; never use
-        // name recognition to admit another voice control or popup.
-        if (!/^(?:Language|Dil)$/iu.test(name))
-            return false;
-        const kind = node.getAttribute("aria-haspopup"), value = controlValue(node, name);
-        // Only proven preference list/menu triggers, never anonymous dialog,
-        // start/play/preview controls or a direct voice action.
-        const ordinary = /^(?:Language|Intelligence)$/iu.test(name);
-        return (ordinary || kind === "listbox" || kind === "menu" || node.getAttribute("role") === "combobox" && (!kind || kind === "listbox")) && Boolean(value) && safeVoiceOption(value);
+        return Boolean(owner && owner.spec.mutable && owner.meaning && owner.spec.kind === "menu" && owner.spec.name === name && owner.meaning.current);
     };
     const rawControlSelector = controlSelector + ',button,[role="button"],a[href][aria-haspopup]';
     const controlsIn = (scope) => {
@@ -822,7 +921,10 @@ function pageSettings(input) {
                 radio.closest('form,[inert],[hidden],[aria-hidden="true"]'))
                 return null;
             const labels = Array.from(radio.labels ?? []);
-            if (labels.length !== 2 || labels.some(n => !group.contains(n) || n.control !== radio))
+            const actionable = 'button,a,area,[href],[target],form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable],[tabindex]';
+            if (radio.parentElement?.closest(actionable))
+                return null;
+            if (labels.length !== 2 || labels.some(n => !group.contains(n) || n.control !== radio || n.matches(actionable) || n.hasAttribute("role") || n.parentElement?.closest(actionable)))
                 return null;
             const namedLabels = labels.filter(visible).map(n => ({ node: n, name: display(n), raw: normalize(n.innerText || "") }));
             if (namedLabels.some(x => x.raw && !safeOption(x.name)))
@@ -834,8 +936,7 @@ function pageSettings(input) {
             if (!named)
                 return null;
             const target = named.node;
-            if (target.closest('a,form,[role="link"],[href],[target]') ||
-                Array.from(target.querySelectorAll('button,a,input,select,textarea,[role="button"],[role="link"],[contenteditable]')).some(n => n !== radio))
+            if (Array.from(target.querySelectorAll(actionable + ',input,select,textarea')).some(n => n !== radio))
                 return null;
             rows.push({ radio, target, name: named.name, selected: radio.checked, disabled: disabled(group) || disabled(radio) || radio.matches(":disabled") || disabled(target) });
         }
@@ -1978,7 +2079,7 @@ function pageSettings(input) {
                     }
                     const value = controlValue(node, name);
                     const voice = voiceOwner(node, region);
-                    if (category === "Voice" && voice && !voice.spec.mutable) {
+                    if (category === "Voice" && voice && (!voice.spec.mutable || !voice.meaning)) {
                         partial = true;
                         if (voice.spec.kind === "switch") {
                             if (value !== "true" && value !== "false")
@@ -1995,7 +2096,7 @@ function pageSettings(input) {
                             partial = true;
                             continue;
                         }
-                        if (category === "Voice" && voice?.id !== "voice-live-transcription") {
+                        if (category === "Voice" && (voice?.id !== "voice-live-transcription" || !voice.meaning)) {
                             const checked = node instanceof HTMLInputElement && node.type === "checkbox" && !node.indeterminate ? String(node.checked) : node.getAttribute("aria-checked");
                             if (checked !== "true" && checked !== "false") {
                                 partial = true;
@@ -2376,7 +2477,7 @@ function pageSettings(input) {
             node.click();
         return { status: "dispatched", action: "pet-select", label: row.item.label, before, expected: row.item.label };
     }
-    if (row.action === "toggle" && !popup && category === "Voice" && voiceOwner(node)?.id === "voice-live-transcription") {
+    if (row.action === "toggle" && !popup && category === "Voice" && voiceOwner(node)?.id === "voice-live-transcription" && voiceOwner(node)?.meaning) {
         const before = controlValue(node, row.item.label);
         if ((before !== "true" && before !== "false") || row.value !== (before === "true" ? "false" : "true") || !localAction(node))
             return refuse("control-unavailable");
@@ -2427,12 +2528,14 @@ function pageSettings(input) {
         return { status: "dispatched", action: "option", label: row.item.label, before, expected };
     }
     const focusOption = (node, popup, field, fieldName, row) => {
+        if (category === "Voice" && !voicePreferencePopup(field, fieldName))
+            return false;
         const beforePresentation = optionPresentation(node, fieldName), beforeLabel = beforePresentation.name, beforeValue = controlValue(field, fieldName), before = popupOptionState(node, popup, beforeLabel, beforeValue);
         if (beforeLabel !== row.item.label || beforePresentation.detail !== row.item.detail || !safeChoice(beforeLabel) || before.selected !== row.item.selected || before.check !== (row.action === "check-option"))
             return false;
         const beforeSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
         node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || languageDisabled(node, fieldName) || popupFor(field) !== popup || !popup.contains(node))
+        if (!localAction(node) || !visible(node) || languageDisabled(node, fieldName) || popupFor(field) !== popup || !popup.contains(node) || category === "Voice" && !voicePreferencePopup(field, fieldName))
             return false;
         const afterPresentation = optionPresentation(node, fieldName), afterLabel = afterPresentation.name, afterValue = controlValue(field, fieldName), after = popupOptionState(node, popup, afterLabel, afterValue);
         const afterSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
