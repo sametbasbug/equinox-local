@@ -53,11 +53,11 @@ type HintObservation={document:string;route:string;node:HTMLElement;composer:HTM
 type HintRemoval={document:string;route:string;node:HTMLElement;composer:HTMLElement;nonce:string};
 type HintInsertion={owner:OwnedHint;text:string;baselineVisible:string;baselinePlain:string};
 type NativeMenuRow={item:AssistantNativeMenuItem;node:HTMLElement;value?:number;destination?:string;hrefIdentity?:string;newTabTarget?:boolean;removeMode?:string;attachment?:boolean};
-type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerEvent?:"click"|"pointerdown";triggerForm?:Element;triggerComposer?:Element;attachmentInput?:HTMLInputElement;attachmentDiagnostic?:string;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string;hint?:KnownHint}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyVerifiedQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string;hrefIdentity?:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
+type NativeMenuWorld={route:string;session:string;kind:AssistantNativeMenuKind;anchor:HTMLElement;triggerIdentity:string;triggerEvent?:"click"|"pointerdown";triggerForm?:Element;triggerComposer?:Element;attachmentInput?:HTMLInputElement;attachmentInputs?:HTMLInputElement[];attachmentDiagnostic?:string;triggerRetried?:boolean;ownedPopup?:HTMLElement;toolIntent?:string;activeModes?:string[];removals?:Array<{mode:string;node:HTMLElement;label:string;hint?:KnownHint}>;removeIntent?:{mode:string;id:string};removedMode?:string;historyPopup?:HTMLElement;historyQuery?:string;historyVerifiedQuery?:string;historyBefore?:Array<{node:HTMLElement;destination:string;hrefIdentity?:string}>;last?:{fingerprint:string;rows:NativeMenuRow[];popup:HTMLElement}};
 type NativeAttachmentInput={operation:"admit"|"check"|"confirm"|"own"|"remove"|"remove-proof"|"finish-remove"|"insert"|"click";document:string;composerIdentity:string;files?:readonly AssistantAttachmentFile[];proofIdentity?:string;completionIdentity?:string;name?:string;text?:string};
 type NativeAttachmentEvidence={nodes:Element[];identity:string;names:string[]};
 type NativeAttachmentOwned={files:AssistantAttachmentFile[];nodes:Element[];identity:string};
-type NativeAttachmentWorld={document:string;route:string;identity:string;form:HTMLFormElement;composer:HTMLElement;input:HTMLInputElement;
+type NativeAttachmentWorld={document:string;route:string;identity:string;form:HTMLFormElement;composer:HTMLElement;input:HTMLInputElement;inputs:HTMLInputElement[];
   observed?:NativeAttachmentEvidence;owned?:NativeAttachmentOwned;
   removing?:{name:string;remaining:AssistantAttachmentFile[];remainingNodes:Element[];removed:Element;nonce:string};
   insertion?:{text:string;userIdentity:string|null;observationIdentity:string};clicked?:boolean};
@@ -914,15 +914,33 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const value=node.getAttribute("aria-label")??"";
     return value.startsWith(name+" ")&&/^(?:Remove|Remove file|Remove attachment|Kaldır|Dosyayı kaldır|Eki kaldır)$/iu.test(value.slice(name.length+1));
   };
+  // The established provider generic picker is exactly one multiple
+  // file input with no accept restriction. A composer may also own image,
+  // camera or other specialized inputs. They are never selected, and any
+  // foreign, ambiguous or occupied specialized input refuses ownership.
+  const attachmentFileInputs=(form:HTMLFormElement):{input:HTMLInputElement;inputs:HTMLInputElement[]}|null=>{
+    const nodes=all(document,'input[type="file"]');
+    if(!nodes.length||nodes.length>16||nodes.some(node=>!(node instanceof HTMLInputElement)||!node.isConnected||
+      !form.contains(node)||node.form!==form||node.files===null))return null;
+    const inputs=nodes as HTMLInputElement[];
+    // An explicitly empty accept is also generic for ambiguity detection,
+    // but only the established absent-accept selector may be dispatched.
+    const generic=inputs.filter(input=>input.multiple&&!input.getAttribute("accept"));
+    if(generic.length!==1)return null;
+    const input=generic[0]!;
+    if(input.hasAttribute("accept")||input.matches(":disabled")||inputs.some(other=>other!==input&&other.files!.length!==0))return null;
+    return{input,inputs};
+  };
+  const sameAttachmentInputs=(a:readonly HTMLInputElement[]|undefined,b:readonly HTMLInputElement[])=>Boolean(a&&a.length===b.length&&a.every((node,i)=>node===b[i]));
   const attachmentContext=(requireEmpty:boolean)=>{
     if(document.readyState==="loading"||modalReason()||shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-state="open"][data-side],[data-state="open"][data-align],[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]').length)return null;
     const forms=shown(document,'form[data-chatgpt-composer]'),sidebar=document.querySelector("#app-shell-sidebar");
     if(forms.length!==1||!(forms[0] instanceof HTMLFormElement)||forms[0].hasAttribute("data-logged-out")||
       !sidebar||!sidebar.querySelector('[data-sidebar-navigation-root],.sidebar-navigation'))return null;
     const form=forms[0],editors=shown(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
-    const inputs=all(form,'input[type="file"]');
-    if(editors.length!==1||!(editors[0] instanceof HTMLElement)||inputs.length!==1||!(inputs[0] instanceof HTMLInputElement))return null;
-    const composer=editors[0],fileInput=inputs[0];
+    const inputProof=attachmentFileInputs(form);
+    if(editors.length!==1||!(editors[0] instanceof HTMLElement)||!inputProof)return null;
+    const composer=editors[0],fileInput=inputProof.input,fileInputs=inputProof.inputs;
     if(!attachmentFormSafe(form)||!attachmentModesAbsent(form)||!form.contains(composer)||outsideEditor(form,composer)||(requireEmpty?!emptyEditor(composer):editorHasObjects(composer))||
       stopButtons(form)?.length!==0||!fileInput.isConnected||fileInput.form!==form||!fileInput.multiple||fileInput.hasAttribute("accept")||
       fileInput.matches(":disabled")||fileInput.files===null)return null;
@@ -931,7 +949,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const cards=boundedShown(form,'span[class*="group/composer-attachment"],img[alt]',64),buttons=boundedShown(form,'button[aria-label]',128);
     if(!cards||!buttons)return null;
     const uploadBusy=form.matches('[aria-busy="true"],[data-testid*="upload-progress"]')||Boolean(form.querySelector('[aria-busy="true"],[data-testid*="upload-progress"]'));
-    return {form,composer,fileInput,cards,buttons,uploadBusy};
+    return {form,composer,fileInput,fileInputs,cards,buttons,uploadBusy};
   };
   // This evidence-only diagnostic deliberately reports bounded counts and
   // boolean gates, never a path, file name/value, account text or raw DOM.
@@ -984,17 +1002,17 @@ function providerOperation(input:ProbeInput):ProbeResult {
     if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt||!request.composerIdentity)return result({status:"refused"});
     const context=attachmentContext(request.operation!=="click");
     if(!context)return result({status:"refused"});
-    const {form,composer,fileInput,uploadBusy}=context;
+    const {form,composer,fileInput,fileInputs,uploadBusy}=context;
     const empty=!form.querySelector(attachmentSelector+',img[alt]')&&fileInput.files!.length===0&&!uploadBusy;
     const prior=world.__equinoxAssistantNativeAttachment;
     if(request.operation==="admit"){
       const menu=world.__equinoxAssistantNativeMenu;
-      if(!empty||!menu||menu.kind!=="files"||menu.route!==originRoute||menu.activeModes?.length!==0||menu.triggerForm!==form||menu.triggerComposer!==composer||menu.attachmentInput!==fileInput)return result({status:"refused"});
-      world.__equinoxAssistantNativeAttachment={document:docNonce,route:originRoute,identity:request.composerIdentity,form,composer,input:fileInput};
+      if(!empty||!menu||menu.kind!=="files"||menu.route!==originRoute||menu.activeModes?.length!==0||menu.triggerForm!==form||menu.triggerComposer!==composer||menu.attachmentInput!==fileInput||!sameAttachmentInputs(menu.attachmentInputs,fileInputs))return result({status:"refused"});
+      world.__equinoxAssistantNativeAttachment={document:docNonce,route:originRoute,identity:request.composerIdentity,form,composer,input:fileInput,inputs:fileInputs};
       return result({status:"admitted",identity:request.composerIdentity});
     }
     const exactOwner=(current:AttachmentContext|null)=>Boolean(current&&prior&&prior.document===docNonce&&prior.route===originRoute&&prior.identity===request.composerIdentity&&
-      prior.form===current.form&&prior.composer===current.composer&&prior.input===current.fileInput);
+      prior.form===current.form&&prior.composer===current.composer&&prior.input===current.fileInput&&sameAttachmentInputs(prior.inputs,current.fileInputs));
     if(!prior||!exactOwner(context))return result({status:"refused"});
     if(request.operation==="check")return result(empty&&!prior.owned&&!prior.removing&&!prior.clicked?{status:"admitted",identity:prior.identity}:{status:"refused"});
     const files=request.files,removalProof=request.operation==="remove-proof"||request.operation==="finish-remove";
@@ -1379,7 +1397,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         !form.querySelector(attachmentSelector+',img[alt]')&&attachContext.fileInput.files?.length===0?attachContext.fileInput:null;
       const attachmentDiagnostic=request.kind==="files"?attachmentGateDiagnostic(form,editors[0]!,sidebar,owner.scope,Boolean(request.allowAttachment),Boolean(attachmentInput)):undefined;
       const state:NativeMenuWorld={route:originRoute,session:request.session,kind:request.kind,anchor,triggerIdentity:triggerIdentity(anchor),
-        triggerEvent:clickTrigger?"click":"pointerdown",...(request.kind==="files"?{triggerForm:form,triggerComposer:editors[0],...(attachmentInput?{attachmentInput}:{}),...(attachmentDiagnostic?{attachmentDiagnostic}:{}),activeModes,removals}:{})};
+        triggerEvent:clickTrigger?"click":"pointerdown",...(request.kind==="files"?{triggerForm:form,triggerComposer:editors[0],...(attachmentInput&&attachContext?{attachmentInput,attachmentInputs:attachContext.fileInputs}:{}),...(attachmentDiagnostic?{attachmentDiagnostic}:{}),activeModes,removals}:{})};
       world.__equinoxAssistantNativeMenu=state;
       if(clickTrigger)anchor.click();
       else anchor.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,buttons:1,bubbles:true,cancelable:true}));
@@ -1708,10 +1726,10 @@ function providerOperation(input:ProbeInput):ProbeResult {
         const mode=request.kind==="files"?toolModeName(name):"";
         const modeSelected=Boolean(mode&&(current.activeModes?.includes(mode)||node.getAttribute("aria-checked")==="true"||node.getAttribute("aria-pressed")==="true"||node.getAttribute("aria-selected")==="true"));
         const input=current.attachmentInput,form=current.triggerForm;
+        const inputProof=request.kind==="files"&&request.allowAttachment&&input&&form instanceof HTMLFormElement?attachmentFileInputs(form):null;
         const attachment=request.kind==="files"&&request.allowAttachment&&fileAdd.test(name)&&!isDisabled(node)&&Boolean(
-          input&&form instanceof HTMLFormElement&&form.isConnected&&current.triggerComposer?.isConnected&&input.isConnected&&input.form===form&&
-          all(form,'input[type="file"]').length===1&&all(form,'input[type="file"]')[0]===input&&input.multiple&&!input.hasAttribute("accept")&&
-          !input.matches(":disabled")&&input.files?.length===0&&!form.querySelector(attachmentSelector+',img[alt]'));
+          input&&form instanceof HTMLFormElement&&form.isConnected&&current.triggerComposer?.isConnected&&inputProof?.input===input&&
+          sameAttachmentInputs(current.attachmentInputs,inputProof.inputs)&&input.files?.length===0&&!form.querySelector(attachmentSelector+',img[alt]'));
         // The genuine menu row is available only after a current exact
         // pre-popup form/input proof and main-owned platform capability.
         const diagnostic=request.kind==="files"&&fileAdd.test(name)&&!attachment&&current.attachmentDiagnostic?

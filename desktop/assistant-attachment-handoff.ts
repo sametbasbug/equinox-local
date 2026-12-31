@@ -98,20 +98,27 @@ async function stageFiles(selected:readonly string[],staging:AssistantAttachment
 // Retain exact physical form/input identity in the private isolated world;
 // the only serialized data is a locally generated, expiring proof token.
 function ownerProof(token:string,capture:boolean):boolean{
-  const world=globalThis as typeof globalThis&{__equinoxAttachmentOwner?:{token:string;form:HTMLFormElement;input:HTMLInputElement}};
+  const world=globalThis as typeof globalThis&{__equinoxAttachmentOwner?:{token:string;form:HTMLFormElement;input:HTMLInputElement;inputs:HTMLInputElement[]}};
   if(location.origin!=="https://chatgpt.com"||!document.querySelector("#app-shell-sidebar")||
     document.querySelector("form[data-logged-out]"))return false;
   const forms=Array.from(document.querySelectorAll<HTMLFormElement>("form[data-chatgpt-composer]:not([data-logged-out])"))
     .filter(form=>form.isConnected&&form.getClientRects().length&&!form.closest('[hidden],[inert],[aria-hidden="true"]'));
   if(forms.length!==1)return false;
-  const form=forms[0]!,inputs=form.querySelectorAll<HTMLInputElement>('input[type="file"]');
-  if(inputs.length!==1)return false;
-  const input=inputs[0]!;
-  if(!input.isConnected||input.form!==form||!input.multiple||input.hasAttribute("accept")||
-    input.matches(":disabled")||input.files===null||input.files.length!==0)return false;
-  if(capture){world.__equinoxAttachmentOwner={token,form,input};return true;}
-  return world.__equinoxAttachmentOwner?.token===token&&world.__equinoxAttachmentOwner.form===form&&
-    world.__equinoxAttachmentOwner.input===input;
+  const form=forms[0]!,nodes=Array.from(document.querySelectorAll('input[type="file"]'));
+  // Independently mirror the adapter's exact form/descendant proof. Other
+  // specialized chooser inputs are allowed only when empty and never used
+  // by the fixed CDP selector. No generic/foreign fallback is possible.
+  if(!nodes.length||nodes.length>16||nodes.some(node=>!(node instanceof HTMLInputElement)||!node.isConnected||
+    !form.contains(node)||node.form!==form||node.files===null||node.files.length!==0))return false;
+  const inputs=nodes as HTMLInputElement[];
+  const generic=inputs.filter(input=>input.multiple&&!input.getAttribute("accept"));
+  if(generic.length!==1)return false;
+  const input=generic[0]!;
+  if(input.hasAttribute("accept")||input.matches(":disabled"))return false;
+  if(capture){world.__equinoxAttachmentOwner={token,form,input,inputs};return true;}
+  const owner=world.__equinoxAttachmentOwner;
+  return owner?.token===token&&owner.form===form&&owner.input===input&&
+    owner.inputs.length===inputs.length&&owner.inputs.every((node,i)=>node===inputs[i]);
 }
 
 export function createAssistantAttachmentHandoff(options:{
