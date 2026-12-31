@@ -679,6 +679,7 @@ let assistantDraftPanelOpen = false;
 let assistantRequiredReview = null;
 let assistantSignInBusy = false;
 let assistantSelectedTab = null;
+const assistantEphemeralTabs = new Set();
 let assistantProviderOpen = false, assistantProviderReason = "";
 let assistantProviderDetail = null;
 let assistantInitialHydration = null;
@@ -2396,7 +2397,7 @@ async function openNativeTemporary() {
 }
 function renderAssistantSidebar(snapshot) {
     const host = $("assistant-native-conversations"), search = ($("assistant-native-search").value || "").trim().toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US");
-    const current = assistantPresentationSnapshot?.tabId === assistantSelectedTab ? assistantPresentationSnapshot?.snapshot : undefined;
+    const current = assistantSelectedTab && assistantEphemeralTabs.has(assistantSelectedTab) ? undefined : assistantPresentationSnapshot?.tabId === assistantSelectedTab ? assistantPresentationSnapshot?.snapshot : undefined;
     const pendingHistory = assistantHistoryLoad?.tabId === assistantSelectedTab && (!current?.route || current.route === assistantHistoryLoad.route) && current?.reason !== "sign-in" ? assistantHistoryLoad : null;
     if (pendingHistory)
         snapshot = pendingHistory.previous;
@@ -3931,20 +3932,21 @@ function renderAssistantAttachment() {
 function renderAssistantPresentation() {
     if (!$("assistant-presentation"))
         return;
-    const value = assistantPresentationSnapshot, snapshot = value?.snapshot;
-    if (assistantWorkspaceDialog && (assistantWorkspaceDialog.tabId !== assistantSelectedTab || snapshot?.reason === "sign-in" || snapshot?.route && snapshot.route !== assistantWorkspaceDialog.route))
+    const privateTab = !!assistantSelectedTab && assistantEphemeralTabs.has(assistantSelectedTab);
+    const value = assistantPresentationSnapshot, snapshot = privateTab && value?.snapshot.ephemeral !== true ? undefined : value?.snapshot;
+    if (assistantWorkspaceDialog && (privateTab || assistantWorkspaceDialog.tabId !== assistantSelectedTab || snapshot?.reason === "sign-in" || snapshot?.route && snapshot.route !== assistantWorkspaceDialog.route))
         assistantWorkspaceDialog.dialog.close();
-    const display = snapshot?.ephemeral ? undefined : assistantDisplaySnapshot?.tabId === assistantSelectedTab ? assistantDisplaySnapshot.snapshot : assistantDisplayableSnapshot(snapshot) ? snapshot : undefined;
+    const display = privateTab || snapshot?.ephemeral ? undefined : assistantDisplaySnapshot?.tabId === assistantSelectedTab ? assistantDisplaySnapshot.snapshot : assistantDisplayableSnapshot(snapshot) ? snapshot : undefined;
     const uncertain = assistantSelectedTab ? assistantUncertain.get(assistantSelectedTab) : undefined;
     const ready = assistantReadySnapshot(snapshot), attachmentLocked = attachmentBlocksTab(assistantSelectedTab);
-    const ephemeral = snapshot?.ephemeral === true;
+    const ephemeral = privateTab || snapshot?.ephemeral === true;
     $("assistant-native-form").hidden = ephemeral;
     // Keep the app-owned sidebar and tab strip even during a special,
     // explicitly identified provider security or draft interaction.
     const nativeMain = $("assistant-native-layout").querySelector(".assistant-native-main");
     nativeMain.hidden = assistantProviderOpen;
     $("assistant-provider-panel").hidden = !assistantProviderOpen;
-    $("assistant-native-title").textContent = display?.title || snapshot?.title || localizeUiText("New chat");
+    $("assistant-native-title").textContent = ephemeral ? localizeUiText("Temporary chat") : display?.title || snapshot?.title || localizeUiText("New chat");
     const progress = assistantNativeAction ? (assistantNativeAction.kind === "temporary-open" ? "Opening temporary chat…" : assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : assistantNativeAction.kind === "history-more" ? "Loading more conversations…" : "Opening conversation…") :
         snapshot?.working ? "Agent is responding…" : assistantAwaitingRefresh;
     const unsupported = snapshot?.status === "provider" && !assistantProviderOpen;
@@ -5084,6 +5086,10 @@ function invalidateAssistantPresentation(keepDisplay = false) {
     scheduleAssistantPresentation(0);
 }
 function acceptAssistantPresentation(result, readinessOnly = false) {
+    if (result.snapshot.ephemeral === true)
+        rememberAssistantEphemeral(result.tabId);
+    if (assistantEphemeralTabs.has(result.tabId) && result.snapshot.ephemeral !== true)
+        return;
     if (assistantSidebarRowRefusal && (assistantSidebarRowRefusal.tabId !== result.tabId || result.snapshot.route !== null && assistantSidebarRowRefusal.route !== result.snapshot.route))
         assistantSidebarRowRefusal = null;
     const before = assistantPresentationSnapshot ?? assistantDisplaySnapshot;
@@ -5152,6 +5158,49 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
             setAssistantDraftKey(null);
     }
 }
+function rememberAssistantEphemeral(id) {
+    if (assistantEphemeralTabs.has(id))
+        return;
+    assistantEphemeralTabs.add(id);
+    if (assistantSelectedTab !== id)
+        return;
+    ++assistantPresentationEpoch;
+    assistantPresentationSnapshot = null;
+    assistantDisplaySnapshot = null;
+    assistantHistoryLoad = null;
+    assistantHistoryNotice = null;
+    assistantSidebarRowRefusal = null;
+    assistantAttachmentReceiptView = null;
+    assistantProviderDetail = null;
+    assistantProviderOpen = false;
+    assistantRequiredReview = null;
+    assistantProviderReason = "";
+    assistantNativeNotice = "";
+    assistantAwaitingRefresh = "";
+    assistantProviderDraftKey = null;
+    if (assistantWorkspaceDialog?.tabId === id)
+        assistantWorkspaceDialog.dialog.close();
+    if (assistantMenuState?.tabId === id)
+        forgetAssistantMenu(false, true);
+    if (assistantSidebarRowMenu?.tabId === id)
+        forgetSidebarRowMenu(false);
+    if (assistantTranscriptAction?.tabId === id)
+        forgetAssistantTranscriptAction();
+    assistantMenuRecoveryTargets.delete(id);
+    assistantUncertain.delete(id);
+    assistantProjectPending.delete(id);
+    assistantProjectDiagnostics.delete(id);
+    assistantExternalDraftTabs.delete(id);
+    assistantAttachmentPresence.delete(id);
+    assistantAttachmentPending.delete(id);
+    assistantAttachmentAcknowledged.delete(id);
+    assistantAttachmentTerminalSeen.delete(id);
+    setAssistantDraftKey(null);
+    $("assistant-native-search").value = "";
+    renderAssistantPresentation();
+    syncEmbeddedChatLayout();
+    scheduleAssistantPresentation(0);
+}
 function observeAssistantTabSelection(value) {
     const changed = assistantSelectedTab !== value.activeId;
     if (changed) {
@@ -5160,6 +5209,12 @@ function observeAssistantTabSelection(value) {
         $("assistant-native-input").value = "";
     }
     const wanted = new Set(value.tabs.map(tab => tab.id));
+    for (const id of assistantEphemeralTabs)
+        if (!wanted.has(id))
+            assistantEphemeralTabs.delete(id);
+    for (const tab of value.tabs)
+        if (tab.ephemeral === true)
+            rememberAssistantEphemeral(tab.id);
     for (const key of assistantDrafts.keys()) {
         const [tabId] = JSON.parse(key);
         if (!wanted.has(tabId))
@@ -5291,6 +5346,8 @@ async function pollAssistantPresentation() {
         // Interactive provider panes need only readiness polling, not a heavy
         // full transcript projection on every provider DOM change.
         const result = await bridge.assistantPresentation(true, assistantProviderOpen);
+        if (result && assistantEphemeralTabs.has(result.tabId) && result.snapshot.ephemeral !== true)
+            return;
         if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || assistantMenuState || sidebarMenuBlocksPresentationPoll() || assistantTranscriptAction && (assistantTranscriptAction.busy || !assistantTranscriptAction.needsMeta && !!assistantTranscriptAction.token) || revision !== assistantPresentationEpoch)
             return;
         if (!result || !result.tabId || !result.snapshot) {
@@ -6124,6 +6181,8 @@ function bindEmbeddedChatLayout() {
     });
     const unsubscribeBudget = window.equinoxShell?.onNativeTurnBudget(renderNativeTurnBudget);
     const unsubscribeTaskIdentity = window.equinoxShell?.onAssistantConversationChanged(value => {
+        if (value?.ephemeral === true)
+            rememberAssistantEphemeral(value.tabId);
         invalidateAssistantTaskPanel();
         closeAssistantDraftPanel();
         const same = !!value?.route && value.tabId === assistantSelectedTab && assistantDisplaySnapshot?.tabId === value.tabId && assistantDisplaySnapshot.snapshot.route === value.route;

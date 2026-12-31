@@ -966,6 +966,11 @@ function latchAssistantTemporary(tab) {
     delete tab.readyEvidence;
     delete tab.actionReview;
     delete tab.terminalReview;
+    if (assistantHistoryCatalogue?.tabId === tab.id || selectedAssistantTab === tab.id)
+        clearAssistantHistoryCatalogue();
+    delete tab.sidebarProjectReview;
+    delete tab.transcriptTerminal;
+    delete tab.transcriptCopyDigest;
     tab.title = "Temporary chat";
     tab.working = false;
     tab.nativeDraftPresent = false;
@@ -977,6 +982,9 @@ function latchAssistantTemporary(tab) {
         cancelAssistantDraftContext();
         brainReview = null;
         ++brainReviewEpoch;
+        const contents = window?.webContents;
+        if (contents && !contents.isDestroyed() && isControlDocument(contents.getURL()))
+            contents.send("equinox-shell:assistant-conversation-changed", { tabId: tab.id, route: null, ephemeral: true });
     }
     persistAssistantTabs();
     sendAssistantTabs();
@@ -1011,7 +1019,7 @@ function selectAssistantTab(id) {
         ++brainReviewEpoch;
         const contents = window.webContents;
         if (!contents.isDestroyed() && isControlDocument(contents.getURL())) {
-            contents.send("equinox-shell:assistant-conversation-changed", { tabId: id, route: restorableAssistantUrl(tab.view.contents.getURL()) });
+            contents.send("equinox-shell:assistant-conversation-changed", { tabId: id, route: tab.ephemeral ? null : restorableAssistantUrl(tab.view.contents.getURL()), ...(tab.ephemeral ? { ephemeral: true } : {}) });
             contents.send("equinox-shell:native-turn-budget", null);
         }
     }
@@ -1045,14 +1053,18 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
         if (selectedAssistantTab === id && !host.isDestroyed() && isControlDocument(host.getURL()))
             host.send("equinox-shell:native-turn-budget", remaining);
     }, runtimeRole === "source", activityHistory, (nextUrl) => {
+        const tab = assistantTabs.get(id);
+        if (tab && hasTemporaryMarker(nextUrl))
+            latchAssistantTemporary(tab);
+        const route = tab?.ephemeral ? null : restorableAssistantUrl(nextUrl);
         if (selectedAssistantTab === id) {
-            if (accountSettingsView?.tabId === id && accountSettingsView.route !== restorableAssistantUrl(nextUrl))
+            if (accountSettingsView?.tabId === id && accountSettingsView.route !== route)
                 closeAccountSettingsView("conversation-route");
             cancelAssistantDraftContext();
             brainReview = null;
             ++brainReviewEpoch;
             if (!host.isDestroyed() && isControlDocument(host.getURL()))
-                host.send("equinox-shell:assistant-conversation-changed", { tabId: id, route: typeof nextUrl === "string" ? restorableAssistantUrl(nextUrl) : null });
+                host.send("equinox-shell:assistant-conversation-changed", { tabId: id, route, ...(tab?.ephemeral ? { ephemeral: true } : {}) });
         }
     }, { worker, reviewer, hasNativeDraft: () => { const current = assistantTabs.get(id); return Boolean(current && (current.ephemeral || current.nativeDraftPresent || current.actionUncertain || current.transcriptSession || current.attachmentSession?.hasState() || current.sidebarActions?.isOpen() || (current.view.assistantProvider.hasProjectMenu() || current.view.assistantProvider.hasProjectCreate()) || current.projectSources?.isOpen())); }, ...(saved ? { initialUrl: saved.url, savedIdentity: { instanceId: saved.instanceId, tabId: saved.tabId } } :
             binding ? { initialUrl: binding.canonicalUrl, ...(binding.browserInstanceId && binding.tabId ? { savedIdentity: { instanceId: binding.browserInstanceId, tabId: binding.tabId } } : {}) } : {}),

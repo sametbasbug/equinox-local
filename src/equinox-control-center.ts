@@ -95,7 +95,7 @@ type AssistantProviderSnapshot = {
 type AssistantProviderAction = {kind:"send";token:string;text:string;projectId?:string}|{kind:"stop";token:string}|{kind:"remove-tool";token:string;mode:"web-search"|"image"}|{kind:"open";token:string;id:string};
 type AssistantProviderReceipt = {outcome:"confirmed"|"refused"|"uncertain";reason?:string;diagnostic?:string};
 type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"tool-removed"|"refused"|"unresolved"};
-type AssistantTabSnapshot={activeId:string|null;tabs:Array<{id:string;title:string;working:boolean;worker:boolean}>};
+type AssistantTabSnapshot={activeId:string|null;tabs:Array<{id:string;title:string;working:boolean;worker:boolean;ephemeral?:true}>};
 type AssistantDraftSelection = {
   id:string;
   project:{projectId:string;name:string;folders:Array<{rootId:string;name:string;access:"project"|"read-only"}>}|null;
@@ -103,7 +103,7 @@ type AssistantDraftSelection = {
 };
 declare global {
   interface Window {
-    equinoxShell?: {assistantTemporaryOpen?:(value:{tabId:string;route:string;token:string})=>Promise<AssistantProviderReceipt>;assistantWorkspace?:(value:AssistantWorkspaceRequest)=>Promise<AssistantWorkspaceReceipt>;assistantProjectCreate?:(value:AssistantProjectCreateRequest)=>Promise<AssistantProjectCreateReceipt>;assistantProjectSources?:(value:AssistantProjectSourceRequest)=>Promise<AssistantProjectSourceReceipt>;assistantProjectMenu?:(value:AssistantProjectMenuRequest)=>Promise<AssistantProjectMenuReceipt>;assistantSidebarLoadMore?:(value:{tabId:string;route:string;token:string;projectId?:string})=>Promise<AssistantProviderReceipt>;assistantHistoryCatalogueOpen?:(value:{tabId:string;route:string;token:string;catalogueToken:string;id:string})=>Promise<AssistantProviderReceipt>;assistantTranscriptActions?:(value:AssistantTranscriptRequest)=>Promise<AssistantTranscriptReceipt>;assistantNativeMenu?:(value:AssistantNativeMenuRequest)=>Promise<AssistantNativeMenuReceipt>;assistantSidebarProject?:(value:AssistantSidebarProjectRequest)=>Promise<AssistantProviderReceipt>;assistantSidebarAction?:(value:AssistantSidebarRowRequest)=>Promise<AssistantSidebarRowReceipt>;assistantAttachment?:(value:AssistantAttachmentRequest)=>Promise<AssistantAttachmentReceipt>;assistantAccountText?:(value:AssistantAccountTextRequest)=>Promise<AssistantAccountTextReceipt>;assistantAccountShortcut?:(value:AssistantAccountShortcutRequest)=>Promise<AssistantAccountShortcutReceipt>;assistantAccountPrivacy?:(value:AssistantAccountPrivacyRequest)=>Promise<AssistantAccountPrivacyReceipt>;assistantAccountPluginTool?:(value:AssistantAccountPluginToolRequest)=>Promise<AssistantAccountPluginToolReceipt>;assistantSignIn?:(value:{tabId:string})=>Promise<boolean>;assistantPresentationReconcile:(value:{tabId:string;route:string;decision:"verify";actionToken?:string})=>Promise<AssistantReviewReceipt>;assistantDraftPresence:(value:{tabId:string;hasDraft:boolean})=>Promise<void>;assistantPresentation:(active?:boolean,readinessOnly?:boolean)=>Promise<{tabId:string;snapshot:AssistantProviderSnapshot;sidebarAction?:{route:string;id:string;pending:boolean}}|null>;assistantPresentationAct:(value:{tabId:string;action:AssistantProviderAction})=>Promise<AssistantProviderReceipt>;assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<AssistantContextInsertion|false>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<AssistantContextInsertion|false>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null,expectedTabId?:string|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:(value?:{tabId:string;route:string|null})=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
+    equinoxShell?: {assistantTemporaryOpen?:(value:{tabId:string;route:string;token:string})=>Promise<AssistantProviderReceipt>;assistantWorkspace?:(value:AssistantWorkspaceRequest)=>Promise<AssistantWorkspaceReceipt>;assistantProjectCreate?:(value:AssistantProjectCreateRequest)=>Promise<AssistantProjectCreateReceipt>;assistantProjectSources?:(value:AssistantProjectSourceRequest)=>Promise<AssistantProjectSourceReceipt>;assistantProjectMenu?:(value:AssistantProjectMenuRequest)=>Promise<AssistantProjectMenuReceipt>;assistantSidebarLoadMore?:(value:{tabId:string;route:string;token:string;projectId?:string})=>Promise<AssistantProviderReceipt>;assistantHistoryCatalogueOpen?:(value:{tabId:string;route:string;token:string;catalogueToken:string;id:string})=>Promise<AssistantProviderReceipt>;assistantTranscriptActions?:(value:AssistantTranscriptRequest)=>Promise<AssistantTranscriptReceipt>;assistantNativeMenu?:(value:AssistantNativeMenuRequest)=>Promise<AssistantNativeMenuReceipt>;assistantSidebarProject?:(value:AssistantSidebarProjectRequest)=>Promise<AssistantProviderReceipt>;assistantSidebarAction?:(value:AssistantSidebarRowRequest)=>Promise<AssistantSidebarRowReceipt>;assistantAttachment?:(value:AssistantAttachmentRequest)=>Promise<AssistantAttachmentReceipt>;assistantAccountText?:(value:AssistantAccountTextRequest)=>Promise<AssistantAccountTextReceipt>;assistantAccountShortcut?:(value:AssistantAccountShortcutRequest)=>Promise<AssistantAccountShortcutReceipt>;assistantAccountPrivacy?:(value:AssistantAccountPrivacyRequest)=>Promise<AssistantAccountPrivacyReceipt>;assistantAccountPluginTool?:(value:AssistantAccountPluginToolRequest)=>Promise<AssistantAccountPluginToolReceipt>;assistantSignIn?:(value:{tabId:string})=>Promise<boolean>;assistantPresentationReconcile:(value:{tabId:string;route:string;decision:"verify";actionToken?:string})=>Promise<AssistantReviewReceipt>;assistantDraftPresence:(value:{tabId:string;hasDraft:boolean})=>Promise<void>;assistantPresentation:(active?:boolean,readinessOnly?:boolean)=>Promise<{tabId:string;snapshot:AssistantProviderSnapshot;sidebarAction?:{route:string;id:string;pending:boolean}}|null>;assistantPresentationAct:(value:{tabId:string;action:AssistantProviderAction})=>Promise<AssistantProviderReceipt>;assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<AssistantContextInsertion|false>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<AssistantContextInsertion|false>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null,expectedTabId?:string|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:(value?:{tabId:string;route:string|null;ephemeral?:true})=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
   }
 }
 const $ = (id:string) => document.getElementById(id) as UiDomControl;
@@ -775,6 +775,7 @@ let assistantDraftPanelOpen=false;
 let assistantRequiredReview:"approval"|null=null;
 let assistantSignInBusy=false;
 let assistantSelectedTab:string|null=null;
+const assistantEphemeralTabs=new Set<string>();
 let assistantProviderOpen=false,assistantProviderReason="";
 let assistantProviderDetail:{tabId:string;route:string;code:string}|null=null;
 let assistantInitialHydration:{tabId:string;until:number}|null=null;
@@ -1866,7 +1867,7 @@ async function openNativeTemporary(){
 }
 function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const host=$("assistant-native-conversations"),search=($("assistant-native-search").value||"").trim().toLocaleLowerCase(state.language==="tr"?"tr-TR":"en-US");
-  const current=assistantPresentationSnapshot?.tabId===assistantSelectedTab?assistantPresentationSnapshot?.snapshot:undefined;
+  const current=assistantSelectedTab&&assistantEphemeralTabs.has(assistantSelectedTab)?undefined:assistantPresentationSnapshot?.tabId===assistantSelectedTab?assistantPresentationSnapshot?.snapshot:undefined;
   const pendingHistory=assistantHistoryLoad?.tabId===assistantSelectedTab&&(!current?.route||current.route===assistantHistoryLoad.route)&&current?.reason!=="sign-in"?assistantHistoryLoad:null;
   if(pendingHistory)snapshot=pendingHistory.previous;
   const ready=assistantReadySnapshot(current),groups=assistantSidebarGroups(snapshot);
@@ -2769,19 +2770,20 @@ function renderAssistantAttachment(){
 }
 function renderAssistantPresentation(){
   if(!$("assistant-presentation"))return;
-  const value=assistantPresentationSnapshot,snapshot=value?.snapshot;
-  if(assistantWorkspaceDialog&&(assistantWorkspaceDialog.tabId!==assistantSelectedTab||snapshot?.reason==="sign-in"||snapshot?.route&&snapshot.route!==assistantWorkspaceDialog.route))assistantWorkspaceDialog.dialog.close();
-  const display=snapshot?.ephemeral?undefined:assistantDisplaySnapshot?.tabId===assistantSelectedTab?assistantDisplaySnapshot.snapshot:assistantDisplayableSnapshot(snapshot)?snapshot:undefined;
+  const privateTab=!!assistantSelectedTab&&assistantEphemeralTabs.has(assistantSelectedTab);
+  const value=assistantPresentationSnapshot,snapshot=privateTab&&value?.snapshot.ephemeral!==true?undefined:value?.snapshot;
+  if(assistantWorkspaceDialog&&(privateTab||assistantWorkspaceDialog.tabId!==assistantSelectedTab||snapshot?.reason==="sign-in"||snapshot?.route&&snapshot.route!==assistantWorkspaceDialog.route))assistantWorkspaceDialog.dialog.close();
+  const display=privateTab||snapshot?.ephemeral?undefined:assistantDisplaySnapshot?.tabId===assistantSelectedTab?assistantDisplaySnapshot.snapshot:assistantDisplayableSnapshot(snapshot)?snapshot:undefined;
   const uncertain=assistantSelectedTab?assistantUncertain.get(assistantSelectedTab):undefined;
   const ready=assistantReadySnapshot(snapshot),attachmentLocked=attachmentBlocksTab(assistantSelectedTab);
-  const ephemeral=snapshot?.ephemeral===true;
+  const ephemeral=privateTab||snapshot?.ephemeral===true;
   $("assistant-native-form").hidden=ephemeral;
   // Keep the app-owned sidebar and tab strip even during a special,
   // explicitly identified provider security or draft interaction.
   const nativeMain=$("assistant-native-layout").querySelector<HTMLElement>(".assistant-native-main")!;
   nativeMain.hidden=assistantProviderOpen;
   $("assistant-provider-panel").hidden=!assistantProviderOpen;
-  $("assistant-native-title").textContent=display?.title||snapshot?.title||localizeUiText("New chat");
+  $("assistant-native-title").textContent=ephemeral?localizeUiText("Temporary chat"):display?.title||snapshot?.title||localizeUiText("New chat");
   const progress=assistantNativeAction?(assistantNativeAction.kind==="temporary-open"?"Opening temporary chat…":assistantNativeAction.kind==="send"?"Sending message…":assistantNativeAction.kind==="stop"?"Stopping response…":assistantNativeAction.kind==="remove-tool"?"Removing selected tool…":assistantNativeAction.kind==="attachment-pick"?"Preparing files for ChatGPT…":assistantNativeAction.kind==="attachment-remove"?"Removing attached file…":assistantNativeAction.kind==="attachment-send"?"Sending message and files…":assistantNativeAction.kind==="attachment-acknowledge"?"Finishing attachment review…":assistantNativeAction.kind==="project-open"?"Opening project…":assistantNativeAction.kind==="project-disclosure"?"Updating project chats…":assistantNativeAction.kind==="project-tab"?"Switching project section…":assistantNativeAction.kind==="history-more"?"Loading more conversations…":"Opening conversation…"):
     snapshot?.working?"Agent is responding…":assistantAwaitingRefresh;
   const unsupported=snapshot?.status==="provider"&&!assistantProviderOpen;
@@ -3536,6 +3538,8 @@ function invalidateAssistantPresentation(keepDisplay=false){
   scheduleAssistantPresentation(0);
 }
 function acceptAssistantPresentation(result:{tabId:string;snapshot:AssistantProviderSnapshot},readinessOnly=false){
+  if(result.snapshot.ephemeral===true)rememberAssistantEphemeral(result.tabId);
+  if(assistantEphemeralTabs.has(result.tabId)&&result.snapshot.ephemeral!==true)return;
   if(assistantSidebarRowRefusal&&(assistantSidebarRowRefusal.tabId!==result.tabId||result.snapshot.route!==null&&assistantSidebarRowRefusal.route!==result.snapshot.route))assistantSidebarRowRefusal=null;
   const before=assistantPresentationSnapshot??assistantDisplaySnapshot;
   assistantPresentationSnapshot=result;
@@ -3580,10 +3584,29 @@ function acceptAssistantPresentation(result:{tabId:string;snapshot:AssistantProv
     if(result.snapshot.route===null)setAssistantDraftKey(null);
   }
 }
+function rememberAssistantEphemeral(id:string){
+  if(assistantEphemeralTabs.has(id))return;
+  assistantEphemeralTabs.add(id);
+  if(assistantSelectedTab!==id)return;
+  ++assistantPresentationEpoch;
+  assistantPresentationSnapshot=null;assistantDisplaySnapshot=null;assistantHistoryLoad=null;assistantHistoryNotice=null;assistantSidebarRowRefusal=null;
+  assistantAttachmentReceiptView=null;assistantProviderDetail=null;assistantProviderOpen=false;assistantRequiredReview=null;
+  assistantProviderReason="";assistantNativeNotice="";assistantAwaitingRefresh="";assistantProviderDraftKey=null;
+  if(assistantWorkspaceDialog?.tabId===id)assistantWorkspaceDialog.dialog.close();
+  if(assistantMenuState?.tabId===id)forgetAssistantMenu(false,true);
+  if(assistantSidebarRowMenu?.tabId===id)forgetSidebarRowMenu(false);
+  if(assistantTranscriptAction?.tabId===id)forgetAssistantTranscriptAction();
+  assistantMenuRecoveryTargets.delete(id);assistantUncertain.delete(id);assistantProjectPending.delete(id);assistantProjectDiagnostics.delete(id);
+  assistantExternalDraftTabs.delete(id);assistantAttachmentPresence.delete(id);assistantAttachmentPending.delete(id);assistantAttachmentAcknowledged.delete(id);assistantAttachmentTerminalSeen.delete(id);
+  setAssistantDraftKey(null);$("assistant-native-search").value="";
+  renderAssistantPresentation();syncEmbeddedChatLayout();scheduleAssistantPresentation(0);
+}
 function observeAssistantTabSelection(value:AssistantTabSnapshot){
   const changed=assistantSelectedTab!==value.activeId;
   if(changed){saveAssistantDraft();assistantVisibleDraftKey=null;($("assistant-native-input") as unknown as HTMLTextAreaElement).value="";}
   const wanted=new Set(value.tabs.map(tab=>tab.id));
+  for(const id of assistantEphemeralTabs)if(!wanted.has(id))assistantEphemeralTabs.delete(id);
+  for(const tab of value.tabs)if(tab.ephemeral===true)rememberAssistantEphemeral(tab.id);
   for(const key of assistantDrafts.keys()){
     const [tabId]=JSON.parse(key) as [string,string];
     if(!wanted.has(tabId))assistantDrafts.delete(key);
@@ -3664,6 +3687,7 @@ async function pollAssistantPresentation(){
     // Interactive provider panes need only readiness polling, not a heavy
     // full transcript projection on every provider DOM change.
     const result=await bridge.assistantPresentation(true,assistantProviderOpen);
+    if(result&&assistantEphemeralTabs.has(result.tabId)&&result.snapshot.ephemeral!==true)return;
     if(!assistantPresentationActive||assistantPresentationDisposed||assistantNativeAction||assistantMenuState||sidebarMenuBlocksPresentationPoll()||assistantTranscriptAction&&(assistantTranscriptAction.busy||!assistantTranscriptAction.needsMeta&&!!assistantTranscriptAction.token)||revision!==assistantPresentationEpoch)return;
     if(!result||!result.tabId||!result.snapshot){
       assistantPresentationSnapshot=null;assistantAwaitingRefresh=assistantDisplaySnapshot?"Reconnecting…":"";delay=700;return;
@@ -4199,6 +4223,7 @@ function bindEmbeddedChatLayout() {
   });
   const unsubscribeBudget = window.equinoxShell?.onNativeTurnBudget(renderNativeTurnBudget);
   const unsubscribeTaskIdentity = window.equinoxShell?.onAssistantConversationChanged(value=>{
+    if(value?.ephemeral===true)rememberAssistantEphemeral(value.tabId);
     invalidateAssistantTaskPanel();
     closeAssistantDraftPanel();
     const same=!!value?.route&&value.tabId===assistantSelectedTab&&assistantDisplaySnapshot?.tabId===value.tabId&&assistantDisplaySnapshot.snapshot.route===value.route;
