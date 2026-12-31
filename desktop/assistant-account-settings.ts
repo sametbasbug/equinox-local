@@ -4,7 +4,7 @@ import {createPetUploadHandoff,type PetUploadContext,type PetSpriteFile} from ".
 
 export type AssistantAccountSettingsItem = {
   id:string; label:string; detail?:string; selected?:boolean; disabled?:boolean;
-  kind?:"choice"|"submenu"|"dialog"; control?:"switch"|"text"|"privacy-switch"|"shortcut";
+  kind?:"choice"|"submenu"|"dialog"; control?:"switch"|"text"|"privacy-switch"|"shortcut"|"plugin-tool-switch";
 };
 export type AssistantAccountSettingsReceipt = {
   outcome:"confirmed"|"refused"|"uncertain"; reason?:string;
@@ -31,17 +31,19 @@ export type AssistantAccountArchiveReceipt={
 };
 export type KeyboardChord={key:string;code:string;altKey:boolean;ctrlKey:boolean;metaKey:boolean;shiftKey:boolean};
 export type AssistantAccountShortcutReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;editor?:{token:string;label:string;current?:string};menu?:NonNullable<AssistantAccountSettingsReceipt["menu"]>};
+export type AssistantAccountPluginToolReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;confirmation?:{token:string;app:string;tool:string;from:boolean;to:boolean};menu?:NonNullable<AssistantAccountSettingsReceipt["menu"]>};
+type PluginToolOperation="prepare"|"confirm"|"cancel";
 type ShortcutOperation="open"|"apply"|"cancel";
 type ArchiveOperation="prepare"|"confirm"|"cancel";
 type PrivacyOperation="prepare"|"confirm"|"cancel";
 type TextOperation="open"|"save"|"cancel";
 type Operation = "open"|"select"|"close";
 type ArchiveRowEvidence={node:HTMLElement;button:HTMLElement;deleteButton:HTMLElement;title:string;group?:string;link?:HTMLAnchorElement;destination?:string;hrefIdentity?:string;mutable:boolean};
-type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"privacy-prepare"|"archive-prepare"|"pet-select"|"plugin-detail"|"plugin-back"|"shortcut-open"|"pet-upload-open"|"pet-file-pick"|"pet-upload-cancel"|"pet-upload-submit"|"voice-open"|"voice-select"|"voice-done"|"voice-cancel";value?:string;archive?:ArchiveRowEvidence;destination?:string;petRadio?:HTMLInputElement;petGroup?:HTMLFieldSetElement;voiceRadio?:HTMLInputElement;voiceLabel?:HTMLLabelElement;voiceSpan?:HTMLElement;voiceGroup?:HTMLElement};
+type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"privacy-prepare"|"archive-prepare"|"pet-select"|"plugin-detail"|"plugin-back"|"plugin-tool-prepare"|"shortcut-open"|"pet-upload-open"|"pet-file-pick"|"pet-upload-cancel"|"pet-upload-submit"|"voice-open"|"voice-select"|"voice-done"|"voice-cancel";value?:string;archive?:ArchiveRowEvidence;destination?:string;petRadio?:HTMLInputElement;petGroup?:HTMLFieldSetElement;voiceRadio?:HTMLInputElement;voiceLabel?:HTMLLabelElement;voiceSpan?:HTMLElement;voiceGroup?:HTMLElement};
 type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupScroll?:number;popupDiagnostic:string;instructionView?:true;pluginEntries?:Array<{id:string;label:string;destination:string}>;pluginDetailOpen?:true;archiveRestorable?:string[];navigation:Array<{id:string;label:string;category:string;destination?:string}>};
-type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"pet-file-admitted";lease:string}|{status:"pet-file-verified"}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"instruction-opened"}|{status:"instruction-fields";fields:InstructionEditorField[]}|{status:"instruction-saved"}|{status:"instruction-verified"}|{status:"instruction-cancelled"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"shortcut-opened"}|{status:"shortcut-editor";label:string;current?:string}|{status:"shortcut-applied"}|{status:"shortcut-verified"}|{status:"shortcut-cancelled"}|{status:"refused"|"waiting";reason:string};
+type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"pet-file-admitted";lease:string}|{status:"pet-file-verified"}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"instruction-opened"}|{status:"instruction-fields";fields:InstructionEditorField[]}|{status:"instruction-saved"}|{status:"instruction-verified"}|{status:"instruction-cancelled"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"shortcut-opened"}|{status:"shortcut-editor";label:string;current?:string}|{status:"shortcut-applied"}|{status:"shortcut-verified"}|{status:"shortcut-cancelled"}|{status:"plugin-tool-prepared";app:string;tool:string;from:boolean;to:boolean}|{status:"plugin-tool-dispatched"}|{status:"plugin-tool-confirmed"}|{status:"refused"|"waiting";reason:string};
 type PluginDetailTarget={route:string;label:string;catalogRoute:string};
-type PageInput = {pluginDetail?:PluginDetailTarget;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify"|"shortcut-open"|"shortcut-read"|"shortcut-apply"|"shortcut-verify"|"shortcut-cancel"|"shortcut-return"|"pet-file-check"|"pet-file-confirm";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string;shortcut?:string;chord?:KeyboardChord;petPicker?:boolean;petLease?:string;petFile?:PetSpriteFile};
+type PageInput = {pluginDetail?:PluginDetailTarget;pluginTool?:string;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify"|"shortcut-open"|"shortcut-read"|"shortcut-apply"|"shortcut-verify"|"shortcut-cancel"|"shortcut-return"|"pet-file-check"|"pet-file-confirm"|"plugin-tool-prepare"|"plugin-tool-confirm"|"plugin-tool-cancel"|"plugin-tool-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string;shortcut?:string;chord?:KeyboardChord;petPicker?:boolean;petLease?:string;petFile?:PetSpriteFile};
 
 // The renderer can choose only an opaque item from a previously observed
 // settings menu. There is no CSS/URL/text input or generalized DOM action IPC.
@@ -91,7 +93,7 @@ function pageSettings(input:PageInput):PageResult {
   const label=(n:Element)=>bounded(n.getAttribute("aria-label")||((n.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean).map(id=>{const label=document.getElementById(id);return label&&visible(label)?display(label):"";}).join(" "))||n.getAttribute("title")||display(n));
   const equal=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
   const categoryIndex=(value:string)=>categories.findIndex(labels=>labels.some(x=>equal(x,value)));
-  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};petUpload?:{lease:string;trigger:HTMLButtonElement;route:string;document:string;phase:"opening"|"editing"|"picking"|"staged"|"cancelled"|"submitted";dialog?:HTMLElement;form?:HTMLFormElement;file?:HTMLInputElement;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;sprite?:PetSpriteFile};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key";voice?:{entry:HTMLElement;id:string;baseline:string;pending:string;opened:boolean;dialog?:HTMLElement;form?:HTMLFormElement}};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};instructions?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saving"|"verifying"|"cancelled";baseline?:InstructionValues;expected?:InstructionValues;main?:HTMLElement;fields?:HTMLTextAreaElement[];save?:HTMLButtonElement;cancel?:HTMLButtonElement};shortcut?:{token:string;route:string;document:string;expires:number;rowId:string;label:string;oldKeys:string[];phase:"opening"|"editing"|"applied"|"cancelled";row?:HTMLElement;input?:HTMLInputElement;cancel?:HTMLButtonElement;expected?:KeyboardChord};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
+  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};petUpload?:{lease:string;trigger:HTMLButtonElement;route:string;document:string;phase:"opening"|"editing"|"picking"|"staged"|"cancelled"|"submitted";dialog?:HTMLElement;form?:HTMLFormElement;file?:HTMLInputElement;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;sprite?:PetSpriteFile};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key";voice?:{entry:HTMLElement;id:string;baseline:string;pending:string;opened:boolean;dialog?:HTMLElement;form?:HTMLFormElement}};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};instructions?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saving"|"verifying"|"cancelled";baseline?:InstructionValues;expected?:InstructionValues;main?:HTMLElement;fields?:HTMLTextAreaElement[];save?:HTMLButtonElement;cancel?:HTMLButtonElement};shortcut?:{token:string;route:string;document:string;expires:number;rowId:string;label:string;oldKeys:string[];phase:"opening"|"editing"|"applied"|"cancelled";row?:HTMLElement;input?:HTMLInputElement;cancel?:HTMLButtonElement;expected?:KeyboardChord};pluginTool?:{token:string;route:string;document:string;heading:Element;app:string;tool:string;row:HTMLElement;node:HTMLButtonElement;from:boolean;to:boolean;expires:number;dispatched:boolean};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
   if(!world.__equinoxNativeAccountSettings||world.__equinoxNativeAccountSettings.owner!==input.owner)world.__equinoxNativeAccountSettings={owner:input.owner,document:input.nonce};
   const state=world.__equinoxNativeAccountSettings;
   if(input.document&&state.document!==input.document)return refuse("document-changed");
@@ -117,11 +119,12 @@ function pageSettings(input:PageInput):PageResult {
     const skills=sections.filter(section=>section.children.length===2&&section.children[0] instanceof HTMLDivElement&&
       section.children[1] instanceof HTMLDivElement&&["Beceriler","Skills"].includes(display(section.children[0]!)));
     const counts={sections:sections.length,skills:skills.length,rows:0,verified:0,ambiguous:0};
+    const toolEvidence:Array<{id:string;name:string;selected:boolean;node:HTMLButtonElement;row:HTMLElement;mutable:boolean}>=[];
     if(skills.length===1){
       const grid=skills[0]!.children[1]!,candidates=Array.from(grid.children).filter(visible);
       counts.rows=Math.min(candidates.length,99);
       if(candidates.length<=80){
-        const proposed:Array<{name:string;selected:boolean}>=[];const seen=new Set<HTMLElement>();
+        const proposed:Array<{name:string;selected:boolean;node:HTMLButtonElement;row:HTMLElement;mutable:boolean}>=[];const seen=new Set<HTMLElement>();
         for(const row of candidates){
           if(!(row instanceof HTMLDivElement)||row.children.length!==2){counts.ambiguous++;continue;}
           const action=row.children[0],control=row.children[1];
@@ -140,14 +143,31 @@ function pageSettings(input:PageInput):PageResult {
           if(scanned>=20||parts.length!==1||parts[0]!==name){counts.ambiguous++;continue;}
           const switches=shown(control,'button[role="switch"]');
           if(switches.length!==1||shown(control,'button,input,select,textarea,[role="button"],[role="switch"],[role="checkbox"]').some(n=>n!==switches[0])){counts.ambiguous++;continue;}
-          const node=switches[0] as HTMLElement,aria=node.getAttribute("aria-label"),checked=node.getAttribute("aria-checked");
+          const node=switches[0] as HTMLButtonElement,aria=node.getAttribute("aria-label"),checked=node.getAttribute("aria-checked");
           if(seen.has(node)||![`${name} kullan`,`Use ${name}`].includes(aria||"")||checked!=="true"&&checked!=="false"){counts.ambiguous++;continue;}
-          seen.add(node);proposed.push({name,selected:checked==="true"});
+          const selected=checked==="true",visibleState=display(node);
+          const stateNames=selected?["On","Açık"]:["Off","Kapalı"];
+          const allowedNames=[aria!,name,...stateNames];
+          const explicitTitle=node.getAttribute("title"),linked=node.getAttribute("aria-labelledby");
+          let linkedSafe=linked===null;
+          if(linked!==null){
+            const ids=linked.split(/\s+/u).filter(Boolean);
+            const matches=ids.length===1?document.querySelectorAll('#'+CSS.escape(ids[0]!)):null;
+            linkedSafe=Boolean(matches?.length===1&&row.contains(matches[0]!)&&visible(matches[0]!)&&allowedNames.includes(display(matches[0]!)));
+          }
+          // Availability is a sensitive provider setting. A positive
+          // independently visible skill title + exact switch still needs
+          // standard enabled button semantics and no competing action.
+          const mutable=node.type==="button"&&!node.form&&localAction(node)&&!node.disabled&&node.getAttribute("aria-disabled")!=="true"&&!node.hasAttribute("data-disabled")&&
+            node.getAttribute("aria-busy")!=="true"&&!node.hasAttribute("aria-expanded")&&(!node.getAttribute("aria-haspopup")||node.getAttribute("aria-haspopup")==="false")&&
+            (!visibleState||stateNames.includes(visibleState))&&(explicitTitle===null||allowedNames.includes(explicitTitle))&&linkedSafe;
+          seen.add(node);proposed.push({name,selected,node,row,mutable});
         }
         for(const [index,item] of proposed.entries()){
           if(proposed.filter(other=>equal(other.name,item.name)).length!==1){counts.ambiguous++;continue;}
           counts.verified++;
-          rows.push({node:null,action:"unavailable",item:{id:`plugin-tool:${index}`,label:item.name,selected:item.selected,disabled:true,kind:"choice",control:"switch"}});
+          const id=`plugin-tool:${index}`;toolEvidence.push({id,...item});
+          rows.push({node:item.mutable?item.node:null,action:item.mutable?"plugin-tool-prepare":"unavailable",item:{id,label:item.name,selected:item.selected,disabled:!item.mutable,kind:"choice",control:item.mutable?"plugin-tool-switch":"switch"}});
         }
       }else counts.ambiguous++;
     }
@@ -155,9 +175,34 @@ function pageSettings(input:PageInput):PageResult {
     if(disconnect.length===1)rows.push({node:null,action:"unavailable",item:{id:"plugin-disconnect",label:"Disconnect",disabled:true,kind:"dialog"}});
     const details=shown(header,'button').filter(n=>["Ayrıntıları görüntüle","View details"].includes(display(n)));
     if(details.length===1)rows.push({node:null,action:"unavailable",item:{id:"plugin-view-details",label:"View details",disabled:true,kind:"dialog"}});
-    rows.push({node:null,action:"unavailable",item:{id:"plugin-detail-diagnostic",label:"Connected app settings are read-only",detail:`plugin-detail: sections=${counts.sections}; skills=${counts.skills}; rows=${counts.rows}; verified=${counts.verified}; ambiguous=${counts.ambiguous}; disconnect=${disconnect.length}; details=${details.length}`,disabled:true,kind:"dialog"}});
+    rows.push({node:null,action:"unavailable",item:{id:"plugin-detail-diagnostic",label:"Other connected app settings are read-only",detail:`plugin-detail: sections=${counts.sections}; skills=${counts.skills}; rows=${counts.rows}; verified=${counts.verified}; ambiguous=${counts.ambiguous}; disconnect=${disconnect.length}; details=${details.length}`,disabled:true,kind:"dialog"}});
     const fingerprint=JSON.stringify([state.document,route,target.label,rows.map(r=>r.item)]);
     const view:PageRead={route,document:state.document,category:"Plugins",title:target.label,fingerprint,items:rows.map(r=>r.item),popup:false,partial:true,popupPage:null,popupDiagnostic:"plugin-detail-readonly",pluginDetailOpen:true,navigation:[]};
+    if(input.operation.startsWith("plugin-tool-")){
+      const grant=state.pluginTool;
+      if(!input.pluginTool)return refuse("plugin-tool-unverified");
+      if(input.operation==="plugin-tool-cancel"){
+        if(grant?.token!==input.pluginTool)return refuse("plugin-tool-stale");
+        delete state.pluginTool;return{status:"plugin-tool-confirmed"};
+      }
+      if(input.operation==="plugin-tool-prepare"){
+        const prior=state.last,row=prior?.rows.find(r=>r.item.id===input.id),item=toolEvidence.find(x=>x.id===input.id&&x.mutable);
+        if(!prior||prior.fingerprint!==input.fingerprint||fingerprint!==input.fingerprint||prior.route!==route||prior.category!=="Plugins"||row?.action!=="plugin-tool-prepare"||!item||row.node!==item.node||row.item.label!==item.name||row.item.selected!==item.selected)return refuse("plugin-tool-stale");
+        delete state.last;
+        state.pluginTool={token:input.pluginTool,route,document:state.document,heading:head,app:target.label,tool:item.name,row:item.row,node:item.node,from:item.selected,to:!item.selected,expires:Date.now()+60_000,dispatched:false};
+        const lease=input.pluginTool;setTimeout(()=>{if(state.pluginTool?.token===lease)delete state.pluginTool;},60_000);
+        return{status:"plugin-tool-prepared",app:target.label,tool:item.name,from:item.selected,to:!item.selected};
+      }
+      if(!grant||grant.token!==input.pluginTool||grant.route!==route||grant.document!==state.document||grant.app!==target.label||Date.now()>=grant.expires)return refuse("plugin-tool-stale");
+      const item=toolEvidence.find(x=>x.name===grant.tool);
+      if(!item)return waiting("plugin-tool-unverified");
+      if(input.operation==="plugin-tool-verify")return grant.dispatched&&item.selected===grant.to?{status:"plugin-tool-confirmed"}:waiting("plugin-tool-value-unconfirmed");
+      if(input.operation!=="plugin-tool-confirm"||grant.dispatched||grant.heading!==head||item.row!==grant.row||item.node!==grant.node||item.selected!==grant.from||!item.mutable)return refuse("plugin-tool-stale");
+      grant.dispatched=true;
+      // Exactly one confirmed human selection. Never accept or dismiss a
+      // separate provider approval dialog, never replay this setting action.
+      item.node.click();return{status:"plugin-tool-dispatched"};
+    }
     if(input.operation==="read"){state.last={fingerprint,rows,mode:input.mode,route,category:"Plugins"};return{status:"ready",view};}
     if(input.operation!=="choose"||input.id!=="plugin-back"||!state.last||state.last.fingerprint!==input.fingerprint||state.last.route!==route||fingerprint!==input.fingerprint)return refuse("plugin-detail-menu-stale");
     delete state.last;location.assign(target.catalogRoute);return{status:"dispatched",action:"plugin-back",destination:target.catalogRoute};
@@ -2430,14 +2475,14 @@ const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 export function createAssistantAccountSettings(contents:WebContents,petContext?:PetUploadContext) {
   const petTransport=petContext?createPetUploadHandoff(contents,petContext):null;let petFile:PetSpriteFile|null=null;
   const owner=randomUUID();let disposed=false,busy=false;let textEditor:{token:string;route:string;document:string;maxLength:number;fields?:Record<InstructionFieldId,number>}|null=null;let privacyGrant:{token:string;route:string;document:string;from:boolean;to:boolean;expires:number}|null=null;
-  let archiveGrant:{token:string;route:string;document:string;title:string;group?:string;expires:number}|null=null;let detailTarget:PluginDetailTarget|null=null;let shortcutEditor:{token:string;route:string;document:string;expires:number}|null=null;let current:{token:string;view:PageRead;mode:PageInput["mode"]}|null=null;
+  let archiveGrant:{token:string;route:string;document:string;title:string;group?:string;expires:number}|null=null;let pluginToolGrant:{token:string;route:string;document:string;app:string;tool:string;from:boolean;to:boolean;expires:number}|null=null;let detailTarget:PluginDetailTarget|null=null;let shortcutEditor:{token:string;route:string;document:string;expires:number}|null=null;let current:{token:string;view:PageRead;mode:PageInput["mode"]}|null=null;
   const refuse=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"refused",reason});
   const uncertain=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"uncertain",reason});
   const alive=()=>!disposed&&!contents.isDestroyed();
   async function act(operation:Operation,token:string|undefined,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountSettingsReceipt>{
-    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||archiveGrant||shortcutEditor)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||archiveGrant||shortcutEditor||pluginToolGrant)return refuse("settings-unavailable");
     if(operation!=="open"&&(!current||current.token!==token))return refuse("settings-stale");
-    if(operation==="select"&&(!id||!current?.view.items.some(item=>item.id===id&&!item.disabled&&item.control!=="text"&&item.control!=="privacy-switch"&&item.control!=="shortcut")))return refuse("settings-choice");
+    if(operation==="select"&&(!id||!current?.view.items.some(item=>item.id===id&&!item.disabled&&item.control!=="text"&&item.control!=="privacy-switch"&&item.control!=="shortcut"&&item.control!=="plugin-tool-switch")))return refuse("settings-choice");
     if(operation==="open"&&(token!==undefined||id!==undefined)||operation==="close"&&id!==undefined)return refuse("settings-request");
     const prior=current;current=null;busy=true;const deadline=Date.now()+(id==="pet-file-pick"?120_000:8500);
     let machineReason="not-observed";
@@ -2656,7 +2701,7 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
     }finally{busy=false;}
   }
   async function actText(operation:TextOperation,token:string,id:string|undefined,value:string|InstructionValues|undefined,stillSelected:()=>boolean):Promise<AssistantAccountTextReceipt>{
-    if(!alive()||!stillSelected()||busy||privacyGrant||archiveGrant||shortcutEditor)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||privacyGrant||archiveGrant||shortcutEditor||pluginToolGrant)return refuse("settings-unavailable");
     if(operation==="open"){
       if(textEditor||!current||current.token!==token||id!=="custom-instructions"||value!==undefined||!current.view.items.some(item=>item.id===id&&!item.disabled&&item.control==="text"))return refuse("text-editor-stale");
     }else if(!textEditor||textEditor.token!==token||id!==undefined||operation==="cancel"&&value!==undefined||operation==="save"&&(textEditor.fields?(!value||typeof value!=="object"||Object.keys(value).length!==4||Object.entries(textEditor.fields).some(([key,max])=>typeof value[key as InstructionFieldId]!=="string"||value[key as InstructionFieldId].length>max)):typeof value!=="string"||value.length<1||value.length>textEditor.maxLength))return refuse("text-editor-stale");
@@ -2757,7 +2802,7 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
     }finally{busy=false;}
   }
   async function actPrivacy(operation:PrivacyOperation,token:string,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountPrivacyReceipt>{
-    if(!alive()||!stillSelected()||busy||textEditor||archiveGrant||shortcutEditor)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||textEditor||archiveGrant||shortcutEditor||pluginToolGrant)return refuse("settings-unavailable");
     if(privacyGrant&&Date.now()>=privacyGrant.expires)privacyGrant=null;
     if(operation==="prepare"){
       if(privacyGrant||!current||current.token!==token||id!=="model-improvement"||!current.view.items.some(item=>item.id===id&&!item.disabled&&item.control==="privacy-switch"))return refuse("privacy-stale");
@@ -2812,7 +2857,7 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
   // exact provider row shape is verified live. Generic settings selections
   // cannot invoke this separate human confirmation action.
   async function actArchive(operation:ArchiveOperation,token:string,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountArchiveReceipt>{
-    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||shortcutEditor)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||shortcutEditor||pluginToolGrant)return refuse("settings-unavailable");
     if(archiveGrant&&Date.now()>=archiveGrant.expires)archiveGrant=null;
     if(operation==="prepare"){
       if(archiveGrant||!current||current.token!==token||!id||!current.view.archiveRestorable?.includes(id))return refuse("archive-stale");
@@ -2865,7 +2910,7 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
     }finally{busy=false;}
   }
   async function actShortcut(operation:ShortcutOperation,token:string,id:string|undefined,chord:KeyboardChord|undefined,stillSelected:()=>boolean):Promise<AssistantAccountShortcutReceipt>{
-    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||archiveGrant)return refuse("settings-unavailable");
+    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||archiveGrant||pluginToolGrant)return refuse("settings-unavailable");
     if(shortcutEditor&&Date.now()>=shortcutEditor.expires)shortcutEditor=null;
     if(operation==="open"){
       if(shortcutEditor||!current||current.token!==token||!id||chord!==undefined||!current.view.items.some(item=>item.id===id&&item.control==="shortcut"&&!item.disabled))return refuse("shortcut-stale");
@@ -2908,5 +2953,58 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
       return uncertain("shortcut-action-unconfirmed");
     }finally{busy=false;}
   }
-  return{act,actText,actPrivacy,actArchive,actShortcut,allowsPluginRoute(value:string){return !disposed&&detailTarget!==null&&canonicalSettingsRoute(value)===detailTarget.route;},dispose(){disposed=true;current=null;textEditor=null;privacyGrant=null;archiveGrant=null;shortcutEditor=null;detailTarget=null;petTransport?.dispose();}};
+  async function actPluginTool(operation:PluginToolOperation,token:string,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountPluginToolReceipt>{
+    if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||archiveGrant||shortcutEditor||!detailTarget)return refuse("settings-unavailable");
+    if(pluginToolGrant&&Date.now()>=pluginToolGrant.expires)pluginToolGrant=null;
+    if(operation==="prepare"){
+      if(pluginToolGrant||!current||current.token!==token||!id||!current.view.pluginDetailOpen||!current.view.items.some(item=>item.id===id&&!item.disabled&&item.control==="plugin-tool-switch"))return refuse("plugin-tool-stale");
+    }else if(!pluginToolGrant||pluginToolGrant.token!==token||id!==undefined)return refuse("plugin-tool-stale");
+    const prior=current,grant=pluginToolGrant;current=null;pluginToolGrant=null;busy=true;
+    const deadline=Date.now()+5000,route=prior?.view.route??grant?.route,document=prior?.view.document??grant?.document;
+    const compatible=()=>Boolean(route&&document&&detailTarget?.route===route&&alive()&&stillSelected()&&Date.now()<deadline&&canonicalSettingsRoute(contents.getURL())===route&&!contents.isLoadingMainFrame());
+    async function call(request:Omit<PageInput,"owner"|"nonce"|"expiresAt"|"route"|"document"|"mode"|"pluginDetail">):Promise<PageResult|null>{
+      if(!compatible())return null;
+      const expiresAt=Math.min(deadline,Date.now()+1000);let timer:ReturnType<typeof setTimeout>|undefined;
+      try{
+        const script=`(${pageSettings.toString()})(${JSON.stringify({...request,pluginDetail:detailTarget,owner,nonce:randomUUID(),route,document,mode:"section",expiresAt})})`;
+        const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004,[{code:script}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expiresAt-Date.now()));})]);
+        return compatible()&&result&&typeof result.status==="string"?result as PageResult:null;
+      }catch{return null;}finally{if(timer)clearTimeout(timer);}
+    }
+    async function menu(outcome:"confirmed"|"uncertain"|"refused",reason?:string):Promise<AssistantAccountPluginToolReceipt>{
+      const r=await call({operation:"read"});
+      if(r?.status!=="ready"||!r.view.pluginDetailOpen||r.view.title!==detailTarget?.label||r.view.popup)return{outcome,...(reason?{reason}:{})};
+      const next=randomUUID();current={token:next,view:r.view,mode:"section"};
+      return{outcome,...(reason?{reason}:{}),menu:{token:next,title:r.view.title,items:r.view.items,...(r.view.partial?{partial:true}:{})}};
+    }
+    try{
+      if(operation==="prepare"&&prior){
+        const next=randomUUID(),r=await call({operation:"plugin-tool-prepare",pluginTool:next,id:id!,fingerprint:prior.view.fingerprint});
+        const item=prior.view.items.find(x=>x.id===id);
+        if(r?.status!=="plugin-tool-prepared"||r.app!==prior.view.title||r.tool!==item?.label||typeof r.from!=="boolean"||r.from!==item.selected||r.to!==!r.from)return menu("refused","plugin-tool-unverified");
+        pluginToolGrant={token:next,route:prior.view.route,document:prior.view.document,app:r.app,tool:r.tool,from:r.from,to:r.to,expires:Date.now()+60_000};
+        setTimeout(()=>{if(pluginToolGrant?.token===next)pluginToolGrant=null;},60_000);
+        return{outcome:"confirmed",confirmation:{token:next,app:r.app,tool:r.tool,from:r.from,to:r.to}};
+      }
+      if(!grant)return refuse("plugin-tool-stale");
+      if(operation==="cancel"){
+        await call({operation:"plugin-tool-cancel",pluginTool:grant.token});
+        return menu("confirmed");
+      }
+      const r=await call({operation:"plugin-tool-confirm",pluginTool:grant.token});
+      if(r?.status!=="plugin-tool-dispatched"){await call({operation:"plugin-tool-cancel",pluginTool:grant.token});return menu(r?.status==="refused"?"refused":"uncertain","plugin-tool-confirm-unverified");}
+      let stable=0,observations=0;
+      while(compatible()){
+        const checked=await call({operation:"plugin-tool-verify",pluginTool:grant.token});
+        if(checked?.status==="refused"&&checked.reason==="plugin-detail-owner-unverified")return uncertain("plugin-tool-provider-confirmation-unverified");
+        if(checked?.status==="plugin-tool-confirmed"){
+          if(!stable)stable=Date.now();observations++;
+          if(observations>=3&&Date.now()-stable>=500){await call({operation:"plugin-tool-cancel",pluginTool:grant.token});return menu("confirmed");}
+        }else{stable=0;observations=0;}
+        await sleep(120);
+      }
+      return uncertain("plugin-tool-value-unconfirmed");
+    }finally{busy=false;}
+  }
+  return{act,actText,actPrivacy,actArchive,actShortcut,actPluginTool,allowsPluginRoute(value:string){return !disposed&&detailTarget!==null&&canonicalSettingsRoute(value)===detailTarget.route;},dispose(){disposed=true;current=null;textEditor=null;privacyGrant=null;archiveGrant=null;shortcutEditor=null;pluginToolGrant=null;detailTarget=null;petTransport?.dispose();}};
 }

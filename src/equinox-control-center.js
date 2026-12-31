@@ -2761,10 +2761,12 @@ function clearAssistantAccountText(menu) {
         delete menu.editor;
         delete menu.privacy;
         delete menu.shortcut;
+        delete menu.pluginTool;
     }
     $("assistant-native-account-shortcut-editor").hidden = true;
     $("assistant-native-account-shortcut-capture").value = "";
     $("assistant-native-account-privacy-confirmation").hidden = true;
+    $("assistant-native-account-plugin-tool-confirmation").hidden = true;
     for (const id of instructionFieldIds) {
         const input = assistantTextInput(id);
         input.value = "";
@@ -2828,7 +2830,7 @@ async function recoverAssistantAccountText(menu, restoreFocus = true) {
 }
 async function invokeAssistantAccountText(menu, operation, restoreFocus = true) {
     const bridge = window.equinoxShell;
-    if (!bridge?.assistantAccountText || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.accountTextRecovery || menu.privacy || menu.shortcut)
+    if (!bridge?.assistantAccountText || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.accountTextRecovery || menu.privacy || menu.shortcut || menu.pluginTool)
         return false;
     const editor = menu.editor, token = operation === "open" ? menu.menu?.token : editor?.token;
     if (!token || operation === "open" && (editor || !menu.menu?.items.some(isCustomInstructionsItem)))
@@ -2966,7 +2968,7 @@ function renderAssistantShortcut(menu) {
 }
 async function invokeAssistantShortcut(menu, operation, option, restoreFocus = true) {
     const bridge = window.equinoxShell, editor = menu.shortcut, token = operation === "open" ? menu.menu?.token : editor?.token;
-    if (!bridge?.assistantAccountShortcut || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.editor || menu.privacy || menu.accountTextRecovery || !token ||
+    if (!bridge?.assistantAccountShortcut || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.editor || menu.privacy || menu.pluginTool || menu.accountTextRecovery || !token ||
         (operation === "open" ? !option || !isAccountShortcutItem(option) || !menu.menu?.items.some(item => item.id === option.id && isAccountShortcutItem(item)) : !editor || editor.failed || operation === "apply" && !editor.chord))
         return false;
     menu.busy = true;
@@ -3022,6 +3024,81 @@ async function invokeAssistantShortcut(menu, operation, option, restoreFocus = t
 }
 function modelImprovementItem(item) {
     return item.id === "model-improvement" && item.label === "Improve the model for everyone" && item.kind === "choice" && item.control === "privacy-switch" && typeof item.selected === "boolean" && !item.disabled;
+}
+function pluginToolItem(item) {
+    return /^plugin-tool:\d+$/u.test(item.id) && item.kind === "choice" && item.control === "plugin-tool-switch" && typeof item.selected === "boolean" && !item.disabled;
+}
+function renderAssistantPluginTool(menu) {
+    const confirmation = menu.pluginTool;
+    if (!confirmation)
+        return;
+    $("assistant-native-account-plugin-tool-app").textContent = confirmation.app;
+    $("assistant-native-account-plugin-tool-name").textContent = confirmation.tool;
+    setText("assistant-native-account-plugin-tool-from", confirmation.from ? "On" : "Off");
+    setText("assistant-native-account-plugin-tool-to", confirmation.to ? "On" : "Off");
+    setText("assistant-native-account-plugin-tool-consequence", confirmation.to ?
+        "This makes this tool available to ChatGPT through the connected app. Existing permissions and approvals still apply." :
+        "This makes this tool unavailable to ChatGPT through the connected app. The app stays connected.");
+    setText("assistant-native-account-plugin-tool-confirm", confirmation.to ? "Turn on" : "Turn off");
+    $("assistant-native-account-plugin-tool-confirm").disabled = menu.busy;
+    $("assistant-native-account-plugin-tool-cancel").disabled = menu.busy;
+}
+async function invokeAssistantPluginTool(menu, operation, option, restoreFocus = true) {
+    const bridge = window.equinoxShell, confirmation = menu.pluginTool, token = operation === "prepare" ? menu.menu?.token : confirmation?.token, app = menu.menu?.title;
+    if (!bridge?.assistantAccountPluginTool || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.editor || menu.privacy || menu.shortcut || menu.accountTextRecovery || !token ||
+        (operation === "prepare" ? !app || !option || !pluginToolItem(option) || !menu.menu?.items.some(item => item.id === option.id && pluginToolItem(item)) : !confirmation))
+        return false;
+    menu.busy = true;
+    menu.notice = "";
+    delete menu.reasonCode;
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    let pending;
+    try {
+        pending = bridge.assistantAccountPluginTool({ tabId: menu.tabId, route: menu.route, operation, token, ...(operation === "prepare" ? { id: option.id } : {}) });
+    }
+    catch { /* Never repeat an uncertain consent action. */ }
+    renderAssistantMenu();
+    renderAssistantPresentation();
+    let receipt = { outcome: "uncertain" };
+    try {
+        if (pending)
+            receipt = await pending;
+    }
+    catch { /* Never repeat an uncertain consent action. */ }
+    if (!sameAssistantMenu(menu))
+        return false;
+    menu.busy = false;
+    const observed = receipt?.confirmation;
+    if (receipt?.outcome === "confirmed" && operation === "prepare" && observed && typeof observed.token === "string" && observed.token !== token && observed.token.length > 0 && observed.token.length <= 256 && observed.app === app && observed.tool === option.label && observed.from === option.selected && observed.to === !option.selected) {
+        menu.pluginTool = { token: observed.token, app: observed.app, tool: observed.tool, from: observed.from, to: observed.to };
+        delete menu.menu;
+        renderAssistantMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    if (receipt?.outcome === "confirmed" && operation !== "prepare" && !observed) {
+        const fresh = freshAccountTextMenu(receipt.menu, token);
+        const matching = fresh?.items.filter(item => /^plugin-tool:\d+$/u.test(item.id) && item.label === confirmation.tool && item.kind === "choice" && typeof item.selected === "boolean");
+        if (operation === "cancel" || fresh?.title === confirmation.app && matching?.length === 1 && matching[0].selected === confirmation.to) {
+            clearAssistantAccountText(menu);
+            if (operation === "confirm")
+                showToast("Connected app tool setting updated.");
+            if (fresh) {
+                menu.menu = fresh;
+                menu.notice = "";
+                renderAssistantMenu(true);
+                renderAssistantPresentation();
+                return false;
+            }
+            forgetAssistantMenu(restoreFocus, true);
+            invalidateAssistantPresentation(true);
+            return true;
+        }
+    }
+    clearAssistantAccountText(menu);
+    menu.accountRecoveryNotice = "The connected app tool setting could not be verified. No change was repeated.";
+    return recoverAssistantAccountText(menu, restoreFocus);
 }
 function renderAssistantPrivacyConfirmation(menu) {
     const confirmation = menu.privacy;
@@ -3159,7 +3236,24 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     privacyPanel.hidden = !menu.privacy;
     const shortcutPanel = $("assistant-native-account-shortcut-editor");
     shortcutPanel.hidden = !menu.shortcut;
-    items.hidden = !!menu.editor || !!menu.privacy || !!menu.shortcut;
+    const pluginToolPanel = $("assistant-native-account-plugin-tool-confirmation");
+    pluginToolPanel.hidden = !menu.pluginTool;
+    items.hidden = !!menu.editor || !!menu.privacy || !!menu.shortcut || !!menu.pluginTool;
+    if (menu.pluginTool) {
+        categories.replaceChildren();
+        categories.hidden = true;
+        items.replaceChildren();
+        $("assistant-native-account-empty").hidden = true;
+        $("assistant-native-account-partial").hidden = true;
+        renderAssistantPluginTool(menu);
+        positionAssistantMenu();
+        if (menu.busy)
+            popup.focus();
+        else if (focus)
+            requestAnimationFrame(() => { if (sameAssistantMenu(menu) && menu.pluginTool)
+                $("assistant-native-account-plugin-tool-cancel").focus(); });
+        return;
+    }
     if (menu.shortcut) {
         categories.replaceChildren();
         categories.hidden = true;
@@ -3211,7 +3305,8 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         button.type = "button";
         button.className = "assistant-native-menu-item";
         const privacySwitch = account && !categoryRow && modelImprovementItem(option) && !!window.equinoxShell?.assistantAccountPrivacy;
-        const accountSwitch = account && !categoryRow && (option.control === "switch" && typeof option.selected === "boolean" || privacySwitch);
+        const pluginSwitch = account && !categoryRow && pluginToolItem(option) && !!window.equinoxShell?.assistantAccountPluginTool;
+        const accountSwitch = account && !categoryRow && (option.control === "switch" && typeof option.selected === "boolean" || privacySwitch || pluginSwitch);
         if (account) {
             if (categoryRow)
                 button.classList.add("assistant-native-account-category");
@@ -3234,7 +3329,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         const accountText = account && isCustomInstructionsItem(option) && !!window.equinoxShell?.assistantAccountText;
         const accountShortcut = account && isAccountShortcutItem(option) && !!window.equinoxShell?.assistantAccountShortcut;
         const attachmentOption = isAssistantAttachmentOption(menu, option);
-        button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText && !attachmentOption && !accountShortcut || option.control === "privacy-switch" && !privacySwitch;
+        button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText && !attachmentOption && !accountShortcut || option.control === "privacy-switch" && !privacySwitch || option.control === "plugin-tool-switch" && !pluginSwitch;
         const content = document.createElement("span");
         content.className = "assistant-native-menu-content";
         const label = document.createElement("strong");
@@ -3270,6 +3365,11 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
             if (privacySwitch) {
                 if (event.isTrusted)
                     void invokeAssistantAccountPrivacy(menu, "prepare");
+                return;
+            }
+            if (pluginSwitch) {
+                if (event.isTrusted)
+                    void invokeAssistantPluginTool(menu, "prepare", option);
                 return;
             }
             if (accountText) {
@@ -3438,6 +3538,14 @@ async function dismissAssistantMenu(restoreFocus = true) {
         return false;
     if (menu.accountTextRecovery)
         return recoverAssistantAccountText(menu, restoreFocus);
+    if (menu.pluginTool) {
+        const closed = await invokeAssistantPluginTool(menu, "cancel", undefined, restoreFocus);
+        if (closed)
+            return true;
+        if (menu.pluginTool || menu.accountTextRecovery)
+            return false;
+        return dismissAssistantMenu(restoreFocus);
+    }
     if (menu.privacy) {
         const closed = await invokeAssistantAccountPrivacy(menu, "cancel", restoreFocus);
         if (closed)
@@ -4148,6 +4256,10 @@ function bindAssistantPresentation() {
     } });
     $("assistant-native-account-text-save").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.editor)
         void invokeAssistantAccountText(menu, "save"); });
+    $("assistant-native-account-plugin-tool-confirm").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.pluginTool)
+        void invokeAssistantPluginTool(menu, "confirm"); });
+    $("assistant-native-account-plugin-tool-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.pluginTool)
+        void invokeAssistantPluginTool(menu, "cancel"); });
     $("assistant-native-account-privacy-confirm").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.privacy)
         void invokeAssistantAccountPrivacy(menu, "confirm"); });
     $("assistant-native-account-privacy-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.privacy)
@@ -4243,7 +4355,7 @@ function bindAssistantPresentation() {
             (next ?? $("assistant-native-menu")).focus();
             return;
         }
-        if (assistantMenuState?.editor || assistantMenuState?.privacy || assistantMenuState?.shortcut)
+        if (assistantMenuState?.editor || assistantMenuState?.privacy || assistantMenuState?.shortcut || assistantMenuState?.pluginTool)
             return;
         const rows = [...(account ? $("assistant-native-menu") : $("assistant-native-menu-items")).querySelectorAll(account ? ".assistant-native-menu-item:not(:disabled)" : "button:not(:disabled)")];
         if (!rows.length)

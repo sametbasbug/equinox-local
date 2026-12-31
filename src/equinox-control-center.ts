@@ -16,7 +16,7 @@ type UiState = Record<string, UiRemoteData>;
 type AssistantProviderRun = {text:string;format:"plain"|"strong"|"emphasis"|"code"|"link"};
 type AssistantProviderActivity = {id:string;turnId:string;scopeId:string;state:string;operation:string;command:string;stdout:string;stderr:string;result:string;error:string;exit:number|null;duration:number|null;truncated:boolean;order:number;placement:"before"|"after"};
 type AssistantNativeMenuKind = "model"|"effort"|"files"|"account"|"history";
-type AssistantNativeMenuItem = {id:string;label:string;detail?:string;selected?:boolean;disabled?:boolean;kind?:"choice"|"submenu"|"dialog";control?:"switch"|"text"|"privacy-switch"|"shortcut"};
+type AssistantNativeMenuItem = {id:string;label:string;detail?:string;selected?:boolean;disabled?:boolean;kind?:"choice"|"submenu"|"dialog";control?:"switch"|"text"|"privacy-switch"|"shortcut"|"plugin-tool-switch"};
 type AssistantNativeMenu = {token:string;title:string;items:AssistantNativeMenuItem[];partial?:boolean};
 type AssistantNativeMenuReceipt = AssistantProviderReceipt & {menu?:AssistantNativeMenu};
 type InstructionFieldId="instructions"|"nickname"|"occupation"|"about";
@@ -26,6 +26,9 @@ const instructionFieldIds=["instructions","nickname","occupation","about"] as co
 const instructionFieldLabels:Record<InstructionFieldId,string>={instructions:"ChatGPT instructions",nickname:"Nickname",occupation:"Occupation",about:"More about you"};
 type AssistantAccountTextRequest={tabId:string;route:string;operation:"open"|"save"|"cancel";token:string;id?:string;text?:string|InstructionValues};
 type AssistantAccountTextReceipt=AssistantProviderReceipt&{editor?:{token:string;label:"Custom Instructions";value:string;maxLength:number;fields?:InstructionEditorField[]};menu?:AssistantNativeMenu};
+type AssistantAccountPluginToolRequest={tabId:string;route:string;operation:"prepare"|"confirm"|"cancel";token:string;id?:string};
+type AssistantAccountPluginToolConfirmation={token:string;app:string;tool:string;from:boolean;to:boolean};
+type AssistantAccountPluginToolReceipt=AssistantProviderReceipt&{confirmation?:AssistantAccountPluginToolConfirmation;menu?:AssistantNativeMenu};
 type AssistantAccountPrivacyRequest={tabId:string;route:string;operation:"prepare"|"confirm"|"cancel";token:string;id?:string};
 type AssistantAccountPrivacyConfirmation={token:string;label:"Improve the model for everyone";from:boolean;to:boolean};
 type AssistantAccountPrivacyReceipt=AssistantProviderReceipt&{confirmation?:AssistantAccountPrivacyConfirmation;menu?:AssistantNativeMenu};
@@ -76,7 +79,7 @@ type AssistantDraftSelection = {
 };
 declare global {
   interface Window {
-    equinoxShell?: {assistantSidebarLoadMore?:(value:{tabId:string;route:string;token:string})=>Promise<AssistantProviderReceipt>;assistantTranscriptActions?:(value:AssistantTranscriptRequest)=>Promise<AssistantTranscriptReceipt>;assistantNativeMenu?:(value:AssistantNativeMenuRequest)=>Promise<AssistantNativeMenuReceipt>;assistantSidebarProject?:(value:AssistantSidebarProjectRequest)=>Promise<AssistantProviderReceipt>;assistantSidebarAction?:(value:AssistantSidebarRowRequest)=>Promise<AssistantSidebarRowReceipt>;assistantAttachment?:(value:AssistantAttachmentRequest)=>Promise<AssistantAttachmentReceipt>;assistantAccountText?:(value:AssistantAccountTextRequest)=>Promise<AssistantAccountTextReceipt>;assistantAccountShortcut?:(value:AssistantAccountShortcutRequest)=>Promise<AssistantAccountShortcutReceipt>;assistantAccountPrivacy?:(value:AssistantAccountPrivacyRequest)=>Promise<AssistantAccountPrivacyReceipt>;assistantSignIn?:(value:{tabId:string})=>Promise<boolean>;assistantPresentationReconcile:(value:{tabId:string;route:string;decision:"verify";actionToken?:string})=>Promise<AssistantReviewReceipt>;assistantDraftPresence:(value:{tabId:string;hasDraft:boolean})=>Promise<void>;assistantPresentation:(active?:boolean,readinessOnly?:boolean)=>Promise<{tabId:string;snapshot:AssistantProviderSnapshot;sidebarAction?:{route:string;id:string;pending:boolean}}|null>;assistantPresentationAct:(value:{tabId:string;action:AssistantProviderAction})=>Promise<AssistantProviderReceipt>;assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<AssistantContextInsertion|false>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<AssistantContextInsertion|false>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null,expectedTabId?:string|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:(value?:{tabId:string;route:string|null})=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
+    equinoxShell?: {assistantSidebarLoadMore?:(value:{tabId:string;route:string;token:string})=>Promise<AssistantProviderReceipt>;assistantTranscriptActions?:(value:AssistantTranscriptRequest)=>Promise<AssistantTranscriptReceipt>;assistantNativeMenu?:(value:AssistantNativeMenuRequest)=>Promise<AssistantNativeMenuReceipt>;assistantSidebarProject?:(value:AssistantSidebarProjectRequest)=>Promise<AssistantProviderReceipt>;assistantSidebarAction?:(value:AssistantSidebarRowRequest)=>Promise<AssistantSidebarRowReceipt>;assistantAttachment?:(value:AssistantAttachmentRequest)=>Promise<AssistantAttachmentReceipt>;assistantAccountText?:(value:AssistantAccountTextRequest)=>Promise<AssistantAccountTextReceipt>;assistantAccountShortcut?:(value:AssistantAccountShortcutRequest)=>Promise<AssistantAccountShortcutReceipt>;assistantAccountPrivacy?:(value:AssistantAccountPrivacyRequest)=>Promise<AssistantAccountPrivacyReceipt>;assistantAccountPluginTool?:(value:AssistantAccountPluginToolRequest)=>Promise<AssistantAccountPluginToolReceipt>;assistantSignIn?:(value:{tabId:string})=>Promise<boolean>;assistantPresentationReconcile:(value:{tabId:string;route:string;decision:"verify";actionToken?:string})=>Promise<AssistantReviewReceipt>;assistantDraftPresence:(value:{tabId:string;hasDraft:boolean})=>Promise<void>;assistantPresentation:(active?:boolean,readinessOnly?:boolean)=>Promise<{tabId:string;snapshot:AssistantProviderSnapshot;sidebarAction?:{route:string;id:string;pending:boolean}}|null>;assistantPresentationAct:(value:{tabId:string;action:AssistantProviderAction})=>Promise<AssistantProviderReceipt>;assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<AssistantContextInsertion|false>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<AssistantContextInsertion|false>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null,expectedTabId?:string|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:(value?:{tabId:string;route:string|null})=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
   }
 }
 const $ = (id:string) => document.getElementById(id) as UiDomControl;
@@ -660,7 +663,7 @@ const assistantMenuAnchors:Readonly<Record<AssistantNativeMenuKind,string>>={
   model:"assistant-native-model",effort:"assistant-native-effort",files:"assistant-native-attachments",account:"assistant-native-account",history:"assistant-native-history"
 };
 type AssistantNativeMenuTarget={tabId:string;route:string;kind:AssistantNativeMenuKind};
-type AssistantNativeMenuState=AssistantNativeMenuTarget&{menu?:AssistantNativeMenu;busy:boolean;notice:string;reasonCode?:string;failed?:boolean;query?:string;queried?:boolean;editor?:AssistantAccountTextState;privacy?:AssistantAccountPrivacyConfirmation;shortcut?:AssistantAccountShortcutState;accountTextRecovery?:boolean;accountRecoveryNotice?:string};
+type AssistantNativeMenuState=AssistantNativeMenuTarget&{menu?:AssistantNativeMenu;busy:boolean;notice:string;reasonCode?:string;failed?:boolean;query?:string;queried?:boolean;editor?:AssistantAccountTextState;privacy?:AssistantAccountPrivacyConfirmation;pluginTool?:AssistantAccountPluginToolConfirmation;shortcut?:AssistantAccountShortcutState;accountTextRecovery?:boolean;accountRecoveryNotice?:string};
 const assistantMenuRecoveryTargets=new Map<string,AssistantNativeMenuTarget>();
 let assistantLastMenuDiagnostic:(AssistantNativeMenuTarget&{code:string})|null=null;
 const assistantMenuReasonCodes=new Set([
@@ -2132,10 +2135,11 @@ function assistantInstructionDraftValid(editor:AssistantAccountTextState){
   return instructionFieldIds.every(id=>values[id].length<=fields[id].maxLength&&!values[id].includes("\0"))&&instructionFieldIds.some(id=>values[id]!==fields[id].original);
 }
 function clearAssistantAccountText(menu?:AssistantNativeMenuState|null){
-  if(menu){delete menu.editor;delete menu.privacy;delete menu.shortcut;}
+  if(menu){delete menu.editor;delete menu.privacy;delete menu.shortcut;delete menu.pluginTool;}
   $("assistant-native-account-shortcut-editor").hidden=true;
   ($("assistant-native-account-shortcut-capture") as unknown as HTMLInputElement).value="";
   $("assistant-native-account-privacy-confirmation").hidden=true;
+  $("assistant-native-account-plugin-tool-confirmation").hidden=true;
   for(const id of instructionFieldIds){const input=assistantTextInput(id);input.value="";input.removeAttribute("maxlength");}
   $("assistant-native-account-text-profile").hidden=true;
   setText("assistant-native-account-text-label","Custom Instructions");
@@ -2177,7 +2181,7 @@ async function recoverAssistantAccountText(menu:AssistantNativeMenuState,restore
 }
 async function invokeAssistantAccountText(menu:AssistantNativeMenuState,operation:AssistantAccountTextRequest["operation"],restoreFocus=true){
   const bridge=window.equinoxShell;
-  if(!bridge?.assistantAccountText||!sameAssistantMenu(menu)||menu.kind!=="account"||menu.busy||menu.accountTextRecovery||menu.privacy||menu.shortcut)return false;
+  if(!bridge?.assistantAccountText||!sameAssistantMenu(menu)||menu.kind!=="account"||menu.busy||menu.accountTextRecovery||menu.privacy||menu.shortcut||menu.pluginTool)return false;
   const editor=menu.editor,token=operation==="open"?menu.menu?.token:editor?.token;
   if(!token||operation==="open"&&(editor||!menu.menu?.items.some(isCustomInstructionsItem)))return false;
   if(operation!=="open"&&(!editor||editor.failed))return false;
@@ -2259,7 +2263,7 @@ function renderAssistantShortcut(menu:AssistantNativeMenuState){
 }
 async function invokeAssistantShortcut(menu:AssistantNativeMenuState,operation:AssistantAccountShortcutRequest["operation"],option?:AssistantNativeMenuItem,restoreFocus=true){
   const bridge=window.equinoxShell,editor=menu.shortcut,token=operation==="open"?menu.menu?.token:editor?.token;
-  if(!bridge?.assistantAccountShortcut||!sameAssistantMenu(menu)||menu.kind!=="account"||menu.busy||menu.editor||menu.privacy||menu.accountTextRecovery||!token||
+  if(!bridge?.assistantAccountShortcut||!sameAssistantMenu(menu)||menu.kind!=="account"||menu.busy||menu.editor||menu.privacy||menu.pluginTool||menu.accountTextRecovery||!token||
     (operation==="open"?!option||!isAccountShortcutItem(option)||!menu.menu?.items.some(item=>item.id===option.id&&isAccountShortcutItem(item)):!editor||editor.failed||operation==="apply"&&!editor.chord))return false;
   menu.busy=true;menu.notice="";delete menu.reasonCode;renderAssistantMenu();renderAssistantPresentation();++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
   let receipt:AssistantAccountShortcutReceipt={outcome:"uncertain"};
@@ -2283,6 +2287,51 @@ async function invokeAssistantShortcut(menu:AssistantNativeMenuState,operation:A
 }
 function modelImprovementItem(item:AssistantNativeMenuItem){
   return item.id==="model-improvement"&&item.label==="Improve the model for everyone"&&item.kind==="choice"&&item.control==="privacy-switch"&&typeof item.selected==="boolean"&&!item.disabled;
+}
+function pluginToolItem(item:AssistantNativeMenuItem){
+  return /^plugin-tool:\d+$/u.test(item.id)&&item.kind==="choice"&&item.control==="plugin-tool-switch"&&typeof item.selected==="boolean"&&!item.disabled;
+}
+function renderAssistantPluginTool(menu:AssistantNativeMenuState){
+  const confirmation=menu.pluginTool;if(!confirmation)return;
+  $("assistant-native-account-plugin-tool-app").textContent=confirmation.app;
+  $("assistant-native-account-plugin-tool-name").textContent=confirmation.tool;
+  setText("assistant-native-account-plugin-tool-from",confirmation.from?"On":"Off");
+  setText("assistant-native-account-plugin-tool-to",confirmation.to?"On":"Off");
+  setText("assistant-native-account-plugin-tool-consequence",confirmation.to?
+    "This makes this tool available to ChatGPT through the connected app. Existing permissions and approvals still apply.":
+    "This makes this tool unavailable to ChatGPT through the connected app. The app stays connected.");
+  setText("assistant-native-account-plugin-tool-confirm",confirmation.to?"Turn on":"Turn off");
+  $("assistant-native-account-plugin-tool-confirm").disabled=menu.busy;
+  $("assistant-native-account-plugin-tool-cancel").disabled=menu.busy;
+}
+async function invokeAssistantPluginTool(menu:AssistantNativeMenuState,operation:AssistantAccountPluginToolRequest["operation"],option?:AssistantNativeMenuItem,restoreFocus=true){
+  const bridge=window.equinoxShell,confirmation=menu.pluginTool,token=operation==="prepare"?menu.menu?.token:confirmation?.token,app=menu.menu?.title;
+  if(!bridge?.assistantAccountPluginTool||!sameAssistantMenu(menu)||menu.kind!=="account"||menu.busy||menu.editor||menu.privacy||menu.shortcut||menu.accountTextRecovery||!token||
+    (operation==="prepare"?!app||!option||!pluginToolItem(option)||!menu.menu?.items.some(item=>item.id===option.id&&pluginToolItem(item)):!confirmation))return false;
+  menu.busy=true;menu.notice="";delete menu.reasonCode;++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
+  let pending:Promise<AssistantAccountPluginToolReceipt>|undefined;
+  try{pending=bridge.assistantAccountPluginTool({tabId:menu.tabId,route:menu.route,operation,token,...(operation==="prepare"?{id:option!.id}:{})});}catch{/* Never repeat an uncertain consent action. */}
+  renderAssistantMenu();renderAssistantPresentation();
+  let receipt:AssistantAccountPluginToolReceipt={outcome:"uncertain"};
+  try{if(pending)receipt=await pending;}catch{/* Never repeat an uncertain consent action. */}
+  if(!sameAssistantMenu(menu))return false;
+  menu.busy=false;const observed=receipt?.confirmation;
+  if(receipt?.outcome==="confirmed"&&operation==="prepare"&&observed&&typeof observed.token==="string"&&observed.token!==token&&observed.token.length>0&&observed.token.length<=256&&observed.app===app&&observed.tool===option!.label&&observed.from===option!.selected&&observed.to===!option!.selected){
+    menu.pluginTool={token:observed.token,app:observed.app,tool:observed.tool,from:observed.from,to:observed.to};delete menu.menu;renderAssistantMenu(true);renderAssistantPresentation();return false;
+  }
+  if(receipt?.outcome==="confirmed"&&operation!=="prepare"&&!observed){
+    const fresh=freshAccountTextMenu(receipt.menu,token);
+    const matching=fresh?.items.filter(item=>/^plugin-tool:\d+$/u.test(item.id)&&item.label===confirmation!.tool&&item.kind==="choice"&&typeof item.selected==="boolean");
+    if(operation==="cancel"||fresh?.title===confirmation!.app&&matching?.length===1&&matching[0]!.selected===confirmation!.to){
+      clearAssistantAccountText(menu);
+      if(operation==="confirm")showToast("Connected app tool setting updated.");
+      if(fresh){menu.menu=fresh;menu.notice="";renderAssistantMenu(true);renderAssistantPresentation();return false;}
+      forgetAssistantMenu(restoreFocus,true);invalidateAssistantPresentation(true);return true;
+    }
+  }
+  clearAssistantAccountText(menu);
+  menu.accountRecoveryNotice="The connected app tool setting could not be verified. No change was repeated.";
+  return recoverAssistantAccountText(menu,restoreFocus);
 }
 function renderAssistantPrivacyConfirmation(menu:AssistantNativeMenuState){
   const confirmation=menu.privacy;if(!confirmation)return;
@@ -2382,7 +2431,15 @@ function renderAssistantMenu(focus=false,focusHistorySearch=false){
   textEditor.hidden=!menu.editor;
   const privacyPanel=$("assistant-native-account-privacy-confirmation");privacyPanel.hidden=!menu.privacy;
   const shortcutPanel=$("assistant-native-account-shortcut-editor");shortcutPanel.hidden=!menu.shortcut;
-  items.hidden=!!menu.editor||!!menu.privacy||!!menu.shortcut;
+  const pluginToolPanel=$("assistant-native-account-plugin-tool-confirmation");pluginToolPanel.hidden=!menu.pluginTool;
+  items.hidden=!!menu.editor||!!menu.privacy||!!menu.shortcut||!!menu.pluginTool;
+  if(menu.pluginTool){
+    categories.replaceChildren();categories.hidden=true;items.replaceChildren();
+    $("assistant-native-account-empty").hidden=true;$("assistant-native-account-partial").hidden=true;
+    renderAssistantPluginTool(menu);positionAssistantMenu();
+    if(menu.busy)popup.focus();else if(focus)requestAnimationFrame(()=>{if(sameAssistantMenu(menu)&&menu.pluginTool)$("assistant-native-account-plugin-tool-cancel").focus();});
+    return;
+  }
   if(menu.shortcut){
     categories.replaceChildren();categories.hidden=true;items.replaceChildren();
     $("assistant-native-account-empty").hidden=true;$("assistant-native-account-partial").hidden=true;
@@ -2410,7 +2467,8 @@ function renderAssistantMenu(focus=false,focusHistorySearch=false){
   function buildOption(option:AssistantNativeMenuItem,categoryRow:boolean){
     const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";
     const privacySwitch=account&&!categoryRow&&modelImprovementItem(option)&&!!window.equinoxShell?.assistantAccountPrivacy;
-    const accountSwitch=account&&!categoryRow&&(option.control==="switch"&&typeof option.selected==="boolean"||privacySwitch);
+    const pluginSwitch=account&&!categoryRow&&pluginToolItem(option)&&!!window.equinoxShell?.assistantAccountPluginTool;
+    const accountSwitch=account&&!categoryRow&&(option.control==="switch"&&typeof option.selected==="boolean"||privacySwitch||pluginSwitch);
     if(account){
       if(categoryRow)button.classList.add("assistant-native-account-category");
       if(accountSwitch){button.classList.add("assistant-native-account-switch");button.setAttribute("role","switch");button.setAttribute("aria-checked",String(option.selected));}
@@ -2424,7 +2482,7 @@ function renderAssistantMenu(focus=false,focusHistorySearch=false){
     const accountText=account&&isCustomInstructionsItem(option)&&!!window.equinoxShell?.assistantAccountText;
     const accountShortcut=account&&isAccountShortcutItem(option)&&!!window.equinoxShell?.assistantAccountShortcut;
     const attachmentOption=isAssistantAttachmentOption(menu!,option);
-    button.disabled=menu!.busy||option.disabled===true||option.kind==="dialog"&&!accountText&&!attachmentOption&&!accountShortcut||option.control==="privacy-switch"&&!privacySwitch;
+    button.disabled=menu!.busy||option.disabled===true||option.kind==="dialog"&&!accountText&&!attachmentOption&&!accountShortcut||option.control==="privacy-switch"&&!privacySwitch||option.control==="plugin-tool-switch"&&!pluginSwitch;
     const content=document.createElement("span");content.className="assistant-native-menu-content";
     const label=document.createElement("strong");label.textContent=localizeUiText(attachmentOption?"Add files to ChatGPT":option.label);content.append(label);
     if(attachmentOption){const detail=document.createElement("small");detail.textContent=localizeUiText("Choose local files to upload to ChatGPT.");content.append(detail);}
@@ -2435,6 +2493,7 @@ function renderAssistantMenu(focus=false,focusHistorySearch=false){
     button.append(content,mark);button.addEventListener("click",event=>{
       if(attachmentOption){if(event.isTrusted)void invokeAssistantAttachment("pick",undefined,menu!,option.id);return;}
       if(privacySwitch){if(event.isTrusted)void invokeAssistantAccountPrivacy(menu!,"prepare");return;}
+      if(pluginSwitch){if(event.isTrusted)void invokeAssistantPluginTool(menu!,"prepare",option);return;}
       if(accountText){if(event.isTrusted)void invokeAssistantAccountText(menu!,"open");return;}
       if(accountShortcut){if(event.isTrusted)void invokeAssistantShortcut(menu!,"open",option);return;}
       if(!account||event.isTrusted)void invokeAssistantMenu(menu!,"select",option.id);
@@ -2552,6 +2611,10 @@ async function dismissAssistantMenu(restoreFocus=true){
   if(!menu)return true;
   if(menu.busy)return false;
   if(menu.accountTextRecovery)return recoverAssistantAccountText(menu,restoreFocus);
+  if(menu.pluginTool){
+    const closed=await invokeAssistantPluginTool(menu,"cancel",undefined,restoreFocus);
+    if(closed)return true;if(menu.pluginTool||menu.accountTextRecovery)return false;return dismissAssistantMenu(restoreFocus);
+  }
   if(menu.privacy){
     const closed=await invokeAssistantAccountPrivacy(menu,"cancel",restoreFocus);
     if(closed)return true;
@@ -3008,6 +3071,8 @@ function bindAssistantPresentation(){
   $("assistant-native-account-shortcut-apply").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.shortcut)void invokeAssistantShortcut(menu,"apply");});
   $("assistant-native-account-shortcut-cancel").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.shortcut){if(menu.shortcut.failed)void dismissAssistantMenu();else void invokeAssistantShortcut(menu,"cancel");}});
   $("assistant-native-account-text-save").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.editor)void invokeAssistantAccountText(menu,"save");});
+  $("assistant-native-account-plugin-tool-confirm").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.pluginTool)void invokeAssistantPluginTool(menu,"confirm");});
+  $("assistant-native-account-plugin-tool-cancel").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.pluginTool)void invokeAssistantPluginTool(menu,"cancel");});
   $("assistant-native-account-privacy-confirm").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.privacy)void invokeAssistantAccountPrivacy(menu,"confirm");});
   $("assistant-native-account-privacy-cancel").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.privacy)void invokeAssistantAccountPrivacy(menu,"cancel");});
   $("assistant-native-sidebar-menu-close").addEventListener("click",event=>{const menu=assistantSidebarRowMenu;if(event.isTrusted&&menu&&!menu.busy){if(menu.uncertain)void invokeSidebarRowMenu(menu,"recover");else void invokeSidebarRowMenu(menu,"close");}});
@@ -3055,7 +3120,7 @@ function bindAssistantPresentation(){
       const next=event.shiftKey?controls[index<0?controls.length-1:(index-1+controls.length)%controls.length]:controls[(index+1)%controls.length];
       event.preventDefault();(next??$("assistant-native-menu")).focus();return;
     }
-    if(assistantMenuState?.editor||assistantMenuState?.privacy||assistantMenuState?.shortcut)return;
+    if(assistantMenuState?.editor||assistantMenuState?.privacy||assistantMenuState?.shortcut||assistantMenuState?.pluginTool)return;
     const rows=[...(account?$("assistant-native-menu"):$("assistant-native-menu-items")).querySelectorAll<HTMLButtonElement>(account?".assistant-native-menu-item:not(:disabled)":"button:not(:disabled)")];
     if(!rows.length)return;
     const index=rows.findIndex(row=>row===document.activeElement);
