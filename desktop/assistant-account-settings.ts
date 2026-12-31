@@ -13,7 +13,7 @@ export type AssistantAccountSettingsReceipt = {
 export type AssistantAccountTextReceipt = {
   outcome:"confirmed"|"refused"|"uncertain";reason?:string;
   editor?:{token:string;label:"Custom Instructions";value:string;maxLength:number};
-  menu?:AssistantAccountSettingsReceipt["menu"];
+  menu?:NonNullable<AssistantAccountSettingsReceipt["menu"]>;
 };
 type TextOperation="open"|"save"|"cancel";
 type Operation = "open"|"select"|"close";
