@@ -7,6 +7,9 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "Limited conversation view": "Sınırlı sohbet görünümü",
+    "Only verified conversation content is displayed. Some content or actions may be unavailable.": "Yalnızca doğrulanmış sohbet içeriği gösteriliyor. Bazı içerikler veya işlemler kullanılamayabilir.",
+    "Conversation actions are unavailable until the current state can be verified.": "Mevcut durum doğrulanana kadar sohbet işlemleri kullanılamıyor.",
     "Manage the settings available for your connected account.": "Bağlı hesabında kullanılabilen ayarları yönet.",
     "Account categories": "Hesap kategorileri",
     "Choose a category to view its settings.": "Ayarlarını görüntülemek için bir kategori seç.",

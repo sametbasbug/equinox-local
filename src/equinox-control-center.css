@@ -1726,3 +1726,5 @@ body:not(.chat-workspace-active) .service-list {
   .assistant-native-menu.is-account-settings .assistant-native-menu-main {padding:15px;}
   .assistant-native-menu.is-account-settings .assistant-native-menu-header {padding:10px 13px;}
 }
+
+.assistant-native-partial-note {font-size:12px;line-height:1.45;color:var(--muted);padding:9px 12px;margin:8px auto 13px;width:min(100%,var(--assistant-content-width,720px));border:1px solid var(--line);border-radius:8px;background:var(--surface);}

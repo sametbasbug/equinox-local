@@ -674,6 +674,16 @@ function assistantPresentationEligible() {
 function assistantReadySnapshot(snapshot) {
     return snapshot?.status === "ready" && snapshot.route !== null && typeof snapshot.token === "string" && !!snapshot.token;
 }
+function assistantDisplayOnlySnapshot(snapshot) {
+    // Provider snapshots can retain bounded, verified transcript and history
+    // rows while action eligibility is withheld. They never acquire a token
+    // or become a source of delivery/navigation authority in the renderer.
+    return snapshot?.status === "provider" && snapshot.route !== null && snapshot.token === null && snapshot.reason !== "sign-in" &&
+        Array.isArray(snapshot.messages) && Array.isArray(snapshot.conversations) && (snapshot.messages.length > 0 || snapshot.conversations.length > 0);
+}
+function assistantDisplayableSnapshot(snapshot) {
+    return assistantReadySnapshot(snapshot) || assistantDisplayOnlySnapshot(snapshot);
+}
 function observedAssistantUser(snapshot) {
     const name = snapshot?.userName?.trim() || snapshot?.user?.name?.trim() || "";
     return { name: name || localizeUiText("You"), avatar: snapshot?.userAvatar ?? snapshot?.user?.avatar ?? null, known: !!name };
@@ -1030,9 +1040,9 @@ function createAssistantMessageRow(role) {
 }
 function renderAssistantMessages(snapshot) {
     const host = $("assistant-native-messages"), feed = $("assistant-native-feed");
-    // Only verified projected messages are shown. A complex past message is
-    // explicitly represented by its actual identity and a genuine view affordance.
-    const messages = assistantReadySnapshot(snapshot) ? snapshot.messages : [];
+    // Only verified projected messages are shown. Passive rows are safe to
+    // render without conveying any authority to interact with the conversation.
+    const messages = assistantDisplayableSnapshot(snapshot) ? snapshot.messages : [];
     const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 100;
     const old = new Map([...host.children].map(node => [node.dataset.messageId, node]));
     const user = observedAssistantUser(snapshot);
@@ -1119,6 +1129,7 @@ function renderAssistantMessages(snapshot) {
             changed = true;
         }
     $("assistant-native-empty").hidden = messages.length > 0;
+    $("assistant-native-partial-note").hidden = !assistantDisplayOnlySnapshot(snapshot);
     const home = messages.length === 0;
     const main = $("assistant-native-layout").querySelector(".assistant-native-main");
     if (main && main.classList.contains("is-home") !== home) {
@@ -1174,7 +1185,7 @@ function renderAssistantPresentation() {
     if (!$("assistant-presentation"))
         return;
     const value = assistantPresentationSnapshot, snapshot = value?.snapshot;
-    const display = assistantDisplaySnapshot?.tabId === assistantSelectedTab ? assistantDisplaySnapshot.snapshot : assistantReadySnapshot(snapshot) ? snapshot : undefined;
+    const display = assistantDisplaySnapshot?.tabId === assistantSelectedTab ? assistantDisplaySnapshot.snapshot : assistantDisplayableSnapshot(snapshot) ? snapshot : undefined;
     const uncertain = assistantSelectedTab ? assistantUncertain.get(assistantSelectedTab) : undefined;
     const ready = assistantReadySnapshot(snapshot);
     // Keep the app-owned sidebar and tab strip even during a special,
@@ -1187,7 +1198,7 @@ function renderAssistantPresentation() {
         snapshot?.working ? "Agent is responding…" : assistantAwaitingRefresh;
     const unsupported = snapshot?.status === "provider" && !assistantProviderOpen;
     const signedOut = snapshot?.reason === "sign-in";
-    const stateLabel = ready || progress ? "" : signedOut ? "Sign in" : unsupported ? "Conversation not available in Assistant" : chatLoadState === "failed" || chatLoadState === "offline" ? "ChatGPT connection unavailable" : "Connecting to ChatGPT…";
+    const stateLabel = ready || progress ? "" : signedOut ? "Sign in" : unsupported ? (assistantDisplayOnlySnapshot(display) ? "Limited conversation view" : "Conversation not available in Assistant") : chatLoadState === "failed" || chatLoadState === "offline" ? "ChatGPT connection unavailable" : "Connecting to ChatGPT…";
     updateAssistantSidebarToggle();
     $("assistant-native-status").title = localizeUiText(stateLabel);
     $("assistant-native-status").hidden = !stateLabel;
@@ -1235,7 +1246,7 @@ function renderAssistantPresentation() {
     const externalDraft = snapshot?.reason === "provider-draft" && !assistantProviderOpen;
     $("assistant-native-review-draft").hidden = !externalDraft;
     $("assistant-native-review-draft").disabled = !!assistantNativeAction || !!assistantMenuState || !!uncertain;
-    const notice = assistantNativeNotice || (externalDraft ? "A prepared draft needs your review." : unsupported && !assistantRequiredReview && !signedOut ? "This conversation cannot be verified for display in Assistant. Your draft is preserved." : "");
+    const notice = assistantNativeNotice || (externalDraft ? "A prepared draft needs your review." : unsupported && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
     $("assistant-native-notice").hidden = !notice;
     setText("assistant-native-notice", notice);
     const draft = renderAssistantSavedDrafts();
@@ -1447,6 +1458,13 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true) {
     // automatically reopen or repeat it after a lost receipt.
     delete menu.menu;
     menu.notice = result.outcome === "uncertain" ? "The option could not be confirmed. Check the current selection before trying again." : "These options are not available in Assistant yet.";
+    if (menu.kind === "account") {
+        assistantNativeNotice = menu.notice;
+        forgetAssistantMenu(restoreFocus);
+        invalidateAssistantPresentation(true);
+        showToast(menu.notice);
+        return false;
+    }
     renderAssistantMenu(true);
     renderAssistantPresentation();
     return false;
@@ -1556,7 +1574,7 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
     if (snap.reason === "sign-in") {
         assistantDisplaySnapshot = null;
     }
-    if (assistantReadySnapshot(result.snapshot)) {
+    if (result.tabId === assistantSelectedTab && assistantDisplayableSnapshot(result.snapshot)) {
         assistantDisplaySnapshot = result;
         assistantHydratedTabs.add(result.tabId);
         assistantHydrationDeadlines.delete(result.tabId);
@@ -1564,7 +1582,10 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
             assistantInitialHydration = null;
         assistantAwaitingRefresh = "";
     }
-    else if (!assistantDisplaySnapshot || result.tabId !== assistantDisplaySnapshot.tabId || result.snapshot.route === null || result.snapshot.route !== assistantDisplaySnapshot.snapshot.route) {
+    else if (!assistantDisplaySnapshot || result.tabId !== assistantDisplaySnapshot.tabId || result.snapshot.route === null || result.snapshot.route !== assistantDisplaySnapshot.snapshot.route ||
+        // A fresh, non-readiness provider observation without recognized rows
+        // must not keep a now-unverified historical display.
+        (!readinessOnly && snap.status === "provider")) {
         assistantDisplaySnapshot = null;
         if (result.snapshot.route === null)
             setAssistantDraftKey(null);
@@ -1687,7 +1708,7 @@ async function pollAssistantPresentation() {
         }
         const deferPane = snap.status === "provider" && deferInitialProviderPane(result);
         const uncertain = assistantUncertain.has(result.tabId), reason = snap.reason || "";
-        const mustReview = uncertain ? "uncertain" : reason === "active-interactive" ? "approval" : null;
+        const mustReview = uncertain ? "uncertain" : reason === "active-interactive" && snap.eligibilityReason === "provider-approval-button" ? "approval" : null;
         if (mustReview && !assistantProviderOpen && !deferPane) {
             assistantRequiredReview = mustReview;
             assistantProviderOpen = true;
