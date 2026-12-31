@@ -1199,7 +1199,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
       const current=()=>compatible()&&accountSettingsView===settings&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL());
       const receipt=await settings.adapter.act(operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,current)
         .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"account-settings-unavailable"}));
-      if((operation==="close"||receipt.outcome!=="confirmed")&&accountSettingsView===settings)closeAccountSettingsView();
+      if((operation==="close"||receipt.outcome!=="confirmed"&&!receipt.menu)&&accountSettingsView===settings)closeAccountSettingsView();
       return receipt;
     }
     if(operation==="open")closeAccountSettingsView();
