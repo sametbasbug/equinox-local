@@ -1463,6 +1463,14 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-conversation-group:hover:not(:disabled) { background:var(--workspace-hover);color:var(--text); }
 .assistant-native-group-chevron { flex:none;width:12px;line-height:1;text-align:center;color:var(--muted); }
 .assistant-native-conversation-group:first-child { padding-top:2px; }
+.assistant-native-group-header { display:flex;align-items:center;min-width:0;gap:2px;flex:none; }
+.assistant-native-group-header > .assistant-native-conversation-group { flex:1; padding:12px 8px 5px; }
+.assistant-native-group-header:first-child > .assistant-native-conversation-group { padding-top:2px; }
+.assistant-native-group-header > .assistant-native-group-options { display:flex;align-items:center;justify-content:center;opacity:.7;margin-top:6px;width:25px;height:25px; }
+.assistant-native-group-header > .assistant-native-group-options[hidden] { display:none; }
+.assistant-native-group-options svg { width:15px;height:15px; }
+.assistant-native-group-header:hover .assistant-native-group-options,.assistant-native-group-header:focus-within .assistant-native-group-options { opacity:1; }
+
 .assistant-native-conversation { display:flex;flex:none;min-width:0;align-items:center;width:100%;min-height:30px;padding:5px 8px 5px calc(12px + var(--sidebar-depth,0) * 18px);border:0;border-radius:6px;text-align:start;background:transparent;color:var(--text-2);font:inherit;font-size:13px; }
 .assistant-native-conversation:hover:not(:disabled) { background:var(--workspace-hover);color:var(--text); }
 .assistant-native-conversation[aria-current="page"],.assistant-native-conversation[aria-current="page"]:disabled { background:var(--selection-surface);color:var(--text);font-weight:600;opacity:1; }

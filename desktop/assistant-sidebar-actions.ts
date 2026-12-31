@@ -1,10 +1,11 @@
 import {randomUUID} from "node:crypto";
 import type {WebContents} from "electron";
+import {createSidebarOptions,type SidebarOptionMenu} from "./assistant-sidebar-options.js";
 
 export type AssistantSidebarAction="pin"|"unpin"|"rename"|"archive"|"share"|"copy-link"|"lock"|"move-project"|"delete";
 export type AssistantSidebarActionItem={id:AssistantSidebarAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean;detail?:string};
 export type AssistantSidebarProjectTarget={id:string;label:string;disabled:boolean};
-export type AssistantSidebarActionReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantSidebarActionItem[];projectTargets?:AssistantSidebarProjectTarget[]};pending?:boolean;menuClosed?:boolean};
+export type AssistantSidebarActionReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantSidebarActionItem[];projectTargets?:AssistantSidebarProjectTarget[]};pending?:boolean;menuClosed?:boolean;options?:SidebarOptionMenu};
 type Probe={status:"open"|"closed"|"dispatched"|"confirmed"|"unverified-closed"|"refused"|"waiting";reason?:string;items?:AssistantSidebarActionItem[];projectTargets?:AssistantSidebarProjectTarget[];restoredParent?:boolean;document?:string};
 type Input={op:"open"|"read"|"act"|"read-submenu"|"move-project"|"close"|"close-proof"|"verify"|"verify-read";key:string;route:string;id:string;document?:string;expires:number;action?:AssistantSidebarAction;text?:string;projectId?:string;confirmed?:true};
 
@@ -526,6 +527,7 @@ function sidebarOperation(input:Input):Probe{
 }
 
 export function createAssistantSidebarActions(contents:WebContents,copyCanonicalLink?:(url:string)=>boolean){
+  const options=createSidebarOptions(contents);
   type Session={key:string;route:string;id:string;token:string;document:string;items:AssistantSidebarActionItem[];projectTargets?:AssistantSidebarProjectTarget[];pending?:boolean;expires:number;phase?:"open"|"submenu"|"action"|"close"|"copy-close"};
   let session:Session|null=null,terminal:{route:string;id:string;copyFailed?:boolean;archiveUnverified?:boolean}|null=null,busy=false,disposed=false,generation=0;
   const invalidate=(details?:{isMainFrame:boolean})=>{if(details&&!details.isMainFrame)return;generation++;session=null;terminal=null;};
@@ -542,7 +544,7 @@ export function createAssistantSidebarActions(contents:WebContents,copyCanonical
   };
   const poll=async(input:Input,selected:()=>boolean,terminal:(probe:Probe)=>boolean)=>{while(Date.now()<input.expires){const probe=await execute(input,selected);if(!probe||terminal(probe))return probe;await new Promise(resolve=>setTimeout(resolve,70));}return null;};
   async function menu(route:string,id:string,stillSelected:()=>boolean):Promise<AssistantSidebarActionReceipt>{
-    if(busy||session||!stillSelected())return refused("sidebar-busy");busy=true;
+    if(busy||session||options.isOpen()||!stillSelected())return refused("sidebar-busy");busy=true;
     try{const key=randomUUID(),expires=Date.now()+2500;
       // Install quarantine before dispatch to preserve lost receipt semantics.
       const admitted:Session={key,route,id,token:randomUUID(),document:key,items:[],pending:true,expires:Date.now()+60000,phase:"open"};session=admitted;terminal=null;
@@ -632,5 +634,5 @@ export function createAssistantSidebarActions(contents:WebContents,copyCanonical
       return uncertain("sidebar-recovery-unconfirmed");
     }finally{busy=false;}
   }
-  return {menu,act,moveProject,close,recover,isOpen:()=>Boolean(session),observe:()=>session?{route:session.route,id:session.id,pending:Boolean(session.pending)}:null,dispose(){disposed=true;invalidate();contents.removeListener("did-start-navigation",invalidate);contents.removeListener("render-process-gone",gone);}};
+  return {menu,act,moveProject,close,recover,options,isOpen:()=>Boolean(session)||options.isOpen(),observe:()=>session?{route:session.route,id:session.id,pending:Boolean(session.pending)}:options.observe(),dispose(){options.dispose();disposed=true;invalidate();contents.removeListener("did-start-navigation",invalidate);contents.removeListener("render-process-gone",gone);}};
 }

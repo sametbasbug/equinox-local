@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createSidebarOptions } from "./assistant-sidebar-options.js";
 // Fixed isolated-world DOM adapter. No URLs, private provider data, generic
 // controls, or arbitrary script are accepted from the native UI.
 function sidebarOperation(input) {
@@ -753,6 +754,7 @@ function sidebarOperation(input) {
     return { status: "dispatched" };
 }
 export function createAssistantSidebarActions(contents, copyCanonicalLink) {
+    const options = createSidebarOptions(contents);
     let session = null, terminal = null, busy = false, disposed = false, generation = 0;
     const invalidate = (details) => { if (details && !details.isMainFrame)
         return; generation++; session = null; terminal = null; };
@@ -786,7 +788,7 @@ export function createAssistantSidebarActions(contents, copyCanonicalLink) {
         await new Promise(resolve => setTimeout(resolve, 70));
     } return null; };
     async function menu(route, id, stillSelected) {
-        if (busy || session || !stillSelected())
+        if (busy || session || options.isOpen() || !stillSelected())
             return refused("sidebar-busy");
         busy = true;
         try {
@@ -995,5 +997,5 @@ export function createAssistantSidebarActions(contents, copyCanonicalLink) {
             busy = false;
         }
     }
-    return { menu, act, moveProject, close, recover, isOpen: () => Boolean(session), observe: () => session ? { route: session.route, id: session.id, pending: Boolean(session.pending) } : null, dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", invalidate); contents.removeListener("render-process-gone", gone); } };
+    return { menu, act, moveProject, close, recover, options, isOpen: () => Boolean(session) || options.isOpen(), observe: () => session ? { route: session.route, id: session.id, pending: Boolean(session.pending) } : options.observe(), dispose() { options.dispose(); disposed = true; invalidate(); contents.removeListener("did-start-navigation", invalidate); contents.removeListener("render-process-gone", gone); } };
 }

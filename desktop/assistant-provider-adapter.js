@@ -1034,7 +1034,7 @@ function providerOperation(input) {
     // a structurally visible local title/control. Fall back only to bounded,
     // locally rendered direct text nodes within that exact local owner. Never
     // use unfiltered textContent, a hidden helper or unrelated row text.
-    const ownedCompactText = (root, limit = 200) => {
+    const ownedCompactText = (root, limit = 200, opacityAnimationOwner) => {
         const clean = (value) => { const text = value.replace(/\s+/gu, " ").trim(); return text && text.length <= limit && !/[\u0000-\u001f\u007f]/u.test(text) ? text : ""; };
         const inner = textOf(root);
         if (inner.trim())
@@ -1046,7 +1046,7 @@ function providerOperation(input) {
                 return false;
             for (let part = element, depth = 0; part && depth < 24; part = part.parentElement, depth++) {
                 const css = getComputedStyle(part);
-                if (css.display === "none" || css.visibility !== "visible" || Number(css.opacity) === 0 || css.clip !== "auto" ||
+                if (css.display === "none" || css.visibility !== "visible" || Number(css.opacity) === 0 && part !== opacityAnimationOwner || css.clip !== "auto" ||
                     /^(?:inset\(50%|circle\(0)/u.test(css.clipPath))
                     return false;
             }
@@ -1132,21 +1132,15 @@ function providerOperation(input) {
     // its admitted owner, and URL-based items must have the exact provider href.
     // No navigation or unsupported action token is issued here.
     const workspaceProjection = (sidebar, sections) => {
-        if (sidebar.id !== "app-shell-sidebar" || document.querySelectorAll("#app-shell-sidebar").length !== 1 || !visible(sidebar))
-            return undefined;
+        const bits = (value) => value ? 1 : 0, count = (scope, selector) => Math.min(999, scope.querySelectorAll(selector).length);
+        const sidebarOK = sidebar.id === "app-shell-sidebar" && document.querySelectorAll("#app-shell-sidebar").length === 1 && visible(sidebar);
         // The provider mounts a mirrored compact rail as well as the real flat
         // history navigation. Choose the positively marked flat owner, never
         // deduplicate two equal labels/URLs across physical mirrors.
-        const roots = shown(sidebar, '[data-sidebar-navigation-root="true"][data-sidebar-flat="true"]');
-        if (roots.length !== 1)
-            return undefined;
-        const nav = roots[0], primary = shown(nav, '[data-sidebar-primary-navigation="true"]');
-        if (primary.length !== 1)
-            return undefined;
-        const lists = shown(primary[0], '[data-sidebar-nav-list]');
-        if (lists.length !== 1)
-            return undefined;
-        const list = lists[0], items = [];
+        const flatSelector = '[data-sidebar-navigation-root="true"][data-sidebar-flat="true"]', primarySelector = '[data-sidebar-primary-navigation="true"]', listSelector = '[data-sidebar-nav-list]';
+        const roots = shown(sidebar, flatSelector), nav = sidebarOK && roots.length === 1 ? roots[0] : undefined;
+        const primary = nav ? shown(nav, primarySelector) : [], lists = primary.length === 1 ? shown(primary[0], listSelector) : [];
+        const list = lists.length === 1 ? lists[0] : undefined, items = [];
         const clean = (value) => { const text = value.replace(/\s+/gu, " ").trim(); return text && text.length <= 100 && !/[\u0000-\u001f\u007f]/u.test(text) ? text : ""; };
         const actualName = (node) => {
             const direct = clean(node.getAttribute("aria-label") ?? ""), painted = ownedCompactText(node, 100), title = clean(node.getAttribute("title") ?? "");
@@ -1164,16 +1158,17 @@ function providerOperation(input) {
             !node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="link"]');
         const outsideHistory = (node) => !sections.some(section => section.content.contains(node) || section.heading.contains(node)) &&
             !node.closest('[data-sidebar-project-container-id],[data-sidebar-archive-chatgpt-id],[data-interactive-row-link],[data-thread-title-trigger]');
-        const raw = all(list, 'button,a[href]');
-        if (raw.length > 32)
-            return undefined;
+        const raw = list ? all(list, 'button,a[href]') : [];
+        // Independently admitted header and project controls must survive a
+        // different navigation layout or an overfull/ambiguous top-level list.
+        const controls = list && raw.length <= 32 ? raw : [];
         function uniqueButton(pattern, scope, needsMenu = false) {
-            const matches = raw.filter(node => scope(node) && maybe(node, pattern) && safeButton(node) && pattern.test(actualName(node)) &&
+            const matches = controls.filter(node => scope(node) && maybe(node, pattern) && safeButton(node) && pattern.test(actualName(node)) &&
                 (!needsMenu || node.getAttribute("aria-haspopup") === "menu" && node.getAttribute("aria-expanded") === "false" && node.getAttribute("data-state") === "closed"));
             return matches.length === 1 ? matches[0] : null;
         }
         function uniqueLink(pattern, path, destination) {
-            const matches = raw.filter(node => {
+            const matches = controls.filter(node => {
                 if (!(node instanceof HTMLAnchorElement) || node.getAttribute("data-sidebar-destination") !== destination || !node.hasAttribute("data-sidebar-cycle-item") ||
                     !outsideHistory(node) || !maybe(node, pattern) || !controlShown(node) || node.hasAttribute("download") ||
                     node.closest('[role="menu"],[role="dialog"],[role="listbox"],form,[contenteditable]') || node.querySelector('button,input,select,textarea,[role="button"]') || !pattern.test(actualName(node)))
@@ -1198,25 +1193,24 @@ function providerOperation(input) {
         add("scheduled", "navigation", uniqueButton(/^(?:Scheduled|Scheduled tasks|Zamanlananlar|Zamanlanmış görevler|Planlanan görevler)$/u, node => outsideHistory(node) && node.parentElement === list && node.getAttribute("data-sidebar-destination") === "builtin:automations" && node.hasAttribute("data-sidebar-cycle-item")));
         const space = uniqueLink(/^(?:Space|Spaces|Alan|Alanlar)$/u, "/space", "builtin:space");
         add("space", "navigation", space);
-        add("new-space", "menu", uniqueButton(/^(?:Create in Space|Create Space|New Space|Space'te oluştur|Space’te oluştur|Alan oluştur|Yeni alan)$/u, node => !!space && space.parentElement?.parentElement === list && space.parentElement.contains(node) && outsideHistory(node) && !node.hasAttribute("data-sidebar-destination"), true));
+        add("new-space", "menu", uniqueButton(/^(?:Create in Space|Create Space|New Space|Space'te oluştur|Space’te oluştur|Alan oluştur|Yeni alan)$/u, node => !!space && space.parentElement?.parentElement === list && Boolean(space.parentElement?.contains(node)) && outsideHistory(node) && !node.hasAttribute("data-sidebar-destination"), true));
         add("plugins", "navigation", uniqueLink(/^(?:Plugins|Eklentiler)$/u, "/plugins", "builtin:skills"));
         add("images", "navigation", uniqueLink(/^(?:Images|Görseller|Görselleştirme)$/u, "/images", "builtin:images"));
         add("more", "menu", uniqueButton(/^(?:More|Daha fazla)$/u, node => outsideHistory(node) && node.parentElement === list && !node.hasAttribute("data-sidebar-destination"), true));
-        const projectSections = shown(nav, 'section[data-sidebar-recents="false"][data-app-action-sidebar-section][data-app-action-sidebar-section-heading="Projects"]');
-        if (projectSections.length === 1) {
-            const section = projectSections[0], create = shown(section, 'button[data-app-action-sidebar-project-create]');
-            const candidate = create.length === 1 ? create[0] : null;
-            if (candidate && safeButton(candidate) && candidate.getAttribute("type") === "button" && candidate.getAttribute("aria-haspopup") === "dialog" &&
-                /^(?:Add new project|Add project|New project|Yeni proje ekle|Yeni proje)$/u.test(actualName(candidate)) &&
-                candidate.closest('[data-chatgpt-project-conversation-drop-target]') && !candidate.closest('[data-sidebar-project-container-id],[data-sidebar-archive-chatgpt-id]'))
-                add("new-project", "create", candidate);
+        const projectCreate = sidebarOK ? projectCreateOwner(sidebar) : null;
+        // Reuse exact mutation-admitted owner (which supports the actual
+        // hover-only icon without treating an invisible lookalike as a CTA).
+        if (projectCreate) {
+            const name = actualName(projectCreate.button);
+            if (name)
+                add("new-project", "create", projectCreate.button);
         }
         // The exact app-shell header context surface independently establishes
         // the global header owner. Temporary is in that surface; the paired
         // mode controls are sibling buttons in its same actual main header.
         const contexts = shown(document, '[data-testid="app-shell-header-context-menu-surface"]');
         const header = contexts.length === 1 ? contexts[0].closest("header") : null;
-        if (header && visible(header) && header.parentElement?.tagName === "MAIN" && !header.closest('[data-message-id],[data-turn],[data-message-author-role]')) {
+        if (sidebarOK && header && visible(header) && header.parentElement?.tagName === "MAIN" && !header.closest('[data-message-id],[data-turn],[data-message-author-role]')) {
             const buttons = boundedShown(header, "button", 80);
             if (buttons) {
                 const exact = (pattern) => buttons.filter(node => maybe(node, pattern) && safeButton(node) && pattern.test(actualName(node)));
@@ -1237,7 +1231,17 @@ function providerOperation(input) {
                 }
             }
         }
-        return items.length ? { items } : undefined;
+        const ids = ["scheduled", "space", "new-space", "plugins", "images", "more", "new-project", "temporary", "mode-chat", "mode-work"];
+        const actualControls = (id) => count(sidebar, '[data-sidebar-destination="' + id + '"]');
+        const cap = (n) => Math.min(999, n);
+        // Counts and positive proof flags only. No names, URLs, IDs or content.
+        const diagnostic = "workspace-gate sidebar=" + [count(document, "#app-shell-sidebar"), bits(sidebarOK)].join("/") + " roots=" +
+            [count(sidebar, '[data-sidebar-navigation-root]'), count(sidebar, flatSelector), cap(roots.length), count(sidebar, '.sidebar-navigation')].join("/") + " primary=" +
+            [count(sidebar, primarySelector), cap(primary.length), count(sidebar, listSelector), cap(lists.length), cap(raw.length)].join("/") + " dest=" +
+            [actualControls("builtin:automations"), actualControls("builtin:space"), actualControls("builtin:skills"), actualControls("builtin:images")].map(n => Math.min(999, n)).join("/") + " project=" +
+            [count(sidebar, 'section[data-app-action-sidebar-section-heading="Projects"]'), count(document, '[data-app-action-sidebar-project-create]'), bits(projectCreate)].join("/") + " header=" +
+            [count(document, '[data-testid="app-shell-header-context-menu-surface"]'), cap(contexts.length), bits(header), bits(header?.parentElement?.tagName === "MAIN"), header ? count(header, "button") : 0].join("/") + " admitted=" + ids.map(id => bits(items.some(item => item.id === id))).join("/");
+        return { diagnostic, ...(items.length ? { catalogue: { items } } : {}) };
     };
     const sidebarProjection = (sidebar) => {
         const links = new Map(), conversations = [];
@@ -1307,6 +1311,21 @@ function providerOperation(input) {
                     const group = { id: kind, kind, label: name, items: [], expanded: button.getAttribute("aria-expanded") === "true" };
                     groups.push(group);
                     sections.push({ content, heading, group });
+                    if ((kind === "projects" || kind === "recent") && routeOf(originRoute)) {
+                        const scope = heading.closest('section[data-app-action-sidebar-section][data-app-action-sidebar-section-heading][data-sidebar-recents]');
+                        const names = kind === "projects" ? ["Proje kenar çubuğu seçenekleri", "Project sidebar options"] : ["Sohbet kenar çubuğu seçenekleri", "Chat sidebar options"];
+                        const selector = names.map(name => 'button[aria-haspopup="menu"][aria-label="' + CSS.escape(name) + '"]').join(",");
+                        const choices = scope ? boundedShown(scope, selector, 4)?.filter(node => names.includes(node.getAttribute("aria-label") ?? "")) : null;
+                        if (scope && scope.contains(content) && scope.getAttribute("data-app-action-sidebar-section-heading") === (kind === "projects" ? "Projects" : "Recents") &&
+                            scope.getAttribute("data-sidebar-recents") === (kind === "recent" ? "true" : "false") && choices?.length === 1 && choices[0] instanceof HTMLButtonElement) {
+                            const trigger = choices[0];
+                            if (!content.contains(trigger) && safeSidebarButton(trigger, true) && trigger.getAttribute("type") === "button" && trigger.getAttribute("aria-expanded") === "false" &&
+                                trigger.getAttribute("data-state") === "closed" && !trigger.hasAttribute("aria-controls") && trigger.getAttribute("data-color") === "secondary" &&
+                                trigger.getAttribute("data-variant") === "transparent" && trigger.getAttribute("data-size") === "xs" && trigger.hasAttribute("data-pill") && trigger.hasAttribute("data-uniform") &&
+                                trigger.id && document.querySelectorAll('#' + CSS.escape(trigger.id)).length === 1)
+                                group.optionsAvailable = true;
+                        }
+                    }
                     const exactLabelledBy = (node) => {
                         if (!node.hasAttribute("aria-labelledby"))
                             return true;
@@ -1477,6 +1496,71 @@ function providerOperation(input) {
                     break;
                 }
             }
+        // Project child pagination is a separate actual list-owned control,
+        // not recent-history scrolling. Only the observed pinned-project
+        // archive-list marker is admitted; do not guess other provider keys.
+        for (const owner of projectOwners.values()) {
+            const { item, outer } = owner;
+            if (owner.group !== "pinned" || item.expanded !== true || item.actionable === false || !item.children?.length ||
+                projectRouteOf(originRoute) && projectIdOf(originRoute) === item.projectId)
+                continue;
+            const lists = boundedShown(outer, '[data-sidebar-archive-list][role="list"]', 8);
+            if (lists?.length !== 1)
+                continue;
+            const list = lists[0], marker = "chatgpt:pinned:" + item.projectId + ":threads";
+            if (list.getAttribute("data-sidebar-archive-list") !== marker || list.closest('[data-sidebar-project-container-id][data-sidebar-project-kind]') !== outer ||
+                ![item.title + " içindeki sohbetler", "Chats in " + item.title].includes(list.getAttribute("aria-label") ?? "") ||
+                all(nav, '[data-sidebar-archive-list]').filter(candidate => candidate.getAttribute("data-sidebar-archive-list") === marker).length !== 1)
+                continue;
+            const children = boundedShown(list, 'a[data-interactive-row-link][href]', 120);
+            if (!children?.length)
+                continue;
+            const ids = [];
+            let valid = true;
+            for (const node of children) {
+                const route = node instanceof HTMLAnchorElement ? routeOf(node.href) : null;
+                if (!route || projectIdOf(route) !== item.projectId || node.closest('[data-sidebar-project-container-id][data-sidebar-project-kind]') !== outer ||
+                    node.closest('[data-sidebar-archive-list]') !== list || !(node instanceof HTMLAnchorElement) || node.hasAttribute("download") || node.target && node.target !== "_self") {
+                    valid = false;
+                    break;
+                }
+                const id = new URL(route).pathname, chat = /\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1], row = node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
+                if (!chat || !row || !list.contains(row) || !node.closest('[data-thread-title-trigger]') || row.getAttribute("data-sidebar-archive-chatgpt-id") !== chat ||
+                    links.get(id) !== node || ids.includes(id)) {
+                    valid = false;
+                    break;
+                }
+                ids.push(id);
+            }
+            if (!valid || ids.length !== item.children.length || !ids.every((id, i) => item.children[i]?.id === id))
+                continue;
+            const buttons = all(list, 'button.sidebar-page-button');
+            if (buttons.length > 1)
+                continue;
+            let button = null, state = "at-end";
+            if (buttons.length === 1) {
+                const candidate = buttons[0], name = ownedCompactText(candidate, 100);
+                if (!(candidate instanceof HTMLButtonElement) || !visible(candidate) || candidate.parentElement?.getAttribute("role") !== "listitem" ||
+                    candidate.closest('[data-sidebar-archive-list]') !== list || candidate.getAttribute("type") !== "button" || candidate.getAttribute("data-color") !== "secondary" ||
+                    candidate.getAttribute("data-variant") !== "ghost" || candidate.getAttribute("data-size") !== "xl" || candidate.getAttribute("data-optically-align") !== "start" ||
+                    !["Daha fazla göster", "Show more"].includes(name) || [candidate.getAttribute("aria-label"), candidate.getAttribute("title")].filter(value => value !== null).some(value => clean(value, 100) !== name) ||
+                    candidate.hasAttribute("aria-labelledby") || candidate.querySelector('a,area,[href],[xlink\\:href],button,input,select,textarea,form,[role="button"],[role="link"],[contenteditable="true"]') ||
+                    candidate.closest('form,a,[href],[role="link"]') || ["form", "formaction", "formtarget", "formmethod", "formenctype", "formnovalidate", "target"].some(attr => candidate.hasAttribute(attr)))
+                    continue;
+                button = candidate;
+                if (candidate.getAttribute("aria-disabled") === "false" && candidate.getAttribute("aria-busy") === "false" && safeSidebarButton(candidate))
+                    state = "available";
+                else if (candidate.getAttribute("aria-busy") === "true" || candidate.getAttribute("aria-disabled") === "true" || candidate.disabled)
+                    state = "busy";
+                else
+                    continue;
+            }
+            if (conversations.length >= 120 || ids.length >= 120)
+                state = "limit";
+            owner.childPage = { list, button, ids, state };
+            if (state !== "busy")
+                item.childPagination = { state };
+        }
         // Keep actual provider row order in each group (pinned may mix project
         // and chat rows). No alphabetical sorting or invented recency.
         for (const group of groups)
@@ -1571,7 +1655,7 @@ function providerOperation(input) {
                 " ok=" + projectGate.admitted : undefined;
         const workspace = workspaceProjection(sidebar, sections);
         const create = projectCreateOwner(sidebar) ?? undefined;
-        return { links, conversations, projectOwners, groupOwners, history, create, sidebar: { groups, partial, ...(workspace ? { workspace } : {}), ...(create ? { projectCreateAvailable: true } : {}), ...(history ? { pagination: { state: history.state } } : {}), ...(historyDiagnostic ? { historyDiagnostic } : {}), ...(world.__equinoxAssistantSidebarHistoryAction?.route === originRoute && world.__equinoxAssistantSidebarHistoryAction.document === docNonce ? { historyWakeDiagnostic: historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction) } : {}), ...(diagnostic ? { diagnostic } : {}), ...(project ? { projectPage: { id: project.item.id, title: project.item.title } } : {}) } };
+        return { links, conversations, projectOwners, groupOwners, history, create, sidebar: { groups, partial, ...(workspace.catalogue ? { workspace: workspace.catalogue } : {}), workspaceDiagnostic: workspace.diagnostic, ...(create ? { projectCreateAvailable: true } : {}), ...(history ? { pagination: { state: history.state } } : {}), ...(historyDiagnostic ? { historyDiagnostic } : {}), ...(world.__equinoxAssistantSidebarHistoryAction?.route === originRoute && world.__equinoxAssistantSidebarHistoryAction.document === docNonce ? { historyWakeDiagnostic: historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction) } : {}), ...(diagnostic ? { diagnostic } : {}), ...(project ? { projectPage: { id: project.item.id, title: project.item.title } } : {}) } };
     };
     const safeSidebarButton = (node, hoverAction = false) => node.isConnected && (controlShown(node) || hoverAction && semanticControlShown(node, true) && node.getBoundingClientRect().width >= 2 && node.getBoundingClientRect().height >= 2) && enabled(node) && !node.form &&
         !["submit", "reset"].includes((node.getAttribute("type") ?? "").toLowerCase()) && !node.closest('a,area,[href],[role="link"]') &&
@@ -1908,12 +1992,171 @@ function providerOperation(input) {
         }
         return { observation, documentNonce: docNonce };
     };
+    // Dedicated read-only catalogue: no transcript, profile, model or
+    // account settings payload. A canonical empty home and the exact existing
+    // sidebar context gates must hold before projecting or admitting scroll.
+    // Before a catalogue destination can replace the primary document, prove
+    // the live composer is empty and idle using every editor/form, not just
+    // visible composer candidates or the shell's prior ready snapshot.
+    const historyCataloguePrimaryIdle = (sidebar) => {
+        if (!sidebar.isConnected || sidebarContext() !== sidebar || document.readyState === "loading")
+            return false;
+        const forms = all(document, 'form[data-chatgpt-composer]'), editorSelector = '[contenteditable]:not([contenteditable="false"]),textarea,[role="textbox"]';
+        const editors = all(document, editorSelector), fileInputs = all(document, 'input[type="file"]');
+        if (forms.length > 1 || editors.length > 8 || fileInputs.length > 64 || fileInputs.some(node => !(node instanceof HTMLInputElement) || !node.files || node.files.length !== 0))
+            return false;
+        // An unmarked secondary text field can carry a draft even when hidden.
+        // Never inspect its value, or assume an unknown field is harmless.
+        if (document.querySelector('input:not([type="file"]):not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"]),select'))
+            return false;
+        const potential = (node) => {
+            if (!node.isConnected || node.closest('[hidden],.sr-only'))
+                return false;
+            let part = node, depth = 0;
+            for (; part && depth < 24; part = part.parentElement, depth++) {
+                const css = getComputedStyle(part);
+                if (css.display === "none" || css.visibility !== "visible")
+                    return false;
+            }
+            return true; // opacity, inert and zero geometry do not prove absence
+        };
+        const overlays = all(document, '[data-testid*="approval"],iframe,[role="dialog"],[role="alertdialog"],[role="menu"],dialog[open],[popover]:popover-open,[data-homepage-takeover]:not([data-homepage-takeover="false"]),[data-composer-expanded]:not([data-composer-expanded="false"])');
+        const busyIslands = all(document, '[aria-busy="true"],[data-testid*="upload-progress"]');
+        if (busyIslands.length > 128 || busyIslands.some(node => !sidebar.contains(node) && potential(node)))
+            return false;
+        const controls = all(document, 'button,[role="button"],[role="menuitem"]');
+        const names = (node) => [node.getAttribute("aria-label") ?? "", node.getAttribute("title") ?? "", node instanceof HTMLElement ? node.innerText : "", node.textContent ?? "", label(node)].map(value => value.replace(/\s+/gu, " ").trim()).filter(Boolean);
+        if (overlays.length > 128 || overlays.some(node => potential(node) || node.matches('dialog[open],[data-state="open"]')) || controls.length > 4096 ||
+            controls.some(node => potential(node) && names(node).some(name => approvalLabel.test(name) || stopLabel.test(name))))
+            return false;
+        const project = projectRouteOf(originRoute) ? projectPageContext() : null;
+        if (projectRouteOf(originRoute) && (!project || !project.tabs))
+            return false;
+        // A composer-free project Sources tab is a positively owned distinct
+        // page; a missing ordinary composer is never treated as idle.
+        if (!forms.length)
+            return editors.length === 0 && Boolean(project?.tabs?.selected.item.id === "project-tab:sources");
+        const form = forms[0], marked = all(form, '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+        if (!(form instanceof HTMLFormElement) || !visible(form) || form.hasAttribute("data-logged-out") || marked.length !== 1 || !(marked[0] instanceof HTMLElement) || editors.length !== 1 || editors[0] !== marked[0] || !visible(marked[0]) || !emptyEditor(marked[0]))
+            return false;
+        const editor = marked[0];
+        if (project) {
+            const labels = [project.project.title + " içinde Yeni sohbet", project.project.title + " içinde yeni sohbet", "New chat in " + project.project.title];
+            const wrapper = editor.closest('[data-composer-input][data-composer-input-variant="home"]');
+            if (!project.main.contains(form) || form.getAttribute("data-composer-placement") !== "home" || form.getAttribute("data-thread-find-composer") !== "true" ||
+                projectRouteOf(form.action) !== originRoute || !wrapper || !form.contains(wrapper) || editor.getAttribute("aria-multiline") !== "true" || !labels.includes(editor.getAttribute("aria-label") ?? ""))
+                return false;
+        }
+        else if (!routeOf(originRoute) || !form.closest("main"))
+            return false;
+        const pending = attachmentSelector + ', [aria-busy="true"],[data-testid*="upload-progress"],[data-testid="stop-button"],[data-testid="stop-generating-button"],[data-system-hint-type],[data-prompt-link-href],[data-inline-selection-pill],[app-mention-name]';
+        if (form.matches(pending) || form.querySelector(pending) || stopButtons(form)?.length !== 0)
+            return false;
+        const fields = all(form, 'input,textarea,select,[contenteditable]:not([contenteditable="false"])');
+        if (fields.length > 64 || fields.some(node => node !== editor && (!(node instanceof HTMLInputElement) || node.type !== "file" || node.form !== form || !node.files || node.files.length !== 0)))
+            return false;
+        const buttons = all(form, 'button,[role="button"],[role="switch"],[role="checkbox"]');
+        const removing = /^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu;
+        if (buttons.length > 128 || buttons.some(node => ["aria-pressed", "aria-selected", "aria-checked"].some(attr => node.getAttribute(attr) === "true") ||
+            names(node).some(name => removing.test(name) || approvalLabel.test(name) || stopLabel.test(name)) ||
+            node.matches('[data-composer-body] button.bg-composer-primary') && !node.matches(sendSelector) && !names(node).some(name => sendLabel.test(name) || voiceLabel.test(name))))
+            return false;
+        return true;
+    };
+    if (input.historyCatalogueOpen) {
+        const request = input.historyCatalogueOpen, observation = base("provider", "sidebar-history-catalogue-open", originRoute);
+        const refuse = () => ({ observation, documentNonce: docNonce, receipt: { outcome: "refused", reason: "sidebar-history-catalogue-stale" } });
+        if (input.expectedRoute !== originRoute || request.document !== docNonce || !input.expiresAt || Date.now() >= input.expiresAt || !request.baseline.length)
+            return refuse();
+        const sidebar = sidebarContext(), projection = sidebar ? sidebarProjection(sidebar) : null;
+        const groups = projection?.sidebar.groups.filter(group => group.kind === "recent" && group.expanded === true);
+        const rows = groups?.length === 1 ? groups[0].items : [];
+        const target = routeOf("https://chatgpt.com" + request.id);
+        if (!target || target === originRoute || target !== "https://chatgpt.com" + request.id || rows.length !== request.baseline.length || rows.some((row, index) => row.kind !== "chat" || row.id !== request.baseline[index]?.id || row.title !== request.baseline[index]?.title))
+            return refuse();
+        // The main process holds the separate exact offscreen catalogue token.
+        // This fixed primary document gate only navigates; no row mutation or
+        // unknown provider control is invoked.
+        if (!sidebar || !historyCataloguePrimaryIdle(sidebar) || navigationRouteOf(location.href) !== originRoute || world.__equinoxAssistantAdapterDocument !== docNonce || Date.now() >= input.expiresAt)
+            return refuse();
+        location.assign(target);
+        return { observation, documentNonce: docNonce, stage: "clicked" };
+    }
+    if (input.historyCatalogueOnly) {
+        const result = (historyCatalogue) => ({ observation: base("provider", "sidebar-history-catalogue", originRoute), documentNonce: docNonce, ...(historyCatalogue ? { historyCatalogue } : {}) });
+        if (originRoute !== "https://chatgpt.com/" || input.expectedRoute !== originRoute || !input.expiresAt || Date.now() >= input.expiresAt)
+            return result();
+        const sidebar = sidebarContext();
+        if (!sidebar)
+            return result();
+        // Also refuse any visible or hidden nonempty composer draft; a new
+        // catalogue must not act as an alternate path around the primary draft.
+        const forms = all(document, 'form[data-chatgpt-composer]');
+        if (forms.length !== 1 || all(forms[0], '[contenteditable="true"][role="textbox"]').length !== 1 ||
+            !emptyEditor(all(forms[0], '[contenteditable="true"][role="textbox"]')[0]) ||
+            all(forms[0], '[contenteditable="true"][role="textbox"]').some(node => Boolean(node.textContent?.trim() || node.innerText?.trim())) ||
+            document.querySelector('[data-message-author-role],[data-turn-key]'))
+            return result();
+        const projection = sidebarProjection(sidebar), owner = projection.history;
+        const recent = projection.sidebar.groups.filter(group => group.kind === "recent");
+        if (!owner || recent.length !== 1 || recent[0].expanded !== true)
+            return result();
+        const rows = recent[0].items.filter((item) => item.kind === "chat").map(item => ({ id: item.id, title: item.title }));
+        const physical = boundedShown(owner.content, 'a[data-interactive-row-link][href]', 240);
+        if (!rows.length || rows.length !== owner.ids.length || !physical || physical.length < rows.length || rows.some((row, index) => {
+            if (row.id !== owner.ids[index] || !row.title || row.title.length > 300 || /[\u0000-\u001f\u007f]/u.test(row.title))
+                return true;
+            const anchor = physical[index];
+            return !(anchor instanceof HTMLAnchorElement) || routeOf(anchor.href) !== "https://chatgpt.com" + row.id || ownedCompactText(anchor, 300) !== row.title ||
+                [anchor.getAttribute("aria-label"), anchor.getAttribute("title")].filter(value => Boolean(value?.trim())).some(value => value.replace(/\s+/gu, " ").trim() !== row.title) ||
+                anchor.hasAttribute("aria-labelledby");
+        }))
+            return result();
+        world.__equinoxAssistantSidebarProjection = { route: originRoute, document: docNonce, owners: projection.projectOwners, groups: projection.groupOwners, history: owner };
+        return result({ rows, state: owner.state });
+    }
     if (input.sidebarHistory) {
         const request = input.sidebarHistory, result = (status, action, notifyAvailable = false) => ({ observation: base("provider", "sidebar-history", originRoute), sidebarHistory: { status, ...(action ? { diagnostic: historyWakeDiagnostic(action),
                     frameUnavailable: !action.frame && action.observer === 0 && action.trusted === 0 } : {}), ...(notifyAvailable ? { notifyAvailable: true } : {}) }, documentNonce: docNonce });
         if (input.expectedRoute !== originRoute || request.document !== docNonce || !input.expiresAt || Date.now() >= input.expiresAt)
             return result("refused");
-        const sidebar = sidebarContext(), fresh = sidebar ? sidebarProjection(sidebar).history : undefined;
+        const sidebar = sidebarContext(), projection = sidebar ? sidebarProjection(sidebar) : null;
+        if (request.projectId !== undefined) {
+            const id = request.projectId;
+            if (!/^project:g-p-[a-f0-9]{32}$/u.test(id) || !projection)
+                return result("refused");
+            const fresh = projection.projectOwners.get(id), page = fresh?.childPage;
+            const sameProject = (owner) => Boolean(fresh && fresh.outer === owner.outer && fresh.row === owner.row && fresh.button === owner.button &&
+                fresh.group === owner.group && fresh.item.title === owner.item.title && fresh.item.expanded === true);
+            const sameOwner = (owner, old) => Boolean(sameProject(owner) && page?.list === old.list);
+            if (request.operation === "verify") {
+                const pending = world.__equinoxAssistantProjectChildAction;
+                if (!pending || pending.route !== originRoute || pending.document !== docNonce || pending.id !== id || !sameProject(pending.owner) ||
+                    navigationRouteOf(location.href) !== originRoute || Date.now() >= input.expiresAt)
+                    return result("refused");
+                if (!page)
+                    return pending.page.list.isConnected && fresh.outer.contains(pending.page.list) ? result("waiting") : result("refused");
+                if (!sameOwner(pending.owner, pending.page))
+                    return result("refused");
+                const previous = pending.page.ids;
+                if (page.ids.length > previous.length && previous.every((value, index) => page.ids[index] === value) && new Set(page.ids).size === page.ids.length)
+                    return result("confirmed");
+                if (page.ids.length !== previous.length || !previous.every((value, index) => page.ids[index] === value))
+                    return result("refused");
+                return page.state === "at-end" ? result("at-end") : result("waiting");
+            }
+            const prior = world.__equinoxAssistantSidebarProjection, original = prior?.owners.get(id), old = original?.childPage;
+            if (request.operation !== "scroll" || !prior || prior.route !== originRoute || prior.document !== docNonce || !original || !old || !fresh || !page || !sameOwner(original, old) ||
+                old.state !== "available" || page.state !== "available" || !page.button || page.button !== old.button || !safeSidebarButton(page.button) ||
+                old.ids.length !== page.ids.length || !old.ids.every((value, index) => page.ids[index] === value) || (routeOf(location.href) ?? projectRouteOf(location.href)) !== originRoute ||
+                Date.now() >= input.expiresAt || world.__equinoxAssistantAdapterDocument !== docNonce)
+                return result("refused");
+            world.__equinoxAssistantProjectChildAction = { route: originRoute, document: docNonce, id, owner: fresh, page };
+            delete original.childPage; // consume exact admission; no replay
+            page.button.click();
+            return result("dispatched");
+        }
+        const fresh = projection?.history;
         const same = (owner) => Boolean(fresh && owner.scroller === fresh.scroller && owner.section === fresh.section && owner.heading === fresh.heading && owner.content === fresh.content);
         if (request.operation === "verify" || request.operation === "notify") {
             const admitted = world.__equinoxAssistantSidebarHistoryAction;
@@ -2462,8 +2705,18 @@ function providerOperation(input) {
             return result("refused", undefined, "sidebar-project-menu-owner:" + checks.map(bit => bit ? "1" : "0").join(""), diagnostic);
         }
         const menus = shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]');
-        if (request.operation === "verify-close")
-            return !menus.length && overflow.getAttribute("aria-expanded") === "false" && overflow.getAttribute("data-state") === "closed" ? result("confirmed") : result("waiting");
+        if (request.operation === "verify-close") {
+            const collapsed = overflow.getAttribute("aria-expanded") === "false" && overflow.getAttribute("data-state") === "closed";
+            // Radix can retain its exact exiting DOM indefinitely in a detached
+            // compositor. Closure is a positive semantic transition on both the
+            // original owner and its already admitted menu, not missing paint.
+            const exiting = Boolean(action.menu && action.menu.isConnected && action.menu.matches('[role="menu"][data-radix-menu-content][data-state="closed"]') &&
+                action.menu.id && action.menu.getAttribute("aria-labelledby") === overflow.id && document.querySelectorAll('#' + CSS.escape(action.menu.id)).length === 1 &&
+                (!overflow.getAttribute("aria-controls") || overflow.getAttribute("aria-controls") === action.menu.id));
+            const foreignOpen = all(document, '[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"],[role="listbox"][data-state="open"]').some(n => n !== action.menu);
+            const closed = collapsed && !foreignOpen && menus.every(n => n === action.menu && exiting) && (!action.menu?.isConnected || exiting);
+            return closed ? result("confirmed") : result("waiting", undefined, "project-menu-close-gate:" + [collapsed, exiting, foreignOpen, menus.length > 0, Boolean(action.menu?.isConnected)].map(bit => bit ? 1 : 0).join(""));
+        }
         if (!menus.length)
             return result("waiting", undefined, "sidebar-project-menu-not-open");
         if (menus.length !== 1 || !menus[0].matches('[role="menu"]') || !(menus[0] instanceof HTMLElement))
@@ -2503,8 +2756,48 @@ function providerOperation(input) {
         const items = boundedShown(menu, '[role="menuitem"]', 32);
         if (!items)
             return result("refused", undefined, "sidebar-project-menu-items");
+        // Only an exact reciprocal open Radix menu may carry a frozen entry
+        // opacity animation, and only on the menu itself. Positive visible
+        // geometry, non-inert ancestry, an actual CSS animation whose own
+        // keyframes transition opacity from 0 to a positive value, and no
+        // other hidden/transparent ancestor are required on every read/action.
+        const menuEntryOpacity = () => {
+            if (getComputedStyle(menu).opacity !== "0" || !visible(menu))
+                return null;
+            const entry = menu.getAnimations().filter(animation => {
+                if (!(animation instanceof CSSAnimation) || !(animation.effect instanceof KeyframeEffect) || animation.effect.target !== menu ||
+                    !["running", "paused"].includes(animation.playState) && !animation.pending)
+                    return false;
+                const frames = animation.effect.getKeyframes();
+                return frames.length >= 2 && frames.length <= 16 && Number(frames[0]?.opacity) === 0 && Number(frames.at(-1)?.opacity) > 0;
+            });
+            return entry.length === 1 ? menu : null;
+        };
+        const animationOwner = menuEntryOpacity();
+        const menuControlShown = (node) => {
+            if (controlShown(node))
+                return true;
+            if (!animationOwner || !visible(node) || node.closest('[role="menu"]') !== menu)
+                return false;
+            const bounds = node.getBoundingClientRect();
+            if (bounds.width < 2 || bounds.height < 2)
+                return false;
+            let reached = false;
+            for (let part = node, depth = 0; part; part = part.parentElement, depth++) {
+                if (depth >= 24)
+                    return false;
+                const css = getComputedStyle(part);
+                if (css.display === "none" || css.visibility !== "visible" || Number(css.opacity) === 0 && part !== animationOwner || css.clip !== "auto" ||
+                    /^(?:inset\(50%|circle\(0(?:px|%|\s|\)))/u.test(css.clipPath))
+                    return false;
+                if (part === animationOwner)
+                    reached = true;
+            }
+            return reached;
+        };
+        const menuText = (node) => ownedCompactText(node, 100, menuControlShown(node) ? animationOwner ?? undefined : undefined);
         const exactMenuLabel = (node, pattern) => {
-            const text = ownedCompactText(node, 100);
+            const text = menuText(node);
             if (!pattern.test(text))
                 return false;
             const explicit = node.getAttribute("aria-label")?.replace(/\s+/gu, " ").trim();
@@ -2529,7 +2822,7 @@ function providerOperation(input) {
         // can be empty until opacity settles. Delay catalogue interpretation
         // only for the exact, geometrically visible transient paint condition.
         if (request.menuOnly && request.operation === "read-menu" && items.some(node => {
-            if (controlShown(node) || !visible(node))
+            if (menuControlShown(node) || !visible(node))
                 return false;
             const bounds = node.getBoundingClientRect();
             let transparent = false, clipping = false;
@@ -2541,8 +2834,11 @@ function providerOperation(input) {
                     clipping = true;
             }
             return bounds.width >= 2 && bounds.height >= 2 && transparent && !clipping;
-        }))
-            return result("waiting", undefined, "sidebar-project-menu-item-paint");
+        })) {
+            const css = getComputedStyle(menu), animationCount = Math.min(9, menu.getAnimations().length);
+            const parent = menu.parentElement, wrapper = Boolean(parent?.hasAttribute("data-radix-popper-content-wrapper"));
+            return result("waiting", undefined, "sidebar-project-menu-item-paint:" + [Number(css.opacity) === 0, css.animationName !== "none", Boolean(animationOwner), wrapper, Boolean(parent && Number(getComputedStyle(parent).opacity) === 0)].map(bit => bit ? 1 : 0).join("") + ":" + animationCount);
+        }
         const home = items.filter(node => node.closest('[role="menu"]') === menu && node.hasAttribute("data-radix-collection-item") && exactMenuLabel(node, /^(?:Project home|Proje ana sayfası)$/iu));
         const settings = items.filter(node => node.closest('[role="menu"]') === menu && node.hasAttribute("data-radix-collection-item") && exactMenuLabel(node, /^(?:Project settings|Proje ayarları)$/iu));
         const item = home.length === 1 ? home[0] : undefined;
@@ -2556,7 +2852,7 @@ function providerOperation(input) {
                 clipped = true;
         }
         const bit = (value) => value ? 1 : 0;
-        const painted = Boolean(item && controlShown(item)), disabled = Boolean(item && (item.getAttribute("aria-disabled") === "true" || item.hasAttribute("disabled") || item.hasAttribute("data-disabled")));
+        const painted = Boolean(item && menuControlShown(item)), disabled = Boolean(item && (item.getAttribute("aria-disabled") === "true" || item.hasAttribute("disabled") || item.hasAttribute("data-disabled")));
         const ancestorLink = Boolean(item?.parentElement?.closest('a,area,[href],[role="link"]'));
         const decorativeUse = (node) => {
             if (node.namespaceURI !== "http://www.w3.org/2000/svg" || node.localName !== "use" || !node.closest('svg[aria-hidden="true"]') ||
@@ -2616,7 +2912,7 @@ function providerOperation(input) {
                 // Radix's opening animation may initially leave a genuine visible
                 // item at opacity zero. Require positive painted content before
                 // returning choices, but let that bounded transient condition settle.
-                if (!controlShown(node)) {
+                if (!menuControlShown(node)) {
                     const bounds = node.getBoundingClientRect();
                     let transparent = false, clipping = false;
                     for (let part = node, depth = 0; part && depth < 12; part = part.parentElement, depth++) {
@@ -2637,7 +2933,7 @@ function providerOperation(input) {
                 // Only the already verified Project home path is an actionable
                 // navigation. Other actual commands stay visibly disabled until
                 // separately proven exact flows exist; no generic menu click.
-                catalogue.push({ node, item: { id, label: ownedCompactText(node, 100), disabled: !(id === "home" || id === "rename" || id === "pin" && action.owner.group === "projects" || id === "unpin" && action.owner.group === "pinned") || node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled") || node.matches(":disabled") } });
+                catalogue.push({ node, item: { id, label: menuText(node), disabled: !(id === "home" || id === "rename" || id === "pin" && action.owner.group === "projects" || id === "unpin" && action.owner.group === "pinned") || node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled") || node.matches(":disabled") } });
             }
             if (catalogue.length !== 6 || new Set(catalogue.map(row => row.item.id)).size !== 6 ||
                 catalogue.filter(row => row.item.id === "pin" || row.item.id === "unpin").length !== 1 ||
@@ -4874,7 +5170,7 @@ export function createAssistantProviderAdapter(contents) {
         const generation = runnerGeneration;
         // Never install a replacement world to perform an already admitted
         // mutation. A missing old document/runner is an uncertain/refused action.
-        const nativeMutation = Boolean(input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation) ||
+        const nativeMutation = Boolean(input.historyCatalogueOpen || input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation) ||
             input.nativeAttachment && ["remove", "insert", "click"].includes(input.nativeAttachment.operation) ||
             input.projectCreate && ["open", "prepare-save", "submit", "cancel"].includes(input.projectCreate.operation) || input.sidebarProject && ["toggle", "select-tab", "open-menu", "choose-home", "choose-rename", "choose-pin", "choose-unpin", "rename-save", "rename-cancel", "close-menu"].includes(input.sidebarProject.operation) || input.sidebarHistory && ["scroll", "notify"].includes(input.sidebarHistory.operation));
         if ((input.action || nativeMutation) && !installed)
@@ -4962,7 +5258,7 @@ export function createAssistantProviderAdapter(contents) {
         const ready = projection.status === "ready" && identity && projection.route && typeof raw.documentNonce === "string";
         const token = ready ? (admitted?.identity === identity ? admitted.token : randomUUID()) : null;
         const value = { ...projection, token };
-        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, ...(value.toolRemovable && value.toolMode ? { toolMode: value.toolMode, toolRemovable: true } : {}), conversationIds: new Set(value.conversations.map(c => c.id)), historyAvailable: value.sidebar?.pagination?.state === "available", ...(value.sidebar?.projectCreateAvailable ? { projectCreateAvailable: true } : {}), projectIds: new Set([...(value.sidebar?.groups.flatMap(group => [...group.items.filter(item => item.kind === "project" && item.actionable !== false).map(item => item.id), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? ["group:" + group.id] : [])]) ?? []), ...(value.sidebar?.projectPage?.tabs?.map(tab => tab.id) ?? [])]) } : null;
+        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, ...(value.toolRemovable && value.toolMode ? { toolMode: value.toolMode, toolRemovable: true } : {}), conversationIds: new Set(value.conversations.map(c => c.id)), historyAvailable: value.sidebar?.pagination?.state === "available", childHistoryIds: new Set(value.sidebar?.groups.flatMap(group => group.items.filter(item => item.kind === "project" && item.childPagination?.state === "available").map(item => item.id)) ?? []), ...(value.sidebar?.projectCreateAvailable ? { projectCreateAvailable: true } : {}), projectIds: new Set([...(value.sidebar?.groups.flatMap(group => [...group.items.filter(item => item.kind === "project" && item.actionable !== false).map(item => item.id), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? ["group:" + group.id] : [])]) ?? []), ...(value.sidebar?.projectPage?.tabs?.map(tab => tab.id) ?? [])]) } : null;
         if (value.status === "ready")
             cached = { epoch, at: Date.now(), value };
         return value;
@@ -5158,10 +5454,95 @@ export function createAssistantProviderAdapter(contents) {
             cached = null;
         }
     }
-    async function sidebarLoadMore(route, token, stillSelected) {
+    async function openHistoryCatalogue(route, token, baseline, id, stillSelected) {
+        const previous = admitted, start = epoch, target = "https://chatgpt.com" + id;
+        const same = () => alive() && stillSelected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
+        if (!previous || previous.token !== token || previous.route !== route || busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !same() || canonicalRoute(target) !== target || target === route)
+            return { outcome: "refused", reason: "sidebar-history-catalogue-stale" };
+        busy = true;
+        projectionRevision++;
+        admitted = null;
+        cached = null;
+        capture = null;
+        try {
+            const receipt = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Date.now() + WAIT_MS, historyCatalogueOpen: { document: previous.documentNonce, baseline, id } });
+            if (receipt?.receipt?.outcome === "refused")
+                return receipt.receipt;
+            // A navigation can consume the old world before its response returns.
+            // Readiness must positively prove the new exact destination/document.
+            const deadline = Date.now() + 5000;
+            while (alive() && stillSelected() && Date.now() < deadline) {
+                const check = await evaluate({ nonce: randomUUID(), readinessOnly: true });
+                if (check?.navigationProof?.route === target && check.navigationProof.document !== previous.documentNonce && canonicalRoute(contents.getURL()) === target)
+                    return { outcome: "confirmed" };
+                await delay(100);
+            }
+            return { outcome: "uncertain", reason: "sidebar-history-catalogue-navigation-unconfirmed" };
+        }
+        finally {
+            busy = false;
+            admitted = null;
+            cached = null;
+        }
+    }
+    async function readHistoryCatalogue(baseline, stillSelected) {
+        const home = "https://chatgpt.com/", start = epoch;
+        const same = () => alive() && stillSelected() && stableDocument() && epoch === start && contents.getURL() === home;
+        if (busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !same() || !baseline.length || baseline.length > 120 ||
+            new Set(baseline.map(row => row.id)).size !== baseline.length)
+            return null;
+        busy = true;
+        projectionRevision++;
+        admitted = null;
+        cached = null;
+        capture = null;
+        const deadline = Date.now() + 6500;
+        const read = async () => same() ? await evaluate({ nonce: randomUUID(), expectedRoute: home, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), historyCatalogueOnly: true }) : null;
+        const prefix = (rows, previous) => rows.length >= previous.length && previous.every((row, index) => row.id === rows[index]?.id && row.title === rows[index]?.title);
+        try {
+            let first = await read();
+            // Hydration only: no physical scroll has been dispatched yet.
+            while (same() && !first?.historyCatalogue && Date.now() + 1400 < deadline) {
+                await delay(120);
+                first = await read();
+            }
+            const initial = first?.historyCatalogue;
+            if (!same() || !initial || !first?.documentNonce || !prefix(initial.rows, baseline))
+                return null;
+            // Already loaded rows may satisfy this click; do not scroll again.
+            if (initial.rows.length > baseline.length || initial.state !== "available")
+                return initial;
+            const document = first.documentNonce;
+            const probe = async (operation) => same() && Date.now() < deadline ? await evaluate({ nonce: randomUUID(), expectedRoute: home, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), sidebarHistory: { operation, document } }) : null;
+            const firstScroll = await probe("scroll");
+            if (firstScroll?.documentNonce !== document || firstScroll.sidebarHistory?.status !== "dispatched")
+                return null;
+            // This compositor-backed catalogue must use real render frames.
+            // Never synthesize an event or repeat a physical scroll here.
+            while (same() && Date.now() + 100 < deadline) {
+                const verify = await probe("verify"), status = verify?.sidebarHistory?.status;
+                if (verify?.documentNonce !== document || !status || status === "refused")
+                    return null;
+                if (status === "confirmed") {
+                    const final = await read(), value = final?.historyCatalogue;
+                    return same() && final?.documentNonce === document && value && value.rows.length > initial.rows.length && prefix(value.rows, initial.rows) ? value : null;
+                }
+                await delay(180);
+            }
+            // No exact additional row receipt. Return no catalogue rather than
+            // presenting a timeout as a complete history or auto-retrying.
+            return null;
+        }
+        finally {
+            busy = false;
+            admitted = null;
+            cached = null;
+        }
+    }
+    async function sidebarLoadMore(route, token, stillSelected, projectId) {
         const previous = admitted, start = epoch, selected = () => alive() && stillSelected();
         const sameDocument = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
-        if (!previous || previous.token !== token || previous.route !== route || !previous.historyAvailable || busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !sameDocument())
+        if (!previous || previous.token !== token || previous.route !== route || !(projectId === undefined ? previous.historyAvailable : /^project:g-p-[a-f0-9]{32}$/u.test(projectId) && previous.childHistoryIds.has(projectId)) || busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !sameDocument())
             return { outcome: "refused", reason: "sidebar-history-stale" };
         projectMenuTerminal = null;
         busy = true;
@@ -5173,7 +5554,7 @@ export function createAssistantProviderAdapter(contents) {
         const probe = async (operation) => {
             if (!sameDocument() || Date.now() >= deadline)
                 return null;
-            const receipt = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), sidebarHistory: { operation, document: previous.documentNonce } });
+            const receipt = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), sidebarHistory: { operation, document: previous.documentNonce, ...(projectId !== undefined ? { projectId } : {}) } });
             return receipt?.documentNonce === previous.documentNonce ? receipt.sidebarHistory ?? null : null;
         };
         try {
@@ -5387,6 +5768,7 @@ export function createAssistantProviderAdapter(contents) {
             session.phase = "open";
             return { outcome: "confirmed", reason, menu: { token: session.token, items: [] } };
         };
+        let closeReason = "project-menu-close-unconfirmed";
         const close = async () => {
             session.phase = "closing";
             if (await observedClosed())
@@ -5395,10 +5777,13 @@ export function createAssistantProviderAdapter(contents) {
             if (dispatched?.status !== "dispatched")
                 return false;
             while (same() && Date.now() < deadline) {
-                if ((await probe("verify-close"))?.status === "confirmed") {
+                const check = await probe("verify-close");
+                if (check?.status === "confirmed") {
                     projectMenuSession = null;
                     return true;
                 }
+                if (check?.reason)
+                    closeReason = check.reason;
                 await delay(100);
             }
             return false;
@@ -5500,7 +5885,7 @@ export function createAssistantProviderAdapter(contents) {
                 if (await close())
                     return finish();
                 session.phase = "uncertain";
-                return uncertain("project-menu-close-unconfirmed");
+                return uncertain(closeReason);
             }
             if (operation === "open") {
                 const first = await probe("open-menu");
@@ -6279,5 +6664,5 @@ export function createAssistantProviderAdapter(contents) {
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
-    return { snapshot, act, nativeMenu, sidebarProject, sidebarProjectMenu, projectCreate, sidebarLoadMore, hasProjectCreate: () => Boolean(projectCreateSession), observeProjectCreate: () => projectCreateSession ? { route: projectCreateSession.route, pending: projectCreateSession.phase !== "editing" } : null, observeProjectCreateTerminal: () => projectCreateTerminal ? { route: projectCreateTerminal.route, originRoute: projectCreateTerminal.originRoute } : null, retireProjectCreateTerminal: () => { projectCreateTerminal = null; }, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, observeProjectMenuTerminal: () => projectMenuTerminal ? { id: projectMenuTerminal.id, originRoute: projectMenuTerminal.originRoute, route: projectMenuTerminal.route } : null, retireProjectMenuTerminal: () => { projectMenuTerminal = null; }, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
+    return { snapshot, openHistoryCatalogue, readHistoryCatalogue, act, nativeMenu, sidebarProject, sidebarProjectMenu, projectCreate, sidebarLoadMore, hasProjectCreate: () => Boolean(projectCreateSession), observeProjectCreate: () => projectCreateSession ? { route: projectCreateSession.route, pending: projectCreateSession.phase !== "editing" } : null, observeProjectCreateTerminal: () => projectCreateTerminal ? { route: projectCreateTerminal.route, originRoute: projectCreateTerminal.originRoute } : null, retireProjectCreateTerminal: () => { projectCreateTerminal = null; }, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, observeProjectMenuTerminal: () => projectMenuTerminal ? { id: projectMenuTerminal.id, originRoute: projectMenuTerminal.originRoute, route: projectMenuTerminal.route } : null, retireProjectMenuTerminal: () => { projectMenuTerminal = null; }, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
 }
