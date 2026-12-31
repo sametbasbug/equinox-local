@@ -291,6 +291,13 @@ function pageSettings(input) {
             scopeRaw = best.raw;
         }
     }
+    const popupOptionState = (node, popup, name, currentValue) => {
+        const role = node.getAttribute("role");
+        const check = role === "menuitemcheckbox" || popup.getAttribute("aria-multiselectable") === "true" && role === "option";
+        const status = role === "option" ? node.getAttribute("aria-selected") : node.getAttribute("aria-checked") ?? node.getAttribute("aria-selected");
+        const selected = status === "true" || status === null && Boolean(currentValue) && equal(name, currentValue);
+        return { role, check, status, selected };
+    };
     const rows = [];
     let title = "Settings", partial = false, popupPage = null, popupDiagnostic = popupOwnerDiagnostic;
     const appendCategories = () => {
@@ -357,21 +364,18 @@ function pageSettings(input) {
                     skipped++;
                     continue;
                 }
-                const role = node.getAttribute("role");
+                const { role, check, status, selected } = popupOptionState(node, popup, name, currentValue);
                 if (role === "option")
                     optionRole++;
                 else if (role === "radio" || role === "menuitemradio")
                     radioRole++;
                 else if (role === "menuitemcheckbox")
                     checkRole++;
-                const check = role === "menuitemcheckbox" || popup.getAttribute("aria-multiselectable") === "true" && role === "option";
-                const status = role === "option" ? node.getAttribute("aria-selected") : node.getAttribute("aria-checked") ?? node.getAttribute("aria-selected");
                 if ((check || role === "radio" || category === "Voice" && /^(?:Voice|Voice selection|Ses|Ses seçimi)$/iu.test(drop.label)) && status !== "true" && status !== "false") {
                     stateRejected++;
                     skipped++;
                     continue;
                 }
-                const selected = status === "true" || status === null && Boolean(currentValue) && equal(name, currentValue);
                 admitted.push({ node, name, generic: extra, check, selected, disabled: disabled(node) });
             }
         const limit = 160, pageSize = 80, available = admitted.slice(0, limit);
@@ -574,18 +578,30 @@ function pageSettings(input) {
         }
         return { status: "dispatched", action: "option", label: row.item.label, before, expected };
     }
+    const focusOption = (node, popup, field, fieldName, row) => {
+        const beforeLabel = label(node), beforeValue = controlValue(field, fieldName), before = popupOptionState(node, popup, beforeLabel, beforeValue);
+        if (beforeLabel !== row.item.label || !safeChoice(beforeLabel) || before.selected !== row.item.selected || before.check !== (row.action === "check-option"))
+            return false;
+        const beforeSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
+        node.focus({ preventScroll: true });
+        if (!localAction(node) || !visible(node) || disabled(node) || popupFor(field) !== popup || !popup.contains(node))
+            return false;
+        const afterLabel = label(node), afterValue = controlValue(field, fieldName), after = popupOptionState(node, popup, afterLabel, afterValue);
+        const afterSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
+        return afterLabel === row.item.label && safeChoice(afterLabel) && beforeValue === afterValue &&
+            before.role === after.role && before.check === after.check && before.status === after.status && before.selected === after.selected &&
+            beforeSemantics.every((value, i) => value === afterSemantics[i]);
+    };
     if (row.action === "check-option" && popup && drop && popup.contains(node) && localAction(node) && mutableLabel(category, drop.label) && safeChoice(row.item.label)) {
         const before = String(row.item.selected === true);
-        node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || disabled(node) || popupFor(drop.node) !== popup || !popup.contains(node))
+        if (!focusOption(node, popup, drop.node, drop.label, row))
             return refuse("control-unavailable");
         node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
         return { status: "dispatched", action: "check-option", label: row.item.label, before, expected: row.value };
     }
     if (row.action === "option" && popup && drop && popup.contains(node) && localAction(node) && mutableLabel(category, drop.label) && safeChoice(row.item.label)) {
         const before = controlValue(drop.node, drop.label);
-        node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || disabled(node) || popupFor(drop.node) !== popup || !popup.contains(node))
+        if (!focusOption(node, popup, drop.node, drop.label, row))
             return refuse("control-unavailable");
         if (node.getAttribute("role") === "radio" || node instanceof HTMLButtonElement && !node.hasAttribute("data-radix-collection-item") && !node.hasAttribute("data-state") && !node.matches('[role="option"],[role="menuitemradio"]'))
             node.click();

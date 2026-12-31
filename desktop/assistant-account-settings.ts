@@ -237,6 +237,13 @@ function pageSettings(input:PageInput):PageResult {
     const best=shared&&shared.known>(bestIsolated?.known??0)?shared:bestIsolated??shared;
     if(best){region=best.node;scopeDepth=best.depth;scopeShared=best.shared;scopeLabels=best.labels;scopeRaw=best.raw;}
   }
+  const popupOptionState=(node:HTMLElement,popup:HTMLElement,name:string,currentValue:string)=>{
+    const role=node.getAttribute("role");
+    const check=role==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&role==="option";
+    const status=role==="option"?node.getAttribute("aria-selected"):node.getAttribute("aria-checked")??node.getAttribute("aria-selected");
+    const selected=status==="true"||status===null&&Boolean(currentValue)&&equal(name,currentValue);
+    return {role,check,status,selected};
+  };
   const rows:PageRow[]=[];
   let title="Settings",partial=false,popupPage:number|null=null,popupDiagnostic=popupOwnerDiagnostic;
   const appendCategories=()=>{
@@ -275,12 +282,9 @@ function pageSettings(input:PageInput):PageResult {
       }
       if(extra&&(!leafField||!leaf(node))){leafRejected++;skipped++;continue;}
       const name=label(node);if(!safeChoice(name)){labelRejected++;skipped++;continue;}
-      const role=node.getAttribute("role");
+      const {role,check,status,selected}=popupOptionState(node,popup,name,currentValue);
       if(role==="option")optionRole++;else if(role==="radio"||role==="menuitemradio")radioRole++;else if(role==="menuitemcheckbox")checkRole++;
-      const check=role==="menuitemcheckbox"||popup.getAttribute("aria-multiselectable")==="true"&&role==="option";
-      const status=role==="option"?node.getAttribute("aria-selected"):node.getAttribute("aria-checked")??node.getAttribute("aria-selected");
       if((check||role==="radio"||category==="Voice"&&/^(?:Voice|Voice selection|Ses|Ses seçimi)$/iu.test(drop.label))&&status!=="true"&&status!=="false"){stateRejected++;skipped++;continue;}
-      const selected=status==="true"||status===null&&Boolean(currentValue)&&equal(name,currentValue);
       admitted.push({node,name,generic:extra,check,selected,disabled:disabled(node)});
     }
     const limit=160,pageSize=80,available=admitted.slice(0,limit);
@@ -411,16 +415,27 @@ function pageSettings(input:PageInput):PageResult {
     const before=controlValue(node),expected=bounded(option.label);if(!option.selected){node.selectedIndex=index;node.dispatchEvent(new Event("input",{bubbles:true}));node.dispatchEvent(new Event("change",{bubbles:true}));}
     return{status:"dispatched",action:"option",label:row.item.label,before,expected};
   }
+  const focusOption=(node:HTMLElement,popup:HTMLElement,field:HTMLElement,fieldName:string,row:PageRow)=>{
+    const beforeLabel=label(node),beforeValue=controlValue(field,fieldName),before=popupOptionState(node,popup,beforeLabel,beforeValue);
+    if(beforeLabel!==row.item.label||!safeChoice(beforeLabel)||before.selected!==row.item.selected||before.check!==(row.action==="check-option"))return false;
+    const beforeSemantics=[node.getAttribute("aria-haspopup"),node.getAttribute("aria-expanded"),node.hasAttribute("data-state"),node.hasAttribute("data-radix-collection-item")];
+    node.focus({preventScroll:true});
+    if(!localAction(node)||!visible(node)||disabled(node)||popupFor(field)!==popup||!popup.contains(node))return false;
+    const afterLabel=label(node),afterValue=controlValue(field,fieldName),after=popupOptionState(node,popup,afterLabel,afterValue);
+    const afterSemantics=[node.getAttribute("aria-haspopup"),node.getAttribute("aria-expanded"),node.hasAttribute("data-state"),node.hasAttribute("data-radix-collection-item")];
+    return afterLabel===row.item.label&&safeChoice(afterLabel)&&beforeValue===afterValue&&
+      before.role===after.role&&before.check===after.check&&before.status===after.status&&before.selected===after.selected&&
+      beforeSemantics.every((value,i)=>value===afterSemantics[i]);
+  };
   if(row.action==="check-option"&&popup&&drop&&popup.contains(node)&&localAction(node)&&mutableLabel(category,drop.label)&&safeChoice(row.item.label)){
     const before=String(row.item.selected===true);
-    node.focus({preventScroll:true});
-    if(!localAction(node)||!visible(node)||disabled(node)||popupFor(drop.node)!==popup||!popup.contains(node))return refuse("control-unavailable");
+    if(!focusOption(node,popup,drop.node,drop.label,row))return refuse("control-unavailable");
     node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"check-option",label:row.item.label,before,expected:row.value!};
   }
   if(row.action==="option"&&popup&&drop&&popup.contains(node)&&localAction(node)&&mutableLabel(category,drop.label)&&safeChoice(row.item.label)){
-    const before=controlValue(drop.node,drop.label);node.focus({preventScroll:true});
-    if(!localAction(node)||!visible(node)||disabled(node)||popupFor(drop.node)!==popup||!popup.contains(node))return refuse("control-unavailable");
+    const before=controlValue(drop.node,drop.label);
+    if(!focusOption(node,popup,drop.node,drop.label,row))return refuse("control-unavailable");
     if(node.getAttribute("role")==="radio"||node instanceof HTMLButtonElement&&!node.hasAttribute("data-radix-collection-item")&&!node.hasAttribute("data-state")&&!node.matches('[role="option"],[role="menuitemradio"]'))node.click();
     else node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
     return{status:"dispatched",action:"option",label:drop.label,before,expected:row.value!};
