@@ -1,11 +1,11 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { execFile as execFileCallback } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { hashFile } from "../lib/package-io.mjs";
+import { hashFile, writeVerifiedArchive } from "../lib/package-io.mjs";
 import { productionNodeModulesFilter } from "./production-node-modules.mjs";
 import { readBoundedNormalFile } from "../../src/equinox-local-safe-file.js";
 import { EQUINOX_LOCAL_NODE_VERSION, EQUINOX_LOCAL_PEEKABOO_TEAM_ID, EQUINOX_LOCAL_PEEKABOO_VERSION, EQUINOX_LOCAL_TUNNEL_CLIENT_VERSION, NODE_DISTRIBUTIONS, PEEKABOO_DISTRIBUTION, TUNNEL_CLIENT_DISTRIBUTIONS, } from "../../src/equinox-local-runtime-versions.js";
@@ -312,33 +312,14 @@ async function downloadPinnedNodeArchive(target, destination, { fetchImpl = glob
         cache: "no-store",
         credentials: "omit",
         headers: { accept: "application/gzip, application/octet-stream" },
+        signal: AbortSignal.timeout(180_000),
     });
     if (!response?.ok || !response.body)
         throw new Error(`Node distribution server returned HTTP ${response?.status ?? "unknown"}.`);
-    const temporary = `${destination}.part-${randomBytes(8).toString("hex")}`;
-    const handle = await fs.open(temporary, "wx", 0o600);
-    const digest = createHash("sha256");
-    let bytes = 0;
-    try {
-        for await (const value of response.body) {
-            const chunk = Buffer.from(value);
-            bytes += chunk.length;
-            if (bytes > MAX_NODE_ARCHIVE_BYTES)
-                throw new Error("Pinned Node distribution exceeded the download size limit.");
-            digest.update(chunk);
-            await handle.writeFile(chunk);
-        }
-        await handle.sync();
-    }
-    finally {
-        await handle.close();
-    }
-    if (digest.digest("hex") !== distribution.sha256) {
-        await fs.rm(temporary, { force: true });
-        throw new Error("Pinned Node distribution SHA-256 verification failed.");
-    }
-    await fs.rename(temporary, destination);
-    return Object.freeze({ url, bytes, sha256: distribution.sha256 });
+    const result = await writeVerifiedArchive(response.body, destination, {
+        expectedSha256: distribution.sha256, maximumBytes: MAX_NODE_ARCHIVE_BYTES, expectedBytes: distribution.bytes, label: "Pinned Node distribution",
+    });
+    return Object.freeze({ url, ...result });
 }
 async function installPinnedNodeBinary(target, releaseDir, options = {}) {
     const transaction = path.join(path.dirname(releaseDir), `node-${randomBytes(8).toString("hex")}`);
@@ -377,33 +358,14 @@ async function downloadPinnedTunnelArchive(target, destination, { fetchImpl = gl
         cache: "no-store",
         credentials: "omit",
         headers: { accept: "application/zip, application/octet-stream" },
+        signal: AbortSignal.timeout(180_000),
     });
     if (!response?.ok || !response.body)
         throw new Error(`tunnel-client release server returned HTTP ${response?.status ?? "unknown"}.`);
-    const temporary = `${destination}.part-${randomBytes(8).toString("hex")}`;
-    const handle = await fs.open(temporary, "wx", 0o600);
-    const digest = createHash("sha256");
-    let bytes = 0;
-    try {
-        for await (const value of response.body) {
-            const chunk = Buffer.from(value);
-            bytes += chunk.length;
-            if (bytes > MAX_TUNNEL_ARCHIVE_BYTES)
-                throw new Error("Pinned tunnel-client distribution exceeded the download size limit.");
-            digest.update(chunk);
-            await handle.writeFile(chunk);
-        }
-        await handle.sync();
-    }
-    finally {
-        await handle.close();
-    }
-    if (digest.digest("hex") !== distribution.sha256) {
-        await fs.rm(temporary, { force: true });
-        throw new Error("Pinned tunnel-client distribution SHA-256 verification failed.");
-    }
-    await fs.rename(temporary, destination);
-    return Object.freeze({ url, bytes, sha256: distribution.sha256 });
+    const result = await writeVerifiedArchive(response.body, destination, {
+        expectedSha256: distribution.sha256, maximumBytes: MAX_TUNNEL_ARCHIVE_BYTES, label: "Pinned tunnel-client distribution",
+    });
+    return Object.freeze({ url, ...result });
 }
 export async function installPinnedTunnelRuntime(target, releaseDir, options = {}) {
     const distribution = TUNNEL_CLIENT_DISTRIBUTIONS[target];
@@ -462,33 +424,14 @@ async function downloadPinnedPeekabooArchive(destination, { fetchImpl = globalTh
         cache: "no-store",
         credentials: "omit",
         headers: { accept: "application/gzip, application/octet-stream" },
+        signal: AbortSignal.timeout(180_000),
     });
     if (!response?.ok || !response.body)
         throw new Error(`Peekaboo release server returned HTTP ${response?.status ?? "unknown"}.`);
-    const temporary = `${destination}.part-${randomBytes(8).toString("hex")}`;
-    const handle = await fs.open(temporary, "wx", 0o600);
-    const digest = createHash("sha256");
-    let bytes = 0;
-    try {
-        for await (const value of response.body) {
-            const chunk = Buffer.from(value);
-            bytes += chunk.length;
-            if (bytes > MAX_PEEKABOO_ARCHIVE_BYTES)
-                throw new Error("Pinned Peekaboo distribution exceeded the download size limit.");
-            digest.update(chunk);
-            await handle.writeFile(chunk);
-        }
-        await handle.sync();
-    }
-    finally {
-        await handle.close();
-    }
-    if (digest.digest("hex") !== PEEKABOO_DISTRIBUTION.sha256) {
-        await fs.rm(temporary, { force: true });
-        throw new Error("Pinned Peekaboo distribution SHA-256 verification failed.");
-    }
-    await fs.rename(temporary, destination);
-    return Object.freeze({ url, bytes, sha256: PEEKABOO_DISTRIBUTION.sha256 });
+    const result = await writeVerifiedArchive(response.body, destination, {
+        expectedSha256: PEEKABOO_DISTRIBUTION.sha256, maximumBytes: MAX_PEEKABOO_ARCHIVE_BYTES, label: "Pinned Peekaboo distribution",
+    });
+    return Object.freeze({ url, ...result });
 }
 function tarEntryTypes(output) {
     return String(output).split("\n").map((line) => line.trimStart()).filter(Boolean).map((line) => line[0]).filter((entry) => entry !== undefined);

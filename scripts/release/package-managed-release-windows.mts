@@ -1,4 +1,3 @@
-import { createHash, randomBytes } from "node:crypto";
 import { execFile as execFileCallback } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -6,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import { hashFile } from "../lib/package-io.mjs";
+import { hashFile, writeVerifiedArchive } from "../lib/package-io.mjs";
 import { productionNodeModulesFilter } from "./production-node-modules.mjs";
 import { packageManagedDesktopShell } from "./package-desktop-shell.mjs";
 import { EQUINOX_LOCAL_DESKTOP_SHELL_VERSION } from "../../src/equinox-local-native-app.js";
@@ -154,36 +153,10 @@ export async function downloadVerifiedPinnedWindowsDependency(url: string, desti
     await retryDelayImpl(delay, signal);
   }
   if (!response?.body) throw new Error(`Pinned dependency server returned HTTP ${response?.status ?? "unknown"}.`);
-  const temporary = `${destination}.part-${randomBytes(8).toString("hex")}`;
-  const handle = await fs.open(temporary, "wx");
-  const digest = createHash("sha256");
-  let bytes = 0;
-  try {
-    for await (const value of response.body) {
-      const chunk = Buffer.from(value);
-      bytes += chunk.length;
-      if (bytes > (expectedBytes ?? MAX_DEPENDENCY_ARCHIVE_BYTES)) throw new Error("Pinned dependency archive exceeded the size limit.");
-      digest.update(chunk);
-      await handle.writeFile(chunk);
-    }
-    await handle.sync();
-  } catch (error) {
-    await handle.close().catch(() => {});
-    await fs.rm(temporary, { force: true });
-    throw error;
-  }
-  await handle.close();
-  const actual = digest.digest("hex");
-  if (expectedBytes !== undefined && bytes !== expectedBytes) {
-    await fs.rm(temporary, { force: true });
-    throw new Error("Pinned dependency archive byte count verification failed.");
-  }
-  if (actual !== expectedSha256) {
-    await fs.rm(temporary, { force: true });
-    throw new Error("Pinned dependency SHA-256 verification failed.");
-  }
-  await fs.rename(temporary, destination);
-  return Object.freeze({ bytes, sha256: actual });
+  return writeVerifiedArchive(response.body, destination, {
+    expectedSha256, maximumBytes: expectedBytes ?? MAX_DEPENDENCY_ARCHIVE_BYTES,
+    ...(expectedBytes !== undefined ? { expectedBytes } : {}),
+  });
 }
 
 async function expandTrustedPinnedZip(archive: string, destination: string): Promise<void> {
@@ -258,7 +231,7 @@ async function installPinnedWindowsNode(transaction: string, releaseDir: string,
   const distribution = NODE_DISTRIBUTIONS[target];
   const archive = path.join(transaction, distribution.filename);
   const extracted = path.join(transaction, "node-extracted");
-  await downloadVerifiedPinnedWindowsDependency(`https://nodejs.org/dist/v${EQUINOX_LOCAL_NODE_VERSION}/${distribution.filename}`, archive, distribution.sha256, { fetchImpl });
+  await downloadVerifiedPinnedWindowsDependency(`https://nodejs.org/dist/v${EQUINOX_LOCAL_NODE_VERSION}/${distribution.filename}`, archive, distribution.sha256, { fetchImpl, expectedBytes: distribution.bytes });
   await expandTrustedPinnedZip(archive, extracted);
   await assertNormalTree(extracted);
   const sourceRoot = path.join(extracted, distribution.filename.replace(/\.zip$/u, ""));
