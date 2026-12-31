@@ -5,8 +5,8 @@ export type AssistantSidebarAction="pin"|"unpin"|"rename"|"archive"|"share"|"cop
 export type AssistantSidebarActionItem={id:AssistantSidebarAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean;detail?:string};
 export type AssistantSidebarProjectTarget={id:string;label:string;disabled:boolean};
 export type AssistantSidebarActionReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantSidebarActionItem[];projectTargets?:AssistantSidebarProjectTarget[]};pending?:boolean;menuClosed?:boolean};
-type Probe={status:"open"|"closed"|"dispatched"|"confirmed"|"refused"|"waiting";reason?:string;items?:AssistantSidebarActionItem[];projectTargets?:AssistantSidebarProjectTarget[];restoredParent?:boolean;document?:string};
-type Input={op:"open"|"read"|"act"|"read-submenu"|"move-project"|"close"|"close-proof"|"verify"|"verify-read";key:string;route:string;id:string;document?:string;expires:number;action?:AssistantSidebarAction;text?:string;projectId?:string};
+type Probe={status:"open"|"closed"|"dispatched"|"confirmed"|"unverified-closed"|"refused"|"waiting";reason?:string;items?:AssistantSidebarActionItem[];projectTargets?:AssistantSidebarProjectTarget[];restoredParent?:boolean;document?:string};
+type Input={op:"open"|"read"|"act"|"read-submenu"|"move-project"|"close"|"close-proof"|"verify"|"verify-read";key:string;route:string;id:string;document?:string;expires:number;action?:AssistantSidebarAction;text?:string;projectId?:string;confirmed?:true};
 
 // Fixed isolated-world DOM adapter. No URLs, private provider data, generic
 // controls, or arbitrary script are accepted from the native UI.
@@ -141,14 +141,14 @@ function sidebarOperation(input:Input):Probe{
     return out;
   };
   type ProjectChoice={node:HTMLElement;owner:ProjectOwner};
-  type State={key:string;document:string;id:string;route:string;row:Row;popup?:HTMLElement;choices?:Map<AssistantSidebarAction,HTMLElement>;dispatched?:AssistantSidebarAction;text?:string;baseline?:string;group?:string;renameSaved?:boolean;submenuTrigger?:HTMLElement;submenu?:HTMLElement;projectChoices?:Map<string,ProjectChoice>;moveTarget?:{id:string;title:string;chat:string};closingSubmenu?:boolean;restoredParent?:boolean};
-  type Terminal={key:string;document:string;id:string;route:string;operation:"verify"|"close-proof";status:"confirmed"|"closed"};
+  type State={key:string;document:string;id:string;route:string;row:Row;popup?:HTMLElement;choices?:Map<AssistantSidebarAction,HTMLElement>;dispatched?:AssistantSidebarAction;text?:string;baseline?:string;group?:string;renameSaved?:boolean;submenuTrigger?:HTMLElement;submenu?:HTMLElement;projectChoices?:Map<string,ProjectChoice>;moveTarget?:{id:string;title:string;chat:string};closingSubmenu?:boolean;restoredParent?:boolean;archiveSource?:{nav:Element;content:Element;kind:"recent"|"pinned";popup:HTMLElement;chat:string}};
+  type Terminal={key:string;document:string;id:string;route:string;operation:"verify"|"close-proof";status:"confirmed"|"closed"|"unverified-closed"};
   const world=globalThis as typeof globalThis&{__equinoxNativeSidebarAction?:State;__equinoxNativeSidebarTerminal?:Terminal};
   const finish=(state:State,status:Terminal["status"]):Probe=>{
     // Record only opaque ownership + terminal category before returning.
     // Lost IPC replies can re-read this exact proof; no action repeats and
     // no rename draft, title, clipboard text or provider data survives.
-    world.__equinoxNativeSidebarTerminal={key:state.key,document:state.document,id:state.id,route:state.route,operation:status==="confirmed"?"verify":"close-proof",status};
+    world.__equinoxNativeSidebarTerminal={key:state.key,document:state.document,id:state.id,route:state.route,operation:status==="closed"?"close-proof":"verify",status};
     delete world.__equinoxNativeSidebarAction;
     return {status};
   };
@@ -211,17 +211,20 @@ function sidebarOperation(input:Input):Probe{
     return{items,choices};
   };
   const parse=(node:HTMLElement):{items:AssistantSidebarActionItem[];choices:Map<AssistantSidebarAction,HTMLElement>}|null=>{
-    const choices=new Map<AssistantSidebarAction,HTMLElement>(),items:AssistantSidebarActionItem[]=[];
+    const choices=new Map<AssistantSidebarAction,HTMLElement>(),items:AssistantSidebarActionItem[]=[],seen=new Set<AssistantSidebarAction>();
     const candidates=shown(node,'[role="menuitem"]');if(!candidates.length||candidates.length>16)return null;
     for(const item of candidates){if(!(item instanceof HTMLElement)||item.closest('[role="menu"]')!==node)return null;
       const raw=label(item);const names:[AssistantSidebarAction,RegExp][]=[['pin',/^(?:Pin|Sabitle)(?: P)?$/iu],['unpin',/^(?:Unpin|Sabitlemeyi kaldır)(?: P)?$/iu],['rename',/^(?:Rename|Yeniden adlandır)(?: R)?$/iu],['archive',/^(?:Archive|Arşivle)(?: A)?$/iu],['share',/^(?:Share|Paylaş)$/iu],['copy-link',/^(?:Copy link|Bağlantıyı kopyala)$/iu],['lock',/^(?:Lock|Kilitle)$/iu],['move-project',/^(?:Move to project|Projeye taşı)$/iu],['delete',/^(?:Delete|Sil)$/iu]];
       const match=names.filter(([,pattern])=>pattern.test(raw));if(match.length!==1)continue;
-      const id=match[0]![0];if(choices.has(id))return null;
+      const id=match[0]![0];if(seen.has(id))return null;seen.add(id);
       const aria=tidy(item.getAttribute("aria-label")??"");if(aria&&!match[0]![1].test(aria))return null;
       const collection=item.hasAttribute("data-radix-collection-item");
       const move=collection&&id==="move-project"&&safeAction(item)&&item.getAttribute("aria-haspopup")==="menu"&&item.getAttribute("aria-expanded")==="false"&&item.getAttribute("data-state")==="closed"&&Boolean(item.id)&&exactNamed(item,/^(?:Move to project|Projeye taşı)$/iu);
       const copy=collection&&id==="copy-link"&&safeAction(item)&&!item.hasAttribute("aria-haspopup")&&exactNamed(item,/^(?:Copy link|Bağlantıyı kopyala)$/iu);
-      const allow=move||copy||collection&&["pin","unpin","rename"].includes(id)&&safeAction(item)&&!item.hasAttribute("aria-haspopup")&&exactNamed(item,match[0]![1]);
+      const archive=id==="archive"&&item instanceof HTMLDivElement&&collection&&safeAction(item)&&
+        !["aria-haspopup","aria-expanded","aria-controls","aria-label","aria-labelledby","title","data-state","target","formaction","formtarget","formmethod","formenctype","formnovalidate"].some(attr=>item.hasAttribute(attr))&&
+        !item.querySelector('[role="button"],[role="menuitem"],[role="link"],[href],[tabindex="0"]')&&exactNamed(item,match[0]![1]);
+      const allow=move||copy||archive||collection&&["pin","unpin","rename"].includes(id)&&safeAction(item)&&!item.hasAttribute("aria-haspopup")&&exactNamed(item,match[0]![1]);
       if(allow)choices.set(id,item);
       items.push({id,label:copy?"Copy conversation link":raw,disabled:!allow,...(!allow&&(id==="pin"||id==="unpin")?{detail:"sidebar-pin-menu-control"}:{}),...(id==="archive"?{confirmation:true}:{}),...(id==="rename"?{text:true}:{})});
     }
@@ -284,10 +287,23 @@ function sidebarOperation(input:Input):Probe{
     if(!target)return "sidebar-pin-destination-section";
     return target.expanded?null:"sidebar-pin-destination-collapsed";
   };
+  const archiveSource=(state:State,found:HTMLElement)=>{
+    // Archiving the currently open conversation can navigate. Do not
+    // dispatch until cross-route outcome ownership is independently proven.
+    if(input.route.endsWith("/c/"+input.id.split("/").at(-1))||input.id.startsWith("/g/"))return null;
+    const row=current(state),nav=historyNav();
+    if(!row||!nav||state.popup!==found||popup(state)!==found||!state.baseline||label(row.anchor)!==state.baseline)return null;
+    const kind=groupOf(row);if((kind!=="pinned"&&kind!=="recent")||kind!==state.group)return null;
+    const sections=historySections().filter(section=>section.kind===kind&&section.expanded&&section.content.contains(row.row));
+    const chat=input.id.split("/").at(-1)!;
+    const all=Array.from(nav.querySelectorAll('[data-sidebar-archive-chatgpt-id]')).filter(node=>node.getAttribute("data-sidebar-archive-chatgpt-id")===chat);
+    if(sections.length!==1||all.length!==1||all[0]!==row.row)return null;
+    return {nav,content:sections[0]!.content,kind,popup:found,chat};
+  };
   const parentMenu=(state:State,found:HTMLElement)=>{
     const parsed=parse(found);if(!parsed)return null;
     for(const item of parsed.items){
-      const gate=pinGate(state,item.id);
+      const gate=item.id==="archive"&&!archiveSource(state,found)?"sidebar-archive-source-unverified":pinGate(state,item.id);
       if(gate&&!item.disabled){item.disabled=true;item.detail=gate;parsed.choices.delete(item.id);}
     }
     return parsed;
@@ -336,8 +352,26 @@ function sidebarOperation(input:Input):Probe{
   if(input.op==="verify"||input.op==="verify-read"){
     if(!state.dispatched)return no("sidebar-action-unadmitted");
     const candidates=rows();
-    // Disappearance is not archive proof: the sidebar may virtualize or remount.
-    if(state.dispatched==="archive")return {status:"waiting"};
+    // The exact archive menu was invoked once. Disappearance does not
+    // prove archive: the sidebar may virtualize or remount. Retire only
+    // the closed original menu on the same stable history section; the
+    // result remains explicitly uncertain, even if the row disappeared.
+    if(state.dispatched==="archive"){
+      const source=state.archiveSource,nav=historyNav();
+      if(!source||nav!==source.nav||!source.content.isConnected||!nav.contains(source.content)||popups().length||visible(source.popup)||source.popup.isConnected&&source.popup.getAttribute("data-state")!=="closed")return {status:"waiting"};
+      const sections=historySections().filter(section=>section.kind===source.kind&&section.expanded&&section.content===source.content);
+      if(sections.length!==1)return {status:"waiting"};
+      const markers=Array.from(nav.querySelectorAll('[data-sidebar-archive-chatgpt-id]')).filter(n=>n.getAttribute("data-sidebar-archive-chatgpt-id")===source.chat);
+      const links=Array.from(nav.querySelectorAll('a[data-interactive-row-link][href]')).filter(n=>n instanceof HTMLAnchorElement&&n.pathname.split("/").at(-1)===source.chat);
+      // A vanished row is closure evidence only; if still present, the
+      // unchanged original trigger must itself be positively closed.
+      const missing=markers.length===0&&links.length===0&&candidates.length===0&&!state.row.row.isConnected;
+      const unchanged=markers.length===1&&markers[0]===state.row.row&&links.length===1&&links[0]===state.row.anchor&&
+        candidates.length===1&&same(candidates[0]!,state)&&label(state.row.anchor)===state.baseline&&state.row.button.getAttribute("aria-expanded")==="false"&&
+        state.row.button.getAttribute("data-state")==="closed"&&!state.row.button.hasAttribute("aria-controls");
+      if(!missing&&!unchanged)return {status:"waiting"};
+      return finish(state,"unverified-closed");
+    }
     if(state.dispatched==="move-project"){
       const target=state.moveTarget,projects=projectRows();
       if(!target||popups().length)return {status:"waiting"};
@@ -417,16 +451,22 @@ function sidebarOperation(input:Input):Probe{
     if(node.getAttribute("aria-haspopup")!=="menu"||node.getAttribute("aria-expanded")!=="false"||node.getAttribute("data-state")!=="closed"||!node.id)return no("sidebar-submenu-changed");
     state.submenuTrigger=node;node.click();return {status:"dispatched"};
   }
+  if(action==="archive"){
+    const source=archiveSource(state,found);
+    if(input.confirmed!==true||!source||input.text!==undefined||input.projectId!==undefined||Date.now()>=input.expires||routeOf(location.href)!==input.route)return no("sidebar-archive-source-unverified");
+    state.archiveSource=source;
+  }
   state.dispatched=action;if(input.text!==undefined)state.text=input.text;node.click();return {status:"dispatched"};
 }
 
 export function createAssistantSidebarActions(contents:WebContents,copyCanonicalLink?:(url:string)=>boolean){
   type Session={key:string;route:string;id:string;token:string;document:string;items:AssistantSidebarActionItem[];projectTargets?:AssistantSidebarProjectTarget[];pending?:boolean;expires:number;phase?:"open"|"submenu"|"action"|"close"|"copy-close"};
-  let session:Session|null=null,terminal:{route:string;id:string;copyFailed?:boolean}|null=null,busy=false,disposed=false,generation=0;
+  let session:Session|null=null,terminal:{route:string;id:string;copyFailed?:boolean;archiveUnverified?:boolean}|null=null,busy=false,disposed=false,generation=0;
   const invalidate=(details?:{isMainFrame:boolean})=>{if(details&&!details.isMainFrame)return;generation++;session=null;terminal=null;};
   const gone=()=>invalidate();contents.on("did-start-navigation",invalidate);contents.on("render-process-gone",gone);
   const refused=(reason:string):AssistantSidebarActionReceipt=>({outcome:"refused",reason});
   const uncertain=(reason:string):AssistantSidebarActionReceipt=>({outcome:"uncertain",reason,pending:true});
+  const archiveUnverified=():AssistantSidebarActionReceipt=>({outcome:"uncertain",reason:"sidebar-archive-result-unverified",pending:false,menuClosed:true});
   const execute=async(input:Input,selected:()=>boolean):Promise<Probe|null>=>{
     if(disposed||contents.isDestroyed()||contents.isLoadingMainFrame()||!selected()||Date.now()>=input.expires)return null;
     const started=generation;let timer:ReturnType<typeof setTimeout>|undefined;
@@ -452,7 +492,7 @@ export function createAssistantSidebarActions(contents:WebContents,copyCanonical
     const admitted=session;if(busy||!admitted||admitted.pending||admitted.route!==route||admitted.id!==id||admitted.token!==token||Date.now()>=admitted.expires||!stillSelected())return refused("sidebar-action-unadmitted");
     const item=admitted.items.find(i=>i.id===action&&!i.disabled);if(admitted.projectTargets||!item||action==="copy-link"&&!copyCanonicalLink||item.confirmation&&!confirmed||action==="rename"&&(!text||text.trim()!==text||text.length>200))return refused("sidebar-action-unadmitted");
     busy=true;admitted.pending=true;admitted.phase=action==="move-project"?"submenu":action==="copy-link"?"copy-close":"action";try{const expires=Date.now()+5000;
-      const result=await execute({op:"act",key:admitted.key,route,id,document:admitted.document,action,...(text!==undefined?{text}:{}),expires},stillSelected);
+      const result=await execute({op:"act",key:admitted.key,route,id,document:admitted.document,action,...(text!==undefined?{text}:{}),...(action==="archive"&&confirmed?{confirmed:true}:{}),expires},stillSelected);
       if(result?.status==="refused"){admitted.pending=false;delete admitted.phase;return refused(result.reason??"sidebar-action-refused");}
       if(!result||session!==admitted)return uncertain("sidebar-action-unconfirmed");
       if(action==="copy-link"){
@@ -471,7 +511,8 @@ export function createAssistantSidebarActions(contents:WebContents,copyCanonical
         admitted.pending=false;delete admitted.phase;admitted.items=[];admitted.projectTargets=next.projectTargets;admitted.token=randomUUID();
         return {outcome:"confirmed",menu:{token:admitted.token,items:[],projectTargets:admitted.projectTargets}};
       }
-      const verified=await poll({op:"verify",key:admitted.key,route,id,document:admitted.document,expires},stillSelected,p=>p.status==="confirmed"||p.status==="refused");
+      const verified=await poll({op:"verify",key:admitted.key,route,id,document:admitted.document,expires},stillSelected,p=>p.status==="confirmed"||p.status==="unverified-closed"||p.status==="refused");
+      if(action==="archive"&&verified?.status==="unverified-closed"&&session===admitted){terminal={route,id,archiveUnverified:true};session=null;return archiveUnverified();}
       if(verified?.status==="confirmed"&&session===admitted){terminal={route,id};session=null;return {outcome:"confirmed"};}
       return uncertain("sidebar-action-unconfirmed");
     }finally{busy=false;}
@@ -508,7 +549,7 @@ export function createAssistantSidebarActions(contents:WebContents,copyCanonical
   }
   async function recover(route:string,id:string,stillSelected:()=>boolean):Promise<AssistantSidebarActionReceipt>{
     const a=session;if(busy||!stillSelected())return refused("sidebar-recovery-unadmitted");
-    if(!a)return terminal?.route===route&&terminal.id===id?terminal.copyFailed?{outcome:"refused",reason:"sidebar-copy-not-performed",menuClosed:true}:{outcome:"confirmed"}:refused("sidebar-recovery-unadmitted");
+    if(!a)return terminal?.route===route&&terminal.id===id?terminal.archiveUnverified?archiveUnverified():terminal.copyFailed?{outcome:"refused",reason:"sidebar-copy-not-performed",menuClosed:true}:{outcome:"confirmed"}:refused("sidebar-recovery-unadmitted");
     if(a.route!==route||a.id!==id)return refused("sidebar-recovery-unadmitted");
     if(!a.pending)return {outcome:"confirmed",menu:{token:a.token,items:a.items,...(a.projectTargets?{projectTargets:a.projectTargets}:{})}};
     busy=true;try{const expires=Date.now()+2500;
@@ -517,6 +558,7 @@ export function createAssistantSidebarActions(contents:WebContents,copyCanonical
       if(a.phase==="open"&&probe?.status==="open"&&probe.items&&Date.now()<a.expires){a.pending=false;delete a.phase;a.items=probe.items;return {outcome:"confirmed",menu:{token:a.token,items:a.items}};}
       if(a.phase==="submenu"&&probe?.status==="open"&&probe.projectTargets&&Date.now()<a.expires){a.pending=false;delete a.phase;a.items=[];a.projectTargets=probe.projectTargets;a.token=randomUUID();return{outcome:"confirmed",menu:{token:a.token,items:[],projectTargets:a.projectTargets}};}
       const restored=probe?restoredMenu(a,probe):null;if(restored)return restored;
+      if(probe?.status==="unverified-closed"&&a.phase==="action"){terminal={route,id,archiveUnverified:true};session=null;return archiveUnverified();}
       if(probe?.status==="closed"||probe?.status==="confirmed"){
         const copyFailed=a.phase==="copy-close";terminal={route,id,...(copyFailed?{copyFailed:true}:{})};session=null;
         return copyFailed?{outcome:"refused",reason:"sidebar-copy-not-performed",menuClosed:true}:{outcome:"confirmed"};
