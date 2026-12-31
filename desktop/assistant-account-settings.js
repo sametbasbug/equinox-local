@@ -118,95 +118,111 @@ function pageSettings(input) {
         return true;
     };
     const instructionDisabled = (node) => node.disabled || node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled");
+    let instructionGate = "not-observed";
+    const instructionFail = (gate) => { instructionGate = gate; return null; };
     const instructionTrigger = () => {
         if (!instructionCurrent())
-            return null;
+            return instructionFail("route-or-popup");
         const heads = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => ["Personalization", "Kişiselleştirme"].includes(display(n)));
         if (heads.length !== 1)
-            return null;
+            return instructionFail("parent-heading");
         const sub = shown(document, 'h2,[role="heading"][aria-level="2"]').filter(n => ["Özel talimatlar", "Custom instructions", "Custom Instructions"].includes(display(n)));
         if (sub.length !== 1)
-            return null;
+            return instructionFail("section-heading");
         const section = sub[0].closest("section");
         if (!section || section.closest('nav,[role="navigation"],aside') || !visible(section))
-            return null;
+            return instructionFail("section-owner");
         const buttons = shown(section, "button");
         if (buttons.length > 20)
-            return null;
+            return instructionFail("section-button-budget");
         const chatgpt = buttons.filter(n => ["ChatGPT özel talimatlarını düzenle", "Edit ChatGPT custom instructions"].includes(n.getAttribute("aria-label") || ""));
-        if (chatgpt.length !== 1 || !instructionButton(chatgpt[0]) || instructionDisabled(chatgpt[0]))
-            return null;
+        if (chatgpt.length !== 1)
+            return instructionFail("edit-button-count");
+        if (!instructionButton(chatgpt[0]) || instructionDisabled(chatgpt[0]))
+            return instructionFail("edit-button-state");
         const button = chatgpt[0], entry = button.closest("[data-settings-search-entry]");
-        if (!entry || !section.contains(entry) || !visible(entry) || shown(entry, "button").length !== 1 || !instructionAction(button, "edit", entry))
-            return null;
+        if (!entry || !section.contains(entry) || !visible(entry) || shown(entry, "button").length !== 1)
+            return instructionFail("edit-entry-owner");
+        if (!instructionAction(button, "edit", entry))
+            return instructionFail("edit-label");
+        instructionGate = "trigger-verified";
         return button;
     };
     const instructionView = () => {
         if (!instructionCurrent())
-            return null;
+            return instructionFail("route-or-popup");
         const heads = shown(document, 'h1,[role="heading"][aria-level="1"]');
-        if (heads.length !== 1 || !["ChatGPT özel talimatları", "ChatGPT custom instructions", "ChatGPT Custom Instructions"].includes(display(heads[0])))
-            return null;
+        if (heads.length !== 1)
+            return instructionFail("editor-heading-count");
+        if (!["ChatGPT özel talimatları", "ChatGPT custom instructions", "ChatGPT Custom Instructions"].includes(display(heads[0])))
+            return instructionFail("editor-heading-label");
         const main = heads[0].closest("main,[role=main]");
         if (!(main instanceof HTMLElement) || !visible(main) || main.getAttribute("aria-busy") === "true")
-            return null;
+            return instructionFail("editor-main");
         const all = shown(main, 'textarea,input,select,[contenteditable],[role="textbox"],[role="combobox"]');
-        if (all.length !== 4 || all.some(n => !(n instanceof HTMLTextAreaElement)))
-            return null;
+        if (all.length !== 4)
+            return instructionFail(`field-count-${Math.min(all.length, 99)}`);
+        if (all.some(n => !(n instanceof HTMLTextAreaElement)))
+            return instructionFail("field-type");
         const fields = [];
         for (const spec of instructionFields) {
             const found = all.filter(n => n.name === spec.name);
             if (found.length !== 1)
-                return null;
+                return instructionFail(`field-name-${spec.id}`);
             const field = found[0];
             if (field.form || field.disabled || field.readOnly || field.getAttribute("aria-busy") === "true")
-                return null;
+                return instructionFail(`field-state-${spec.id}`);
             const aria = field.getAttribute("aria-label"), linked = field.getAttribute("aria-labelledby"), nativeLabels = Array.from(field.labels ?? []).filter(visible);
             let positive = false;
             if (aria !== null) {
                 if (!spec.labels.includes(aria))
-                    return null;
+                    return instructionFail(`field-aria-${spec.id}`);
                 positive = true;
             }
             if (linked !== null) {
                 const ids = linked.split(/\s+/u).filter(Boolean);
                 if (ids.length !== 1)
-                    return null;
+                    return instructionFail(`field-linked-${spec.id}`);
                 const matches = document.querySelectorAll('#' + CSS.escape(ids[0]));
                 if (matches.length !== 1 || !main.contains(matches[0]) || !visible(matches[0]) || !spec.labels.includes(display(matches[0])))
-                    return null;
+                    return instructionFail(`field-linked-${spec.id}`);
                 positive = true;
             }
             if (nativeLabels.length) {
                 if (nativeLabels.length !== 1 || !spec.labels.includes(display(nativeLabels[0])))
-                    return null;
+                    return instructionFail(`field-native-label-${spec.id}`);
                 positive = true;
             }
             if (!positive)
-                return null;
+                return instructionFail(`field-label-missing-${spec.id}`);
             fields.push(field);
         }
         if (new Set(fields).size !== 4)
-            return null;
+            return instructionFail("field-duplicate");
         const buttons = shown(main, "button"), save = buttons.filter(n => instructionAction(n, "save", main)), cancel = buttons.filter(n => instructionAction(n, "cancel", main)), back = buttons.filter(n => instructionAction(n, "back", main));
-        if (save.length !== 1 || cancel.length !== 1 || !instructionButton(save[0]) || !instructionButton(cancel[0]) || instructionDisabled(cancel[0]))
-            return null;
+        if (save.length !== 1 || cancel.length !== 1)
+            return instructionFail(`action-count-${Math.min(buttons.length, 99)}-${save.length}-${cancel.length}-${back.length}`);
+        if (!instructionButton(save[0]) || !instructionButton(cancel[0]) || instructionDisabled(cancel[0]))
+            return instructionFail("action-state");
         // Exact replacement editor owns four editable fields, two actions
         // and at most one exact Back control (never dispatched here). A
         // different physical structure is not a safe Save.
         if (back.length > 1 || back.some(n => !instructionButton(n)) || buttons.some(n => n !== save[0] && n !== cancel[0] && !back.includes(n)) || shown(main, 'a[href],[role="button"],[role="switch"],[role="checkbox"]').some(n => n !== save[0] && n !== cancel[0] && !back.includes(n)))
-            return null;
+            return instructionFail("extra-action");
         const maxima = fields.map(field => field.maxLength > 0 ? Math.min(field.maxLength, 8192) : 8192);
+        instructionGate = "editor-verified";
         return { main, fields, save: save[0], cancel: cancel[0], maxima };
     };
     const instructionValues = (fields) => Object.fromEntries(instructionFields.map((spec, i) => [spec.id, fields[i].value]));
     const sameInstructionValues = (a, b) => instructionFields.every(spec => a[spec.id] === b[spec.id]);
     if (input.operation.startsWith("instruction-")) {
         if (!instructionCurrent() || !input.editor)
-            return refuse("instruction-editor-unverified");
+            return refuse("instruction-gate-route-or-popup");
         if (input.operation === "instruction-open") {
             const trigger = instructionTrigger(), prior = state.last, row = prior?.rows.find(r => r.item.id === input.id);
-            if (!trigger || input.id !== "custom-instructions" || !prior || prior.fingerprint !== input.fingerprint || prior.route !== route || prior.category !== "Personalization" || row?.node !== trigger || row.action !== "edit-instruction-view")
+            if (!trigger)
+                return refuse(`instruction-gate-${instructionGate}`);
+            if (input.id !== "custom-instructions" || !prior || prior.fingerprint !== input.fingerprint || prior.route !== route || prior.category !== "Personalization" || row?.node !== trigger || row.action !== "edit-instruction-view")
                 return refuse("instruction-editor-stale");
             delete state.last;
             state.instructions = { token: input.editor, route, document: state.document, expires: Date.now() + 600_000, phase: "opening" };
@@ -229,8 +245,10 @@ function pageSettings(input) {
         }
         const proof = instructionView();
         if (input.operation === "instruction-read") {
-            if (!proof || editor.phase !== "opening" || !instructionDisabled(proof.save))
-                return waiting("instruction-editor-unverified");
+            if (!proof)
+                return waiting(`instruction-gate-${instructionGate}`);
+            if (editor.phase !== "opening" || !instructionDisabled(proof.save))
+                return waiting("instruction-gate-clean-state");
             const values = instructionValues(proof.fields);
             if (instructionFields.some((spec, i) => values[spec.id].length > proof.maxima[i]))
                 return refuse("instruction-editor-unverified");
@@ -2984,7 +3002,8 @@ export function createAssistantAccountSettings(contents) {
                 if (prior.view.instructionView) {
                     const opened = await call({ operation: "instruction-open", editor: next, id: id, fingerprint: prior.view.fingerprint });
                     if (opened?.status !== "instruction-opened")
-                        return menu("refused", "instruction-editor-unverified");
+                        return menu("refused", opened?.status === "refused" ? opened.reason : "instruction-gate-open-receipt");
+                    let gate = "instruction-gate-editor-receipt";
                     while (compatible()) {
                         const r = await call({ operation: "instruction-read", editor: next });
                         if (r?.status === "instruction-fields" && r.fields.length === 4 && r.fields.every(field => typeof field.value === "string" && Number.isInteger(field.maxLength) && field.maxLength > 0 && field.maxLength <= 8192 && field.value.length <= field.maxLength)) {
@@ -2994,11 +3013,13 @@ export function createAssistantAccountSettings(contents) {
                             textEditor = { token: next, route: prior.view.route, document: prior.view.document, maxLength: first.maxLength, fields: Object.fromEntries(r.fields.map(field => [field.id, field.maxLength])) };
                             return { outcome: "confirmed", editor: { token: next, label: "Custom Instructions", value: first.value, maxLength: first.maxLength, fields: r.fields } };
                         }
+                        if (r?.status === "refused" || r?.status === "waiting")
+                            gate = r.reason;
                         if (r?.status === "refused")
                             break;
                         await sleep(120);
                     }
-                    return uncertain("instruction-editor-unconfirmed");
+                    return uncertain(gate);
                 }
                 const r = await call({ operation: "text-open", editor: next, id: id, fingerprint: prior.view.fingerprint });
                 if (r?.status !== "text-open" || typeof r.value !== "string" || r.value.length > 8192 || !Number.isInteger(r.maxLength) || r.maxLength < 1 || r.maxLength > 8192 || r.value.length > r.maxLength)

@@ -2018,9 +2018,11 @@ async function invokeAssistantAccountText(menu:AssistantNativeMenuState,operatio
   // Opening may have happened even if its reply was lost. Release only
   // this exact hidden settings owner, and retain the recovery panel until
   // a confirmed receipt establishes that it is no longer active.
-  menu.notice="Custom instructions could not be opened.";
+  const diagnostic=typeof receipt.reason==="string"&&/^(?:instruction-(?:gate-[a-z0-9-]{1,80}|editor-stale|editor-unverified)|account-text-(?:user-activation-required|selection-changed|token-changed|unverified))$/u.test(receipt.reason)?receipt.reason:"";
+  const notice=diagnostic?`Custom instructions could not be opened. (${diagnostic})`:"Custom instructions could not be opened.";
+  menu.notice=notice;
   const released=await recoverAssistantAccountText(menu,restoreFocus);
-  if(released){assistantNativeNotice="Custom instructions could not be opened.";showToast(assistantNativeNotice);renderAssistantPresentation();}
+  if(released){assistantNativeNotice=notice;showToast(assistantNativeNotice);renderAssistantPresentation();}
   return released;
 }
 function modelImprovementItem(item:AssistantNativeMenuItem){

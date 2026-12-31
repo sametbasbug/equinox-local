@@ -1960,7 +1960,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
             // Lost or unverified save/cancel never retries a provider mutation. The
             // local editor can retain its unsaved text only for user copy/close.
             closeAccountSettingsView();
-            return { outcome: result.outcome === "refused" ? "refused" : "uncertain", reason: "account-text-unverified" };
+            return { outcome: result.outcome === "refused" ? "refused" : "uncertain", reason: typeof result.reason === "string" && /^instruction-(?:gate-[a-z0-9-]{1,80}|editor-stale|editor-unverified)$/u.test(result.reason) ? result.reason : "account-text-unverified" };
         }, refuse("composer_busy"));
     }
     finally {
