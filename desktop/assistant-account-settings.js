@@ -129,7 +129,11 @@ function pageSettings(input) {
     // semantic click unless a canonical direct destination is proven. Fence
     // external/download links and form submission at observation and dispatch.
     const safeCategoryClick = (node) => {
-        if (!node.matches('button,[role="button"],a[href]'))
+        if (!(node instanceof HTMLButtonElement || node instanceof HTMLAnchorElement && node.hasAttribute("href") ||
+            node.matches('div[role="button"],span[role="button"],li[role="button"]')))
+            return false;
+        if (node.closest('input,select,textarea,label,summary,area,form,[form]') ||
+            node.querySelector('input,select,textarea,label,summary,area,form,[form]'))
             return false;
         if (node.closest('[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]') ||
             node.querySelector('[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))
