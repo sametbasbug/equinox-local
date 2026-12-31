@@ -1577,6 +1577,57 @@ function providerOperation(input:ProbeInput):ProbeResult {
   // Dedicated read-only catalogue: no transcript, profile, model or
   // account settings payload. A canonical empty home and the exact existing
   // sidebar context gates must hold before projecting or admitting scroll.
+  // Before a catalogue destination can replace the primary document, prove
+  // the live composer is empty and idle using every editor/form, not just
+  // visible composer candidates or the shell's prior ready snapshot.
+  const historyCataloguePrimaryIdle=(sidebar:Element)=>{
+    if(!sidebar.isConnected||sidebarContext()!==sidebar||document.readyState==="loading")return false;
+    const forms=all(document,'form[data-chatgpt-composer]'),editorSelector='[contenteditable]:not([contenteditable="false"]),textarea,[role="textbox"]';
+    const editors=all(document,editorSelector),fileInputs=all(document,'input[type="file"]');
+    if(forms.length>1||editors.length>8||fileInputs.length>64||fileInputs.some(node=>!(node instanceof HTMLInputElement)||!node.files||node.files.length!==0))return false;
+    // An unmarked secondary text field can carry a draft even when hidden.
+    // Never inspect its value, or assume an unknown field is harmless.
+    if(document.querySelector('input:not([type="file"]):not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"]),select'))return false;
+    const potential=(node:Element)=>{
+      if(!node.isConnected||node.closest('[hidden],.sr-only'))return false;
+      let part:Element|null=node,depth=0;
+      for(;part&&depth<24;part=part.parentElement,depth++){
+        const css=getComputedStyle(part);if(css.display==="none"||css.visibility!=="visible")return false;
+      }
+      return true; // opacity, inert and zero geometry do not prove absence
+    };
+    const overlays=all(document,'[data-testid*="approval"],iframe,[role="dialog"],[role="alertdialog"],[role="menu"],dialog[open],[popover]:popover-open,[data-homepage-takeover]:not([data-homepage-takeover="false"]),[data-composer-expanded]:not([data-composer-expanded="false"])');
+    const busyIslands=all(document,'[aria-busy="true"],[data-testid*="upload-progress"]');
+    if(busyIslands.length>128||busyIslands.some(node=>!sidebar.contains(node)&&potential(node)))return false;
+    const controls=all(document,'button,[role="button"],[role="menuitem"]');
+    const names=(node:Element)=>[node.getAttribute("aria-label")??"",node.getAttribute("title")??"",node instanceof HTMLElement?node.innerText:"",node.textContent??"",label(node)].map(value=>value.replace(/\s+/gu," ").trim()).filter(Boolean);
+    if(overlays.length>128||overlays.some(node=>potential(node)||node.matches('dialog[open],[data-state="open"]'))||controls.length>4096||
+      controls.some(node=>potential(node)&&names(node).some(name=>approvalLabel.test(name)||stopLabel.test(name))))return false;
+    const project=projectRouteOf(originRoute)?projectPageContext():null;
+    if(projectRouteOf(originRoute)&&(!project||!project.tabs))return false;
+    // A composer-free project Sources tab is a positively owned distinct
+    // page; a missing ordinary composer is never treated as idle.
+    if(!forms.length)return editors.length===0&&Boolean(project?.tabs?.selected.item.id==="project-tab:sources");
+    const form=forms[0]!,marked=all(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+    if(!(form instanceof HTMLFormElement)||!visible(form)||form.hasAttribute("data-logged-out")||marked.length!==1||!(marked[0] instanceof HTMLElement)||editors.length!==1||editors[0]!==marked[0]||!visible(marked[0])||!emptyEditor(marked[0]))return false;
+    const editor=marked[0]!;
+    if(project){
+      const labels=[project.project.title+" içinde Yeni sohbet",project.project.title+" içinde yeni sohbet","New chat in "+project.project.title];
+      const wrapper=editor.closest('[data-composer-input][data-composer-input-variant="home"]');
+      if(!project.main.contains(form)||form.getAttribute("data-composer-placement")!=="home"||form.getAttribute("data-thread-find-composer")!=="true"||
+        projectRouteOf(form.action)!==originRoute||!wrapper||!form.contains(wrapper)||editor.getAttribute("aria-multiline")!=="true"||!labels.includes(editor.getAttribute("aria-label")??""))return false;
+    }else if(!routeOf(originRoute)||!form.closest("main"))return false;
+    const pending=attachmentSelector+', [aria-busy="true"],[data-testid*="upload-progress"],[data-testid="stop-button"],[data-testid="stop-generating-button"],[data-system-hint-type],[data-prompt-link-href],[data-inline-selection-pill],[app-mention-name]';
+    if(form.matches(pending)||form.querySelector(pending)||stopButtons(form)?.length!==0)return false;
+    const fields=all(form,'input,textarea,select,[contenteditable]:not([contenteditable="false"])');
+    if(fields.length>64||fields.some(node=>node!==editor&&(!(node instanceof HTMLInputElement)||node.type!=="file"||node.form!==form||!node.files||node.files.length!==0)))return false;
+    const buttons=all(form,'button,[role="button"],[role="switch"],[role="checkbox"]');
+    const removing=/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu;
+    if(buttons.length>128||buttons.some(node=>["aria-pressed","aria-selected","aria-checked"].some(attr=>node.getAttribute(attr)==="true")||
+      names(node).some(name=>removing.test(name)||approvalLabel.test(name)||stopLabel.test(name))||
+      node.matches('[data-composer-body] button.bg-composer-primary')&&!node.matches(sendSelector)&&!names(node).some(name=>sendLabel.test(name)||voiceLabel.test(name))))return false;
+    return true;
+  };
   if(input.historyCatalogueOpen){
     const request=input.historyCatalogueOpen,observation=base("provider","sidebar-history-catalogue-open",originRoute);
     const refuse=():ProbeResult=>({observation,documentNonce:docNonce,receipt:{outcome:"refused",reason:"sidebar-history-catalogue-stale"}});
@@ -1589,6 +1640,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     // The main process holds the separate exact offscreen catalogue token.
     // This fixed primary document gate only navigates; no row mutation or
     // unknown provider control is invoked.
+    if(!sidebar||!historyCataloguePrimaryIdle(sidebar)||navigationRouteOf(location.href)!==originRoute||world.__equinoxAssistantAdapterDocument!==docNonce||Date.now()>=input.expiresAt)return refuse();
     location.assign(target);return{observation,documentNonce:docNonce,stage:"clicked"};
   }
   if(input.historyCatalogueOnly){
