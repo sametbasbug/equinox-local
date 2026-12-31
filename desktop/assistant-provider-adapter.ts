@@ -9,7 +9,7 @@ export type AssistantSidebarProject={id:string;title:string;kind:"project";activ
 export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean;actionable?:boolean};
 type ProjectTabId="project-tab:chats"|"project-tab:sources";
 type ProjectTab={id:ProjectTabId;label:string;selected:boolean};
-export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}}};
+export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}}};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
   route: string | null;
@@ -41,6 +41,7 @@ export type AssistantProviderAction =
 export type AssistantProviderReceipt = {
   outcome: "confirmed" | "refused" | "uncertain";
   reason?: string;
+  diagnostic?:string;
 };
 
 type Action = Omit<Extract<AssistantProviderAction, {kind:"send"}>, "token"> |
@@ -76,7 +77,7 @@ type NativeSidebarHistoryOwner={scroller:HTMLDivElement;section:Element;heading:
 type NativeSidebarHistoryInput={operation:"scroll"|"verify";document:string};
 type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused"};
 type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"choose-home"|"close-menu"|"verify-close";expanded?:boolean};
-type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string};
+type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string};
 type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;homeDispatched?:boolean;closed?:boolean};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput;nativeAttachment?:NativeAttachmentInput;sidebarProject?:NativeSidebarProjectInput;sidebarHistory?:NativeSidebarHistoryInput;attachmentDelivery?:{files:readonly AssistantAttachmentFile[];text:string} };
 type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string;removedToolNonce?:string;toolRemovalAbsent?:boolean; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe;nativeAttachment?:NativeAttachmentProbe;sidebarProject?:NativeSidebarProjectProbe;sidebarHistory?:NativeSidebarHistoryProbe;attachmentDeliveredUser?:string };
@@ -928,7 +929,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const headings=boundedShown(nav,'h2',48);
       if(!headings)partial=true;
       else for(const heading of headings){
-        const name=clean(textOf(heading),100),kind=category(name);
+        const name=ownedCompactText(heading,100),kind=category(name);
         if(kind==="other")continue;
         const button=heading.closest('button[aria-expanded]')??(shown(heading,'button[aria-expanded]').length===1?shown(heading,'button[aria-expanded]')[0]:null);
         if(!(button instanceof HTMLButtonElement)||!["true","false"].includes(button.getAttribute("aria-expanded")??"")){partial=true;continue;}
@@ -937,7 +938,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         // another named section or infer a group from row order alone.
         let content:Element|null=null;
         for(let owner=heading.parentElement,depth=0;owner&&owner!==nav&&depth<6;owner=owner.parentElement,depth++){
-          if(headings.filter(candidate=>owner!.contains(candidate)&&category(clean(textOf(candidate),100))!=="other").length!==1)break;
+          if(headings.filter(candidate=>owner!.contains(candidate)&&category(ownedCompactText(candidate,100))!=="other").length!==1)break;
           const headingChild=Array.from(owner.children).find(child=>child===heading||child.contains(heading));
           const candidates=Array.from(owner.children).filter(child=>child!==headingChild&&child.matches('div[aria-hidden]'));
           if(candidates.length===1){content=candidates[0]!;break;}
@@ -953,11 +954,11 @@ function providerOperation(input:ProbeInput):ProbeResult {
           if(!ids.length||new Set(ids).size!==ids.length)return false;
           const labels=ids.map(id=>{
             const nodes=document.querySelectorAll('#'+CSS.escape(id));
-            return nodes.length===1&&visible(nodes[0]!)?clean(textOf(nodes[0]!),100):"";
+            return nodes.length===1&&visible(nodes[0]!)?ownedCompactText(nodes[0]!,100):"";
           });
           return labels.every(Boolean)&&labels.join(" ")===name;
         };
-        if(headings.filter(candidate=>category(clean(textOf(candidate),100))===kind).length===1&&clean(textOf(button),100)===name&&
+        if(headings.filter(candidate=>category(ownedCompactText(candidate,100))===kind).length===1&&ownedCompactText(button,100)===name&&
           [button.getAttribute("aria-label"),button.getAttribute("title")].filter(value=>Boolean(value?.trim())).every(value=>clean(value!,100)===name)&&
           exactLabelledBy(button)&&exactLabelledBy(heading)&&exactLabelledBy(content))
           groupOwners.set("group:"+kind,{heading,content,button,item:group});
@@ -1066,38 +1067,52 @@ function providerOperation(input:ProbeInput):ProbeResult {
     // generic scroll. All currently visible recent links must agree with
     // the individually admitted row identities and physical section.
     let history:NativeSidebarHistoryOwner|undefined;
+    const recentGroup=groups.find(group=>group.kind==="recent");
     const recent=groupOwners.get("group:recent");
     const scrollers=historyNavs.length===1?boundedShown(nav,'div[data-app-action-sidebar-scroll]',4):null;
     const scroll=scrollers?.length===1&&scrollers[0] instanceof HTMLDivElement?scrollers[0]:null;
     const recentSection=recent?.heading.closest('section[data-sidebar-recents][data-app-action-sidebar-section][data-app-action-sidebar-section-collapsed]');
-    if(recent&&recent.item.expanded&&scroll&&recentSection&&recentSection.getAttribute("data-sidebar-recents")==="true"&&recentSection.getAttribute("data-app-action-sidebar-section")===""&&
-      recentSection.getAttribute("data-app-action-sidebar-section-collapsed")==="false"&&recentSection.getAttribute("data-app-action-sidebar-section-heading")==="Recents"&&
-      scroll.contains(recentSection)&&recentSection.contains(recent.content)&&recentSection.contains(recent.heading)&&
-      boundedShown(scroll,'section[data-sidebar-recents]',4)?.length===1&&["auto","scroll"].includes(getComputedStyle(scroll).overflowY)&&
-      scroll.clientHeight>=2&&scroll.scrollHeight>=scroll.clientHeight){
-      const anchors=boundedShown(recent.content,'a[data-interactive-row-link][href]',240);
-      const ids=recent.item.items.flatMap(item=>item.kind==="chat"?[item.id]:[]);
-      const exact=anchors?.map(node=>{
-        if(!(node instanceof HTMLAnchorElement)||node.hasAttribute("download")||node.target&&node.target!=="_self"||node.closest('[data-sidebar-project-container-id]'))return null;
-        const route=routeOf(node.href);if(!route||route==="https://chatgpt.com/")return null;
-        const id=new URL(route).pathname,owner=node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
-        if(!owner||!recent.content.contains(owner)||!node.closest('[data-thread-title-trigger]')||owner.getAttribute("data-sidebar-archive-chatgpt-id")!==id.split("/").at(-1))return null;
-        return id;
-      });
-      const top=scroll.scrollTop,max=scroll.scrollHeight-scroll.clientHeight;
-      const cap=conversations.length>=120||Boolean(anchors&&anchors.length>=120);
-      if(Number.isFinite(top)&&top>=-1&&top<=max+1&&Number.isFinite(max)&&max>=0&&exact&&exact.every(Boolean)&&
-        new Set(exact).size===exact.length&&(cap||exact.length===ids.length&&exact.every((id,index)=>id===ids[index]))){
-        history={scroller:scroll,section:recentSection,heading:recent.heading,content:recent.content,ids:ids.slice(),
-          state:cap?"limit":max-top>2?"available":"at-end",top,max};
-      }
+    const sectionMarker=Boolean(recentSection&&recentSection.getAttribute("data-sidebar-recents")==="true"&&recentSection.getAttribute("data-app-action-sidebar-section")===""&&
+      recentSection.getAttribute("data-app-action-sidebar-section-collapsed")==="false"&&recentSection.getAttribute("data-app-action-sidebar-section-heading")==="Recents");
+    const contained=Boolean(scroll&&recentSection&&recent&&scroll.contains(recentSection)&&recentSection.contains(recent.content)&&recentSection.contains(recent.heading));
+    const uniqueSection=Boolean(scroll&&boundedShown(scroll,'section[data-sidebar-recents]',4)?.length===1);
+    const overflow=scroll?getComputedStyle(scroll).overflowY:"";
+    const recentAnchors=recent?boundedShown(recent.content,'a[data-interactive-row-link][href]',240):null;
+    const ids=recent?.item.items.flatMap(item=>item.kind==="chat"?[item.id]:[])??[];
+    const exact=recent?recentAnchors?.map(node=>{
+      if(!(node instanceof HTMLAnchorElement)||node.hasAttribute("download")||node.target&&node.target!=="_self"||node.closest('[data-sidebar-project-container-id]'))return null;
+      const route=routeOf(node.href);if(!route||route==="https://chatgpt.com/")return null;
+      const id=new URL(route).pathname,owner=node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
+      if(!owner||!recent.content.contains(owner)||!node.closest('[data-thread-title-trigger]')||owner.getAttribute("data-sidebar-archive-chatgpt-id")!==id.split("/").at(-1))return null;
+      return id;
+    }):null;
+    const top=scroll?.scrollTop??0,max=scroll?scroll.scrollHeight-scroll.clientHeight:0;
+    const cap=conversations.length>=120||Boolean(recentAnchors&&recentAnchors.length>=120);
+    const validMetrics=Boolean(scroll&&scroll.clientHeight>=2&&scroll.scrollHeight>=scroll.clientHeight&&Number.isFinite(top)&&top>=-1&&top<=max+1&&Number.isFinite(max)&&max>=0);
+    const ordered=Boolean(exact&&exact.length===ids.length&&exact.every((id,index)=>id===ids[index]));
+    const unique=Boolean(exact&&exact.every(Boolean)&&new Set(exact).size===exact.length);
+    if(recent&&recent.item.expanded&&scroll&&recentSection&&sectionMarker&&contained&&uniqueSection&&["auto","scroll"].includes(overflow)&&validMetrics&&unique&&(cap||ordered)){
+      history={scroller:scroll,section:recentSection,heading:recent.heading,content:recent.content,ids:ids.slice(),
+        state:cap?"limit":max-top>2?"available":"at-end",top,max};
     }
+    const bit=(value:unknown)=>value?1:0;
+    const metric=(value:number|undefined)=>Math.min(999999,Math.max(0,Math.round(Number.isFinite(value)?value!:0)));
+    const rect=scroll?.getBoundingClientRect();
+    // Static counts/geometry and positive structural gates only; never
+    // include an account title, chat identifier, source text or selector.
+    const historyDiagnostic=historyNavs.length===1?
+      "history-gate group="+[bit(recentGroup),bit(recent),bit(recentGroup?.expanded)].join("/")+
+      " scroll="+[boundedCount(nav,'div[data-app-action-sidebar-scroll]'),scrollers?.length??999,bit(scroll)].join("/")+
+      " section="+[boundedCount(nav,'section[data-sidebar-recents="true"]'),bit(recentSection),bit(sectionMarker),bit(contained),bit(uniqueSection)].join("/")+
+      " metrics="+[metric(rect?.width),metric(rect?.height),metric(scroll?.clientHeight),metric(scroll?.scrollHeight),metric(top),metric(max),bit(validMetrics)].join("/")+
+      " rows="+[recentAnchors?.length??999,ids.length,exact?.filter(Boolean).length??0,bit(unique),bit(ordered)].join("/")+
+      " overflow="+(["auto","scroll"].includes(overflow)?overflow:"other")+" state="+(history?.state??"unavailable"):undefined;
     const diagnostic=(partial||groups.some(group=>["projects","pinned"].includes(group.kind)&&group.expanded&&group.items.length===0))?
       "project-gate nav="+historyNavs.length+" out="+boundedCount(sidebar,projectSelector)+"/"+boundedCount(nav,projectSelector)+"/"+(projectOuters?.length??999)+
       " markers="+boundedCount(nav,'[data-app-action-sidebar-project-row]')+"/"+boundedCount(nav,'[data-app-action-sidebar-project-id]')+"/"+boundedCount(nav,'[data-sidebar-project-container-id]')+
       " reject="+[projectGate.section,projectGate.row,projectGate.identity,projectGate.button,projectGate.title,projectGate.textMissing,projectGate.textConflict,projectGate.ariaMissing,projectGate.ariaConflict,projectGate.extraConflict,projectGate.expanded].join("/")+
       " ok="+projectGate.admitted:undefined;
-    return{links,conversations,projectOwners,groupOwners,history,sidebar:{groups,partial,...(history?{pagination:{state:history.state}}:{}),...(diagnostic?{diagnostic}:{}),...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
+    return{links,conversations,projectOwners,groupOwners,history,sidebar:{groups,partial,...(history?{pagination:{state:history.state}}:{}),...(historyDiagnostic?{historyDiagnostic}:{}),...(diagnostic?{diagnostic}:{}),...(project?{projectPage:{id:project.item.id,title:project.item.title}}:{})} as AssistantSidebar};
   };
   const safeSidebarButton=(node:HTMLButtonElement,hoverAction=false)=>node.isConnected&&(controlShown(node)||hoverAction&&semanticControlShown(node,true)&&node.getBoundingClientRect().width>=2&&node.getBoundingClientRect().height>=2)&&enabled(node)&&!node.form&&
     !["submit","reset"].includes((node.getAttribute("type")??"").toLowerCase())&&!node.closest('a,area,[href],[role="link"]')&&
@@ -1242,8 +1257,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
     return result("dispatched");
   }
   if(input.sidebarProject){
-    const request=input.sidebarProject,result=(status:NativeSidebarProjectProbe["status"],title?:string,reason?:string):ProbeResult=>
-      ({observation:base("provider","sidebar-project",originRoute),sidebarProject:{status,...(title?{title}:{}),...(reason?{reason}:{})},documentNonce:docNonce});
+    const request=input.sidebarProject,result=(status:NativeSidebarProjectProbe["status"],title?:string,reason?:string,diagnostic?:string):ProbeResult=>
+      ({observation:base("provider","sidebar-project",originRoute),sidebarProject:{status,...(title?{title}:{}),...(reason?{reason}:{}),...(diagnostic?{diagnostic}:{})},documentNonce:docNonce});
     if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt)return result("refused");
     const prior=world.__equinoxAssistantSidebarProjection,action=world.__equinoxAssistantSidebarAction;
     if(/^project-tab:(?:chats|sources)$/u.test(request.id)){
@@ -1348,18 +1363,60 @@ function providerOperation(input:ProbeInput):ProbeResult {
     };
     const home=items.filter(node=>node.closest('[role="menu"]')===menu&&node.hasAttribute("data-radix-collection-item")&&exactMenuLabel(node,/^(?:Project home|Proje ana sayfası)$/iu));
     const settings=items.filter(node=>node.closest('[role="menu"]')===menu&&node.hasAttribute("data-radix-collection-item")&&exactMenuLabel(node,/^(?:Project settings|Proje ayarları)$/iu));
-    if(home.length!==1)return result("refused",undefined,"sidebar-project-home-label");
-    if(settings.length!==1)return result("refused",undefined,"sidebar-project-settings-label");
-    if(request.operation!=="choose-home"||action.homeDispatched||action.closed||home.length!==1||!(home[0] instanceof HTMLElement)||!controlShown(home[0])||
-      home[0].getAttribute("aria-disabled")==="true")return result("refused",undefined,"sidebar-project-home-control");
-    const item=home[0];
+    const item=home.length===1?home[0]:undefined;
+    const rect=item?.getBoundingClientRect(),html=item instanceof HTMLElement;
+    let opacityZero=false,clipped=false;
+    for(let part=item??null,depth=0;part&&depth<12;part=part.parentElement,depth++){
+      const css=getComputedStyle(part);if(Number(css.opacity)===0)opacityZero=true;
+      if(css.clip!=="auto"||/^(?:inset\(50%|circle\(0(?:px|%|\s|\)))/u.test(css.clipPath)||css.visibility!=="visible"||css.display==="none")clipped=true;
+    }
+    const bit=(value:unknown)=>value?1:0;
+    const painted=Boolean(item&&controlShown(item)),disabled=Boolean(item&&(item.getAttribute("aria-disabled")==="true"||item.hasAttribute("disabled")||item.hasAttribute("data-disabled")));
+    const ancestorLink=Boolean(item?.parentElement?.closest('a,area,[href],[role="link"]'));
+    const decorativeUse=(node:Element)=>{
+      if(node.namespaceURI!=="http://www.w3.org/2000/svg"||node.localName!=="use"||!node.closest('svg[aria-hidden="true"]')||
+        node.hasAttribute("role")||node.hasAttribute("tabindex")||node.hasAttribute("focusable")&&node.getAttribute("focusable")!=="false"||
+        Array.from(node.attributes).some(attribute=>/^on/iu.test(attribute.name)))return false;
+      const svg=node.closest("svg");
+      if(!svg||svg.getAttribute("aria-hidden")!=="true"||svg.hasAttribute("role")||svg.hasAttribute("tabindex")||
+        Array.from(svg.attributes).some(attribute=>/^on/iu.test(attribute.name))||(()=>{const control=svg.closest('a,area,[role="link"],button,[role="button"]');return Boolean(control&&control!==item);})())return false;
+      for(let part:Element|null=node,depth=0;part&&part!==svg&&depth<8;part=part.parentElement,depth++){
+        if(part.hasAttribute("role")||part.hasAttribute("tabindex")||part.hasAttribute("focusable")&&part.getAttribute("focusable")!=="false"||
+          Array.from(part.attributes).some(attribute=>/^on/iu.test(attribute.name)))return false;
+      }
+      const href=node.getAttribute("href"),xlink=node.getAttributeNS("http://www.w3.org/1999/xlink","href");
+      if(href&&xlink&&href!==xlink)return false;
+      try{
+        const target=new URL(href??xlink??"",location.href);
+        return target.protocol==="https:"&&target.origin===location.origin&&!target.username&&!target.password&&!target.search&&
+          /\.svg$/iu.test(target.pathname)&&/^#[A-Za-z0-9_.:-]{1,160}$/u.test(target.hash);
+      }catch{return false;}
+    };
+    const descendantHrefs=item?Array.from(item.querySelectorAll('[href],[xlink\\:href]')):[];
+    const decorativeCount=descendantHrefs.filter(decorativeUse).length;
+    const childLink=Boolean(item&&(item.querySelector('a,area,[role="link"]')||descendantHrefs.some(node=>!decorativeUse(node))));
+    const ancestorForm=Boolean(item?.closest('form')),childForm=Boolean(item?.querySelector('form'));
+    const ownLink=Boolean(item?.matches('a,area,[href],[role="link"]'));
+    const tag=item instanceof HTMLAnchorElement?"a":item instanceof HTMLButtonElement?"button":item?.tagName==="DIV"?"div":item?"other":"none";
+    const diagnostic="project-home-gate items="+items.length+" home="+home.length+" settings="+settings.length+" tag="+tag+
+      " hrefs="+Math.min(99,descendantHrefs.length)+"/"+Math.min(99,decorativeCount)+" bits="+[bit(html),bit(item&&visible(item)),bit(painted),bit(rect&&rect.width>=2&&rect.height>=2),bit(disabled),bit(ownLink),bit(ancestorLink),bit(childLink),bit(ancestorForm),bit(childForm),bit(opacityZero),bit(clipped)].join("/");
+    if(home.length!==1)return result("refused",undefined,"sidebar-project-home-label",diagnostic);
+    if(settings.length!==1)return result("refused",undefined,"sidebar-project-settings-label",diagnostic);
+    if(request.operation!=="choose-home"||action.homeDispatched||action.closed||!html||disabled)return result("refused",undefined,"sidebar-project-home-control",diagnostic);
+    // Radix animates menu opacity on entry. The exact item can be
+    // semantically present before its painted control is ready; wait for
+    // positive real rendering instead of rejecting instantly or clicking
+    // a hidden control. No second trigger or item click is attempted.
+    if(!painted){
+      if(item&&visible(item)&&rect&&rect.width>=2&&rect.height>=2&&opacityZero&&!clipped)return result("waiting",undefined,"sidebar-project-home-control-paint",diagnostic);
+      return result("refused",undefined,"sidebar-project-home-control",diagnostic);
+    }
     if(item instanceof HTMLAnchorElement){
       const destination=projectRouteOf(item.href);
-      if(!destination||projectIdOf(destination)!==action.owner.item.projectId||item.target&&item.target!=="_self"||item.hasAttribute("download"))return result("refused",undefined,"sidebar-project-home-control");
+      if(!destination||projectIdOf(destination)!==action.owner.item.projectId||item.target&&item.target!=="_self"||item.hasAttribute("download")||ancestorLink||ancestorForm||childForm)return result("refused",undefined,"sidebar-project-home-control",diagnostic);
       action.homeDispatched=true;location.assign(destination);
     }else{
-      if(item.closest('a,area,[href],[role="link"],form')||item.querySelector('a[href],form')||
-        item instanceof HTMLButtonElement&&!safeSidebarButton(item))return result("refused",undefined,"sidebar-project-home-control");
+      if(!item||ownLink||ancestorLink||childLink||ancestorForm||childForm||item instanceof HTMLButtonElement&&!safeSidebarButton(item))return result("refused",undefined,"sidebar-project-home-control",diagnostic);
       action.homeDispatched=true;item.click();
     }
     return result("dispatched",action.owner.item.title);
@@ -3298,8 +3355,8 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     }finally{busy=false;admitted=null;cached=null;}
   }
   async function sidebarProject(route:string,token:string,id:string,operation:"expand"|"collapse"|"open"|"select",stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
-    const refused=(reason:string):AssistantProviderReceipt=>({outcome:"refused",reason});
-    const uncertain=(reason:string):AssistantProviderReceipt=>({outcome:"uncertain",reason});
+    const refused=(reason:string,diagnostic?:string):AssistantProviderReceipt=>({outcome:"refused",reason,...(diagnostic?{diagnostic}:{})});
+    const uncertain=(reason:string,diagnostic?:string):AssistantProviderReceipt=>({outcome:"uncertain",reason,...(diagnostic?{diagnostic}:{})});
     const previous=admitted,start=epoch;
     const selected=()=>alive()&&stillSelected();
     const sameDocument=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
@@ -3328,11 +3385,11 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         }
         return uncertain("sidebar-project-disclosure-unconfirmed");
       }
-      let clicked=false,menuReason="sidebar-project-menu-unconfirmed";
+      let clicked=false,menuReason="sidebar-project-menu-unconfirmed",menuDiagnostic:string|undefined;
       const menuDeadline=Math.min(deadline,Date.now()+2700);
       while(sameDocument()&&Date.now()<menuDeadline){
         const next=await probe("choose-home");
-        if(next?.reason)menuReason=next.reason;
+        if(next?.reason)menuReason=next.reason;if(next?.diagnostic)menuDiagnostic=next.diagnostic;
         if(next?.status==="dispatched"&&next.title===first.title){clicked=true;break;}
         // A missing receipt may be the one dispatched Project home click,
         // even before the route event arrives. Never close/retry after it;
@@ -3344,16 +3401,16 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       if(!clicked){
         if(sameDocument()){
           const closed=await probe("verify-close");
-          if(closed?.status==="confirmed")return refused(menuReason);
+          if(closed?.status==="confirmed")return refused(menuReason,menuDiagnostic);
           const close=await probe("close-menu");
           if(close?.status==="dispatched"){
             while(sameDocument()&&Date.now()<deadline){
-              if((await probe("verify-close"))?.status==="confirmed")return refused(menuReason);
+              if((await probe("verify-close"))?.status==="confirmed")return refused(menuReason,menuDiagnostic);
               await delay(80);
             }
           }
         }
-        return uncertain(menuReason);
+        return uncertain(menuReason,menuDiagnostic);
       }
       // The actual provider action supplies the destination. Never invent
       // a project slug or navigate the guessed /g/.../project path.
@@ -3368,7 +3425,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         }else if(current&&current!==route)routeReason="sidebar-project-home-route-mismatch";
         await delay(100);
       }
-      return uncertain(routeReason);
+      return uncertain(routeReason,menuDiagnostic);
     }finally{busy=false;admitted=null;cached=null;capture=null;projectionRevision++;}
   }
   async function nativeMenu(kind:AssistantNativeMenuKind,route:string,operation:"open"|"select"|"close"|"query"|"recover",token:string|undefined,id:string|undefined,stillSelected:()=>boolean,query?:string,attachmentTabId?:string,allowAttachment=false):Promise<AssistantNativeMenuReceipt>{
