@@ -1265,7 +1265,9 @@ function renderAssistantMenu(focus=false,focusHistorySearch=false){
     return button;
   }
   for(const option of menu.menu?.items??[]){
-    const categoryRow=account&&option.kind==="submenu";
+    // A settings dropdown is also a submenu, but belongs in the content
+    // area. Only the provider category identities and Back are navigation.
+    const categoryRow=account&&option.kind==="submenu"&&(option.id==="back"||/^category:\d+$/u.test(option.id));
     (categoryRow?navigation:rows).push(buildOption(option,categoryRow));
   }
   categories.replaceChildren(...navigation);categories.hidden=!navigation.length;
