@@ -1,4 +1,6 @@
 import { localeForLanguage, normalizeLanguage, SUPPORTED_LANGUAGES, translateDoctorDetail, translateRuntimeEventMessage, translateUiText, } from "./equinox-control-center-localization.js";
+const instructionFieldIds = ["instructions", "nickname", "occupation", "about"];
+const instructionFieldLabels = { instructions: "ChatGPT instructions", nickname: "Nickname", occupation: "Occupation", about: "More about you" };
 const $ = (id) => document.getElementById(id);
 const LANGUAGE_STORAGE_KEY = "equinox-local-control-center-language";
 const THEME_STORAGE_KEY = "equinox-local-control-center-theme";
@@ -1728,26 +1730,48 @@ function positionAssistantMenu() {
 function isCustomInstructionsItem(item) {
     return item.id === "custom-instructions" && item.label === "Custom Instructions" && item.kind === "dialog" && item.control === "text" && !item.disabled;
 }
-function assistantTextInput() { return $("assistant-native-account-text-value"); }
+function assistantTextInput(id = "instructions") { return $(id === "instructions" ? "assistant-native-account-text-value" : `assistant-native-account-text-${id}`); }
+function assistantInstructionValues() { return Object.fromEntries(instructionFieldIds.map(id => [id, assistantTextInput(id).value])); }
+function validAssistantInstructionFields(fields) {
+    return Array.isArray(fields) && fields.length === 4 && instructionFieldIds.every(id => fields.filter(field => field?.id === id && field.label === instructionFieldLabels[id] &&
+        typeof field.value === "string" && Number.isInteger(field.maxLength) && field.maxLength > 0 && field.maxLength <= 8192 && field.value.length <= field.maxLength && !field.value.includes("\0")).length === 1);
+}
+function assistantInstructionDraftValid(editor) {
+    if (!editor.fields)
+        return false;
+    const values = assistantInstructionValues(), fields = editor.fields;
+    return instructionFieldIds.every(id => values[id].length <= fields[id].maxLength && !values[id].includes("\0")) && instructionFieldIds.some(id => values[id] !== fields[id].original);
+}
 function clearAssistantAccountText(menu) {
     if (menu) {
         delete menu.editor;
         delete menu.privacy;
     }
     $("assistant-native-account-privacy-confirmation").hidden = true;
-    assistantTextInput().value = "";
-    assistantTextInput().removeAttribute("maxlength");
+    for (const id of instructionFieldIds) {
+        const input = assistantTextInput(id);
+        input.value = "";
+        input.removeAttribute("maxlength");
+    }
+    $("assistant-native-account-text-profile").hidden = true;
+    setText("assistant-native-account-text-label", "Custom Instructions");
     $("assistant-native-account-text-editor").hidden = true;
 }
 function updateAssistantAccountTextControls(menu) {
     const editor = menu.editor, input = assistantTextInput();
-    input.readOnly = !!editor?.failed || menu.busy;
-    $("assistant-native-account-text-save").disabled = !editor || !!editor.failed || menu.busy || !input.value.trim() || input.value === editor.original || input.value.length > editor.maxLength;
+    for (const id of instructionFieldIds)
+        assistantTextInput(id).readOnly = !!editor?.failed || menu.busy;
+    $("assistant-native-account-text-profile").hidden = !editor?.fields;
+    $("assistant-native-account-text-save").disabled = !editor || !!editor.failed || menu.busy || (editor.fields ? !assistantInstructionDraftValid(editor) : !input.value.trim() || input.value === editor.original || input.value.length > editor.maxLength);
     $("assistant-native-account-text-save").hidden = !!editor?.failed;
     $("assistant-native-account-text-cancel").disabled = menu.busy;
     setText("assistant-native-account-text-cancel", editor?.failed ? "Close" : "Cancel");
     $("assistant-native-account-text-count").textContent = editor ? String(input.value.length) + " / " + String(editor.maxLength) : "";
-    $("assistant-native-account-text-clear-note").hidden = !editor || !!editor.failed || !!input.value.trim() || !editor.original.trim();
+    for (const id of instructionFieldIds.slice(1)) {
+        const field = editor?.fields?.[id];
+        $(`assistant-native-account-text-${id}-count`).textContent = field ? String(assistantTextInput(id).value.length) + " / " + String(field.maxLength) : "";
+    }
+    $("assistant-native-account-text-clear-note").hidden = !editor || !!editor.fields || !!editor.failed || !!input.value.trim() || !editor.original.trim();
 }
 function freshAccountTextMenu(menu, oldToken) {
     return menu && typeof menu.token === "string" && !!menu.token && menu.token.length <= 256 && menu.token !== oldToken &&
@@ -1794,8 +1818,8 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
         return false;
     if (operation !== "open" && (!editor || editor.failed))
         return false;
-    const text = operation === "save" ? assistantTextInput().value : undefined;
-    if (operation === "save" && (text === undefined || !text.trim() || text === editor.original || text.length > editor.maxLength || text.includes("\0")))
+    const text = operation === "save" ? (editor?.fields ? assistantInstructionValues() : assistantTextInput().value) : undefined;
+    if (operation === "save" && (editor?.fields ? !assistantInstructionDraftValid(editor) : typeof text !== "string" || !text.trim() || text === editor.original || text.length > editor.maxLength || text.includes("\0")))
         return false;
     menu.busy = true;
     menu.notice = "";
@@ -1819,11 +1843,26 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
     if (receipt.outcome === "confirmed" && operation === "open" && observed && typeof observed.token === "string" && observed.token !== token && observed.token.length > 0 && observed.token.length <= 256 &&
         observed.label === "Custom Instructions" && typeof observed.value === "string" && Number.isInteger(observed.maxLength) && observed.maxLength > 0 && observed.maxLength <= 8192 &&
         observed.value.length <= observed.maxLength && !observed.value.includes("\0")) {
-        menu.editor = { token: observed.token, maxLength: observed.maxLength, original: observed.value };
+        const fields = observed.fields;
+        if (fields !== undefined && (!validAssistantInstructionFields(fields) || fields.find(field => field.id === "instructions")?.value !== observed.value || fields.find(field => field.id === "instructions")?.maxLength !== observed.maxLength)) {
+            menu.notice = "Custom instructions could not be opened.";
+            return recoverAssistantAccountText(menu, restoreFocus);
+        }
+        menu.editor = { token: observed.token, maxLength: observed.maxLength, original: observed.value, ...(fields ? { fields: Object.fromEntries(fields.map(field => [field.id, { original: field.value, maxLength: field.maxLength }])) } : {}) };
         delete menu.menu;
         const input = assistantTextInput();
         input.maxLength = observed.maxLength;
         input.value = observed.value;
+        if (fields) {
+            setText("assistant-native-account-text-label", "ChatGPT instructions");
+            for (const field of fields) {
+                const target = assistantTextInput(field.id);
+                target.maxLength = field.maxLength;
+                target.value = field.value;
+            }
+        }
+        else
+            setText("assistant-native-account-text-label", "Custom Instructions");
         renderAssistantMenu(true);
         renderAssistantPresentation();
         return false;
@@ -1851,6 +1890,9 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
         editor.failed = true;
         editor.original = "";
         editor.token = "";
+        if (editor.fields)
+            for (const id of instructionFieldIds)
+                editor.fields[id].original = "";
         menu.notice = operation === "save" ? "The save could not be verified. No save was repeated. Copy your text if needed, then close and reopen settings to check the current value." : "The editor could not be closed normally. Close and reopen settings.";
         renderAssistantMenu(true);
         renderAssistantPresentation();
@@ -2102,7 +2144,12 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
                     void invokeAssistantAccountPrivacy(menu, "prepare");
                 return;
             }
-            void (accountText ? invokeAssistantAccountText(menu, "open") : invokeAssistantMenu(menu, "select", option.id));
+            if (accountText) {
+                if (event.isTrusted)
+                    void invokeAssistantAccountText(menu, "open");
+                return;
+            }
+            void invokeAssistantMenu(menu, "select", option.id);
         });
         return button;
     }
@@ -2866,15 +2913,16 @@ function bindAssistantPresentation() {
     for (const [kind, id] of Object.entries(assistantMenuAnchors))
         $(id).addEventListener("click", () => void openAssistantMenu(kind));
     $("assistant-native-menu-close").addEventListener("click", () => void dismissAssistantMenu());
-    assistantTextInput().addEventListener("input", () => { const menu = assistantMenuState; if (menu?.editor)
-        updateAssistantAccountTextControls(menu); });
-    $("assistant-native-account-text-save").addEventListener("click", () => { const menu = assistantMenuState; if (menu?.editor)
+    for (const id of instructionFieldIds)
+        assistantTextInput(id).addEventListener("input", () => { const menu = assistantMenuState; if (menu?.editor)
+            updateAssistantAccountTextControls(menu); });
+    $("assistant-native-account-text-save").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.editor)
         void invokeAssistantAccountText(menu, "save"); });
     $("assistant-native-account-privacy-confirm").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.privacy)
         void invokeAssistantAccountPrivacy(menu, "confirm"); });
     $("assistant-native-account-privacy-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.privacy)
         void invokeAssistantAccountPrivacy(menu, "cancel"); });
-    $("assistant-native-account-text-cancel").addEventListener("click", () => { const menu = assistantMenuState; if (menu?.editor) {
+    $("assistant-native-account-text-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.editor) {
         if (menu.editor.failed)
             void dismissAssistantMenu();
         else

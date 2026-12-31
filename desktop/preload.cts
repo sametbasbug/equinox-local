@@ -1,5 +1,7 @@
 import electron = require("electron");
 const { contextBridge, ipcRenderer } = electron;
+type InstructionValues={instructions:string;nickname:string;occupation:string;about:string};
+type AccountTextRequest={tabId:string;route:string;operation:"open"|"save"|"cancel";token:string;id?:string;text?:string|InstructionValues};
 const COMPANION_IDS = ["nyx", "hemera", "asteria", "selene"] as const;
 const isCompanionId = (value: unknown): value is typeof COMPANION_IDS[number] =>
   COMPANION_IDS.some(id => id === value);
@@ -80,7 +82,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
       if(operation!=="acknowledge"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"attachment-user-gesture"});
       return ipcRenderer.invoke("equinox-shell:assistant-attachment",value);
     },
-    assistantAccountText:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-account-text",value),
+    assistantAccountText:(value:AccountTextRequest)=>ipcRenderer.invoke("equinox-shell:assistant-account-text",value),
     assistantAccountPrivacy:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-account-privacy",value),
     assistantSignIn:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-sign-in",value),
     assistantDraftPresence:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-draft-presence",value),

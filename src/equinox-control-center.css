@@ -1757,6 +1757,12 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-account-text-editor > p { margin:0; font-size:13px; line-height:1.5; color:var(--muted); }
 .assistant-native-account-text-editor .field { display:grid; gap:7px; margin:0; }
 .assistant-native-account-text-editor textarea { width:100%; min-height:178px; max-height:48dvh; resize:vertical; padding:11px 12px; font:inherit; line-height:1.5; color:var(--text); border:1px solid var(--line); border-radius:9px; background:var(--sidebar); }
+.assistant-native-account-text-profile { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.assistant-native-account-text-profile[hidden] { display:none; }
+.assistant-native-account-text-profile textarea { min-height:64px; }
+.assistant-native-account-text-profile .assistant-native-account-text-about { grid-column:1/-1; }
+.assistant-native-account-text-profile .assistant-native-account-text-about textarea { min-height:108px; }
+@media(max-width:540px){.assistant-native-account-text-profile {grid-template-columns:minmax(0,1fr);}}
 .assistant-native-account-text-editor textarea:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 .assistant-native-account-text-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
 .assistant-native-account-text-count { color:var(--muted); margin-inline-end:auto; font-size:12px; font-variant-numeric:tabular-nums; }

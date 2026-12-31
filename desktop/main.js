@@ -72,6 +72,8 @@ let assistantProjectionActive = false;
 let assistantSelectionEpoch = 0;
 let assistantHumanActionId = null;
 let assistantAttachmentStaging = null;
+const instructionFieldIds = ["instructions", "nickname", "occupation", "about"];
+const instructionFieldLabels = { instructions: "ChatGPT instructions", nickname: "Nickname", occupation: "Occupation", about: "More about you" };
 let accountSettingsView = null;
 function accountSettingTargets(settings, receipt) {
     delete settings.textTarget;
@@ -1656,9 +1658,13 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
     const input = value, { tabId, route, operation, token, id: fieldId, text } = input;
     const tabIdNow = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = tabIdNow ? assistantTabs.get(tabIdNow) : null, settings = accountSettingsView;
     const bounded = (v, limit) => typeof v === "string" && v.length > 0 && v.length <= limit && !/[\u0000-\u001f\u007f]/u.test(v);
+    const fieldValues = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 4 && instructionFieldIds.every(id => {
+        const value = v[id];
+        return Object.hasOwn(v, id) && typeof value === "string" && value.length <= 8192 && !value.includes("\0");
+    }));
     const shape = operation === "open" ? Object.keys(input).length === 5 && fieldId === "custom-instructions" && text === undefined :
         operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined && text === undefined :
-            operation === "save" ? Object.keys(input).length === 5 && fieldId === undefined && typeof text === "string" && text.length <= 8192 && !!text.trim() && !text.includes("\0") : false;
+            operation === "save" ? Object.keys(input).length === 5 && fieldId === undefined && (typeof text === "string" && text.length <= 8192 && !!text.trim() && !text.includes("\0") || fieldValues(text)) : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
         tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
@@ -1667,7 +1673,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
     if (!shape || !bounded(token, 256) || !settings?.adapter.actText || settings.privacyConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
         return refuse("account-text-selection-changed");
     if (operation === "open" ? (!!settings.textEditor || settings.textTarget?.token !== token || settings.textTarget.id !== fieldId) :
-        settings.textEditor?.token !== token || operation === "save" && (typeof text !== "string" || text.length > settings.textEditor.maxLength))
+        settings.textEditor?.token !== token || operation === "save" && (settings.textEditor.fields ? !fieldValues(text) || instructionFieldIds.some(id => text[id].length > settings.textEditor.fields[id]) : typeof text !== "string" || text.length > settings.textEditor.maxLength))
         return refuse("account-text-token-changed");
     assistantHumanActionId = tabIdNow;
     try {
@@ -1677,7 +1683,7 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
             delete settings.textTarget;
             delete settings.privacyTarget;
             delete settings.textEditor;
-            const result = await settings.adapter.actText(operation, token, typeof fieldId === "string" ? fieldId : undefined, typeof text === "string" ? text : undefined, compatible)
+            const result = await settings.adapter.actText(operation, token, typeof fieldId === "string" ? fieldId : undefined, typeof text === "string" || fieldValues(text) ? text : undefined, compatible)
                 .catch(() => ({ outcome: "uncertain", reason: "account-text-unavailable" }));
             if (!compatible()) {
                 if (accountSettingsView === settings)
@@ -1687,8 +1693,23 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
             if (result.outcome === "confirmed" && operation === "open" && result.editor && bounded(result.editor.token, 256) && result.editor.label === "Custom Instructions" &&
                 Number.isInteger(result.editor.maxLength) && result.editor.maxLength > 0 && result.editor.maxLength <= 8192 && typeof result.editor.value === "string" &&
                 result.editor.value.length <= result.editor.maxLength && !result.editor.value.includes("\0")) {
-                settings.textEditor = { token: result.editor.token, maxLength: result.editor.maxLength };
-                return { outcome: "confirmed", editor: { token: result.editor.token, label: "Custom Instructions", value: result.editor.value, maxLength: result.editor.maxLength } };
+                const observed = result.editor, fields = observed.fields;
+                if (fields !== undefined) {
+                    if (!Array.isArray(fields) || fields.length !== 4 || !instructionFieldIds.every(id => fields.filter(field => field?.id === id && field.label === instructionFieldLabels[id] && typeof field.value === "string" && Number.isInteger(field.maxLength) && field.maxLength > 0 && field.maxLength <= 8192 && field.value.length <= field.maxLength && !field.value.includes("\0")).length === 1)) {
+                        closeAccountSettingsView();
+                        return refuse("account-text-unverified");
+                    }
+                    const primary = fields.find(field => field.id === "instructions");
+                    if (primary.value !== observed.value || primary.maxLength !== observed.maxLength) {
+                        closeAccountSettingsView();
+                        return refuse("account-text-unverified");
+                    }
+                    const clean = instructionFieldIds.map(id => { const field = fields.find(candidate => candidate.id === id); return { id, label: instructionFieldLabels[id], value: field.value, maxLength: field.maxLength }; });
+                    settings.textEditor = { token: observed.token, maxLength: observed.maxLength, fields: Object.fromEntries(clean.map(field => [field.id, field.maxLength])) };
+                    return { outcome: "confirmed", editor: { token: observed.token, label: "Custom Instructions", value: observed.value, maxLength: observed.maxLength, fields: clean } };
+                }
+                settings.textEditor = { token: observed.token, maxLength: observed.maxLength };
+                return { outcome: "confirmed", editor: { token: observed.token, label: "Custom Instructions", value: observed.value, maxLength: observed.maxLength } };
             }
             if (result.outcome === "confirmed" && operation !== "open" && !result.editor) {
                 if (result.menu)

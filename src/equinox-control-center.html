@@ -1623,9 +1623,23 @@
         </section>
         <section id="assistant-native-account-text-editor" class="assistant-native-account-text-editor" aria-labelledby="assistant-native-account-category-title" hidden>
           <p>Tell ChatGPT what it should keep in mind when responding. Changes apply to your connected account.</p>
-          <label class="field" for="assistant-native-account-text-value"><span>Custom Instructions</span>
+          <label class="field" for="assistant-native-account-text-value"><span id="assistant-native-account-text-label">Custom Instructions</span>
             <textarea id="assistant-native-account-text-value" rows="8" spellcheck="true" autocomplete="off"></textarea>
           </label>
+          <div id="assistant-native-account-text-profile" class="assistant-native-account-text-profile" hidden>
+            <label class="field" for="assistant-native-account-text-nickname"><span>Nickname</span>
+              <textarea id="assistant-native-account-text-nickname" rows="2" autocomplete="off" aria-describedby="assistant-native-account-text-nickname-count"></textarea>
+              <small id="assistant-native-account-text-nickname-count" class="assistant-native-account-text-count"></small>
+            </label>
+            <label class="field" for="assistant-native-account-text-occupation"><span>Occupation</span>
+              <textarea id="assistant-native-account-text-occupation" rows="2" autocomplete="off" aria-describedby="assistant-native-account-text-occupation-count"></textarea>
+              <small id="assistant-native-account-text-occupation-count" class="assistant-native-account-text-count"></small>
+            </label>
+            <label class="field assistant-native-account-text-about" for="assistant-native-account-text-about"><span>More about you</span>
+              <textarea id="assistant-native-account-text-about" rows="4" autocomplete="off" aria-describedby="assistant-native-account-text-about-count"></textarea>
+              <small id="assistant-native-account-text-about-count" class="assistant-native-account-text-count"></small>
+            </label>
+          </div>
           <p id="assistant-native-account-text-clear-note" role="status" hidden>Clearing this setting is not available in Assistant yet.</p>
           <div class="assistant-native-account-text-actions">
             <span id="assistant-native-account-text-count" class="assistant-native-account-text-count" aria-live="polite"></span>

@@ -19,12 +19,17 @@ type AssistantNativeMenuKind = "model"|"effort"|"files"|"account"|"history";
 type AssistantNativeMenuItem = {id:string;label:string;detail?:string;selected?:boolean;disabled?:boolean;kind?:"choice"|"submenu"|"dialog";control?:"switch"|"text"|"privacy-switch"};
 type AssistantNativeMenu = {token:string;title:string;items:AssistantNativeMenuItem[];partial?:boolean};
 type AssistantNativeMenuReceipt = AssistantProviderReceipt & {menu?:AssistantNativeMenu};
-type AssistantAccountTextRequest={tabId:string;route:string;operation:"open"|"save"|"cancel";token:string;id?:string;text?:string};
-type AssistantAccountTextReceipt=AssistantProviderReceipt&{editor?:{token:string;label:"Custom Instructions";value:string;maxLength:number};menu?:AssistantNativeMenu};
+type InstructionFieldId="instructions"|"nickname"|"occupation"|"about";
+type InstructionValues=Record<InstructionFieldId,string>;
+type InstructionEditorField={id:InstructionFieldId;label:string;value:string;maxLength:number};
+const instructionFieldIds=["instructions","nickname","occupation","about"] as const;
+const instructionFieldLabels:Record<InstructionFieldId,string>={instructions:"ChatGPT instructions",nickname:"Nickname",occupation:"Occupation",about:"More about you"};
+type AssistantAccountTextRequest={tabId:string;route:string;operation:"open"|"save"|"cancel";token:string;id?:string;text?:string|InstructionValues};
+type AssistantAccountTextReceipt=AssistantProviderReceipt&{editor?:{token:string;label:"Custom Instructions";value:string;maxLength:number;fields?:InstructionEditorField[]};menu?:AssistantNativeMenu};
 type AssistantAccountPrivacyRequest={tabId:string;route:string;operation:"prepare"|"confirm"|"cancel";token:string;id?:string};
 type AssistantAccountPrivacyConfirmation={token:string;label:"Improve the model for everyone";from:boolean;to:boolean};
 type AssistantAccountPrivacyReceipt=AssistantProviderReceipt&{confirmation?:AssistantAccountPrivacyConfirmation;menu?:AssistantNativeMenu};
-type AssistantAccountTextState={token:string;maxLength:number;original:string;failed?:boolean};
+type AssistantAccountTextState={token:string;maxLength:number;original:string;fields?:Record<InstructionFieldId,{original:string;maxLength:number}>;failed?:boolean};
 type AssistantAttachmentFile={name:string;size:number};
 type AssistantAttachmentState={token:string;route:string;state:"pending"|"ready"|"uncertain"|"sent"|"removed";files:AssistantAttachmentFile[]};
 type AssistantAttachmentRequest={tabId:string;route:string;token:string}&({operation:"pick";id:string}|{operation:"remove";name:string}|{operation:"send";text:string}|{operation:"acknowledge"});
@@ -1476,23 +1481,36 @@ function positionAssistantMenu(){
 function isCustomInstructionsItem(item:AssistantNativeMenuItem){
   return item.id==="custom-instructions"&&item.label==="Custom Instructions"&&item.kind==="dialog"&&item.control==="text"&&!item.disabled;
 }
-function assistantTextInput(){return $("assistant-native-account-text-value") as unknown as HTMLTextAreaElement;}
+function assistantTextInput(id:InstructionFieldId="instructions"){return $(id==="instructions"?"assistant-native-account-text-value":`assistant-native-account-text-${id}`) as unknown as HTMLTextAreaElement;}
+function assistantInstructionValues():InstructionValues{return Object.fromEntries(instructionFieldIds.map(id=>[id,assistantTextInput(id).value])) as InstructionValues;}
+function validAssistantInstructionFields(fields:InstructionEditorField[]|undefined):fields is InstructionEditorField[]{
+  return Array.isArray(fields)&&fields.length===4&&instructionFieldIds.every(id=>fields.filter(field=>field?.id===id&&field.label===instructionFieldLabels[id]&&
+    typeof field.value==="string"&&Number.isInteger(field.maxLength)&&field.maxLength>0&&field.maxLength<=8192&&field.value.length<=field.maxLength&&!field.value.includes("\0")).length===1);
+}
+function assistantInstructionDraftValid(editor:AssistantAccountTextState){
+  if(!editor.fields)return false;
+  const values=assistantInstructionValues(),fields=editor.fields;
+  return instructionFieldIds.every(id=>values[id].length<=fields[id].maxLength&&!values[id].includes("\0"))&&instructionFieldIds.some(id=>values[id]!==fields[id].original);
+}
 function clearAssistantAccountText(menu?:AssistantNativeMenuState|null){
   if(menu){delete menu.editor;delete menu.privacy;}
   $("assistant-native-account-privacy-confirmation").hidden=true;
-  assistantTextInput().value="";
-  assistantTextInput().removeAttribute("maxlength");
+  for(const id of instructionFieldIds){const input=assistantTextInput(id);input.value="";input.removeAttribute("maxlength");}
+  $("assistant-native-account-text-profile").hidden=true;
+  setText("assistant-native-account-text-label","Custom Instructions");
   $("assistant-native-account-text-editor").hidden=true;
 }
 function updateAssistantAccountTextControls(menu:AssistantNativeMenuState){
   const editor=menu.editor,input=assistantTextInput();
-  input.readOnly=!!editor?.failed||menu.busy;
-  $("assistant-native-account-text-save").disabled=!editor||!!editor.failed||menu.busy||!input.value.trim()||input.value===editor.original||input.value.length>editor.maxLength;
+  for(const id of instructionFieldIds)assistantTextInput(id).readOnly=!!editor?.failed||menu.busy;
+  $("assistant-native-account-text-profile").hidden=!editor?.fields;
+  $("assistant-native-account-text-save").disabled=!editor||!!editor.failed||menu.busy||(editor.fields?!assistantInstructionDraftValid(editor):!input.value.trim()||input.value===editor.original||input.value.length>editor.maxLength);
   $("assistant-native-account-text-save").hidden=!!editor?.failed;
   $("assistant-native-account-text-cancel").disabled=menu.busy;
   setText("assistant-native-account-text-cancel",editor?.failed?"Close":"Cancel");
   $("assistant-native-account-text-count").textContent=editor?String(input.value.length)+" / "+String(editor.maxLength):"";
-  $("assistant-native-account-text-clear-note").hidden=!editor||!!editor.failed||!!input.value.trim()||!editor.original.trim();
+  for(const id of instructionFieldIds.slice(1)){const field=editor?.fields?.[id];$(`assistant-native-account-text-${id}-count`).textContent=field?String(assistantTextInput(id).value.length)+" / "+String(field.maxLength):"";}
+  $("assistant-native-account-text-clear-note").hidden=!editor||!!editor.fields||!!editor.failed||!!input.value.trim()||!editor.original.trim();
 }
 function freshAccountTextMenu(menu:AssistantNativeMenu|undefined,oldToken:string):AssistantNativeMenu|null{
   return menu&&typeof menu.token==="string"&&!!menu.token&&menu.token.length<=256&&menu.token!==oldToken&&
@@ -1522,8 +1540,8 @@ async function invokeAssistantAccountText(menu:AssistantNativeMenuState,operatio
   const editor=menu.editor,token=operation==="open"?menu.menu?.token:editor?.token;
   if(!token||operation==="open"&&(editor||!menu.menu?.items.some(isCustomInstructionsItem)))return false;
   if(operation!=="open"&&(!editor||editor.failed))return false;
-  const text=operation==="save"?assistantTextInput().value:undefined;
-  if(operation==="save"&&(text===undefined||!text.trim()||text===editor!.original||text.length>editor!.maxLength||text.includes("\0")))return false;
+  const text=operation==="save"?(editor?.fields?assistantInstructionValues():assistantTextInput().value):undefined;
+  if(operation==="save"&&(editor?.fields?!assistantInstructionDraftValid(editor):typeof text!=="string"||!text.trim()||text===editor!.original||text.length>editor!.maxLength||text.includes("\0")))return false;
   menu.busy=true;menu.notice="";delete menu.reasonCode;
   renderAssistantMenu();renderAssistantPresentation();
   ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
@@ -1538,8 +1556,14 @@ async function invokeAssistantAccountText(menu:AssistantNativeMenuState,operatio
   if(receipt.outcome==="confirmed"&&operation==="open"&&observed&&typeof observed.token==="string"&&observed.token!==token&&observed.token.length>0&&observed.token.length<=256&&
     observed.label==="Custom Instructions"&&typeof observed.value==="string"&&Number.isInteger(observed.maxLength)&&observed.maxLength>0&&observed.maxLength<=8192&&
     observed.value.length<=observed.maxLength&&!observed.value.includes("\0")){
-    menu.editor={token:observed.token,maxLength:observed.maxLength,original:observed.value};delete menu.menu;
+    const fields=observed.fields;
+    if(fields!==undefined&&(!validAssistantInstructionFields(fields)||fields.find(field=>field.id==="instructions")?.value!==observed.value||fields.find(field=>field.id==="instructions")?.maxLength!==observed.maxLength)){
+      menu.notice="Custom instructions could not be opened.";return recoverAssistantAccountText(menu,restoreFocus);
+    }
+    menu.editor={token:observed.token,maxLength:observed.maxLength,original:observed.value,...(fields?{fields:Object.fromEntries(fields.map(field=>[field.id,{original:field.value,maxLength:field.maxLength}])) as Record<InstructionFieldId,{original:string;maxLength:number}>}:{})};delete menu.menu;
     const input=assistantTextInput();input.maxLength=observed.maxLength;input.value=observed.value;
+    if(fields){setText("assistant-native-account-text-label","ChatGPT instructions");for(const field of fields){const target=assistantTextInput(field.id);target.maxLength=field.maxLength;target.value=field.value;}}
+    else setText("assistant-native-account-text-label","Custom Instructions");
     renderAssistantMenu(true);renderAssistantPresentation();return false;
   }
   if(receipt.outcome==="confirmed"&&operation!=="open"&&!observed){
@@ -1552,7 +1576,7 @@ async function invokeAssistantAccountText(menu:AssistantNativeMenuState,operatio
   if(editor){
     // Keep only the visible local draft for manual copying; no retry, no
     // provider pane, and no reusing a potentially consumed editor token.
-    editor.failed=true;editor.original="";editor.token="";
+    editor.failed=true;editor.original="";editor.token="";if(editor.fields)for(const id of instructionFieldIds)editor.fields[id].original="";
     menu.notice=operation==="save"?"The save could not be verified. No save was repeated. Copy your text if needed, then close and reopen settings to check the current value.":"The editor could not be closed normally. Close and reopen settings.";
     renderAssistantMenu(true);renderAssistantPresentation();return false;
   }
@@ -1709,7 +1733,8 @@ function renderAssistantMenu(focus=false,focusHistorySearch=false){
     button.append(content,mark);button.addEventListener("click",event=>{
       if(attachmentOption){if(event.isTrusted)void invokeAssistantAttachment("pick",undefined,menu!,option.id);return;}
       if(privacySwitch){if(event.isTrusted)void invokeAssistantAccountPrivacy(menu!,"prepare");return;}
-      void (accountText?invokeAssistantAccountText(menu!,"open"):invokeAssistantMenu(menu!,"select",option.id));
+      if(accountText){if(event.isTrusted)void invokeAssistantAccountText(menu!,"open");return;}
+      void invokeAssistantMenu(menu!,"select",option.id);
     });
     return button;
   }
@@ -2233,11 +2258,11 @@ function bindAssistantPresentation(){
   });
   for(const [kind,id] of Object.entries(assistantMenuAnchors))$(id).addEventListener("click",()=>void openAssistantMenu(kind as AssistantNativeMenuKind));
   $("assistant-native-menu-close").addEventListener("click",()=>void dismissAssistantMenu());
-  assistantTextInput().addEventListener("input",()=>{const menu=assistantMenuState;if(menu?.editor)updateAssistantAccountTextControls(menu);});
-  $("assistant-native-account-text-save").addEventListener("click",()=>{const menu=assistantMenuState;if(menu?.editor)void invokeAssistantAccountText(menu,"save");});
+  for(const id of instructionFieldIds)assistantTextInput(id).addEventListener("input",()=>{const menu=assistantMenuState;if(menu?.editor)updateAssistantAccountTextControls(menu);});
+  $("assistant-native-account-text-save").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.editor)void invokeAssistantAccountText(menu,"save");});
   $("assistant-native-account-privacy-confirm").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.privacy)void invokeAssistantAccountPrivacy(menu,"confirm");});
   $("assistant-native-account-privacy-cancel").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.privacy)void invokeAssistantAccountPrivacy(menu,"cancel");});
-  $("assistant-native-account-text-cancel").addEventListener("click",()=>{const menu=assistantMenuState;if(menu?.editor){if(menu.editor.failed)void dismissAssistantMenu();else void invokeAssistantAccountText(menu,"cancel");}});
+  $("assistant-native-account-text-cancel").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.editor){if(menu.editor.failed)void dismissAssistantMenu();else void invokeAssistantAccountText(menu,"cancel");}});
   $("assistant-native-menu-recover").addEventListener("click",()=>{const menu=assistantMenuState;if(menu?.accountTextRecovery&&!menu.busy)void recoverAssistantAccountText(menu);else if(menu?.failed&&!menu.menu&&!menu.busy)void invokeAssistantMenu(menu,"recover");});
   $("assistant-native-menu-reopen").addEventListener("click",()=>{const menu=assistantMenuState;if(menu?.failed&&!menu.accountTextRecovery&&!menu.menu&&!menu.busy)void invokeAssistantMenu(menu,"open");});
   $("assistant-native-menu-dismiss").addEventListener("click",()=>{
