@@ -1502,7 +1502,7 @@ async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:Assis
       }
     }
     menu.menu=fresh!;delete menu.failed;delete menu.reasonCode;
-    assistantLastMenuDiagnostic=null;clearAssistantMenuRecovery(menu);
+    assistantNativeNotice="";assistantLastMenuDiagnostic=null;clearAssistantMenuRecovery(menu);
     if(operation==="query")menu.queried=true;
     renderAssistantMenu(true,operation==="open");renderAssistantPresentation();
     return false;

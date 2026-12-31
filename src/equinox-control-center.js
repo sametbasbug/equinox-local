@@ -1809,6 +1809,7 @@ async function invokeAssistantMenu(menu, operation, id, restoreFocus = true, que
         menu.menu = fresh;
         delete menu.failed;
         delete menu.reasonCode;
+        assistantNativeNotice = "";
         assistantLastMenuDiagnostic = null;
         clearAssistantMenuRecovery(menu);
         if (operation === "query")
