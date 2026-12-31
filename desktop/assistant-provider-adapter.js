@@ -82,7 +82,9 @@ function providerOperation(input) {
     const sendLabel = /^(?:Send|Send prompt|Send message|Gönder|İlet|Mesajı gönder)$/iu;
     const voiceLabel = /^(?:Voice mode|Start voice mode|Start voice|Use voice mode|Sesli mod|Sesli modu başlat|Sesli sohbeti başlat)$/iu;
     const attachmentSelector = 'span[class*="group/composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="image-preview"],[data-testid*="attachment-chip"],[class*="resource-card"]';
-    const activityIsland = '[data-spacing="activity"],[class~="group/activity-header"],[data-mcp-app-portal-target],.eq-run-host,[data-equinox-run-loading]';
+    const activitySpacing = '[data-spacing="activity"]';
+    const hardActivityIsland = '[class~="group/activity-header"],[data-mcp-app-portal-target],.eq-run-host,[data-equinox-run-loading],[data-equinox-activity-ui],[data-equinox-native-run]';
+    const activityIsland = activitySpacing + ',' + hardActivityIsland;
     const unsupportedTurn = activityIsland + ',[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
     // Genuine controls are not hidden accessibility/clipboard helpers.
     // Narrow bounded CSS checks apply only to the small set of controls; the
@@ -204,21 +206,65 @@ function providerOperation(input) {
         const editors = boundedShown(document, '[contenteditable="true"],textarea', 64);
         return !editors || editors.some(element => element !== composer && !composer.contains(element) && !form.contains(element) && semanticControlShown(element));
     };
-    const approvalReason = (turn) => {
+    const approvalReason = (turn, eligible) => {
         if (!turn)
             return null;
-        const buttons = boundedShown(turn, "button", 128);
+        const scoped = (selector) => {
+            if (!eligible)
+                return boundedShown(turn, selector, 128);
+            const nodes = turn.querySelectorAll(selector);
+            if (nodes.length > 4096)
+                return null;
+            const unowned = Array.from(nodes).filter(eligible);
+            return unowned.length > 256 ? null : unowned.filter(visible);
+        };
+        const buttons = scoped("button");
         if (!buttons)
             return "provider-control-bounded";
         if (buttons.some(button => semanticControlShown(button, true) && /^(?:Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir)$/iu.test(label(button))))
             return "provider-approval-button";
-        const candidates = boundedShown(turn, 'iframe,input:not([type="hidden"]),select,textarea,[role="dialog"],[role="alertdialog"],[data-testid*="approval"]', 128);
+        const candidates = scoped('iframe,input:not([type="hidden"]),select,textarea,[role="dialog"],[role="alertdialog"],[data-testid*="approval"]');
         if (!candidates)
             return "provider-control-bounded";
         const controls = candidates.filter(node => !node.closest(".eq-run-host") && semanticControlShown(node, node.matches('[data-testid*="approval"],[role="dialog"],[role="alertdialog"]')));
         if (controls.some(node => node.tagName === "IFRAME"))
             return "provider-iframe";
         return controls.length ? "provider-input-control" : null;
+    };
+    // A spacing exemption must not hide active controls outside physical
+    // turns. Known old messages and the independently guarded composer/sidebar
+    // are excluded. The same check protects the lightweight Return probe.
+    const outerLayoutApproval = (scope, form, sidebar) => {
+        const turns = boundedShown(scope, '[data-turn-key]', 128);
+        if (!turns)
+            return "provider-layout-bounded";
+        const modern = turns.filter(node => !turns.some(other => other !== node && other.contains(node)));
+        const layouts = new Set();
+        for (const turn of modern) {
+            let outer = turn.parentElement?.closest(activitySpacing), depth = 0;
+            if (!outer)
+                continue;
+            for (let next = outer.parentElement?.closest(activitySpacing); next; next = outer.parentElement?.closest(activitySpacing)) {
+                if (++depth > 8)
+                    return "provider-layout-bounded";
+                outer = next;
+            }
+            layouts.add(outer);
+            if (layouts.size > 16)
+                return "provider-layout-bounded";
+        }
+        const unowned = (node) => !form.contains(node) && !sidebar.contains(node) && !modern.some(turn => turn.contains(node));
+        for (const layout of layouts) {
+            const approval = approvalReason(layout, unowned);
+            if (approval)
+                return approval;
+            const islands = layout.querySelectorAll(hardActivityIsland);
+            if (islands.length > 128)
+                return "provider-layout-bounded";
+            if (Array.from(islands).some(node => unowned(node) && paintedIsland(node)))
+                return "provider-unowned-activity";
+        }
+        return null;
     };
     const transcriptOwner = (route) => {
         const conversationId = /\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1] ?? null;
@@ -722,7 +768,7 @@ function providerOperation(input) {
         const dirty = dirtyText || attachment;
         const popup = modalReason() ?? (outsideEditor(form, composer) ? "provider-outside-editor" : null);
         const owner = transcriptOwner(route);
-        const approval = owner.scope ? currentPairApproval(owner.scope) : null;
+        const approval = owner.scope ? currentPairApproval(owner.scope) ?? outerLayoutApproval(owner.scope, form, sidebar) : null;
         const reason = dirty ? "provider-draft" : popup || !stops ? "provider-controls" : approval ? "active-interactive" : !owner.scope ? "history-unavailable" : "provider-pane-ready";
         const eligibilityReason = dirtyText ? "provider-draft-text" : attachment ? "provider-attachment" : popup ?? (!stops ? "composer-control-bounded" : null) ?? approval ?? owner.reason;
         const returnReady = !dirty && !popup && !approval && Boolean(owner.scope) && visible(composer) && Boolean(stops && stops.length <= 1);
@@ -997,6 +1043,44 @@ function providerOperation(input) {
             if (!owner || owner.getAttribute("data-turn-key") !== child.getAttribute("data-turn-key"))
                 return fallback("turn-ambiguous", "turn-nested-owner-conflict");
         }
+        // Native activity uses data-spacing=activity to group adjacent layout
+        // slots, not as a run identity. Only exempt this single generic marker
+        // strictly ABOVE an exact modern physical message wrapper. Actual run,
+        // portal, header, attachment and resource ancestry remains global.
+        const hardUnsupported = hardActivityIsland + ',[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
+        const externalActivityLayout = (node, turn, spacing) => {
+            if (spacing === turn || turn.contains(spacing) || !spacing.contains(turn) || !turn.contains(node) ||
+                node.closest('[data-turn-key]')?.getAttribute("data-turn-key") !== turn.getAttribute("data-turn-key") ||
+                !(transcript instanceof Element) || !transcript.contains(turn))
+                return false;
+            const canonical = /\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1];
+            const selected = transcript.getAttribute("data-chatgpt-conversation-selection-target");
+            const bound = world.__equinoxAssistantAliasAdmission;
+            if (!canonical || !selected || selected !== canonical &&
+                !(selected.startsWith("local-chatgpt:") && bound?.document === docNonce && bound.route === route && bound.alias === selected))
+                return false;
+            if (node.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target") !== selected ||
+                turn.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute("data-chatgpt-conversation-selection-target") !== selected)
+                return false;
+            return true;
+        };
+        const unsupportedAncestor = (node, turn) => {
+            const hard = node.closest(hardUnsupported);
+            if (hard)
+                return hard;
+            const spacing = node.closest(activitySpacing);
+            return spacing && !externalActivityLayout(node, turn, spacing) ? spacing : null;
+        };
+        const activityAncestorReason = (node, turn) => {
+            const hard = node.closest(hardActivityIsland);
+            if (hard)
+                return hard.matches('[data-mcp-app-portal-target]') ? "turn-user-bubble-portal-ancestor" :
+                    hard.matches('.eq-run-host,[data-equinox-run-loading],[data-equinox-activity-ui],[data-equinox-native-run]') ? "turn-user-bubble-run-ancestor" : "turn-user-bubble-header-ancestor";
+            const spacing = node.closest(activitySpacing);
+            if (!spacing || externalActivityLayout(node, turn, spacing))
+                return null;
+            return turn.contains(spacing) ? "turn-user-bubble-spacing-inside" : "turn-user-bubble-spacing-owner-unverified";
+        };
         const latest = modern.at(-1);
         const currentApproval = approvalReason(latest);
         if (currentApproval)
@@ -1010,7 +1094,7 @@ function providerOperation(input) {
             // per-message layout the outer data-turn-key can be the author unit.
             if (turn.matches(selector) && visible(turn))
                 observed.unshift(turn);
-            const candidates = observed.filter(node => !node.closest(unsupportedTurn));
+            const candidates = observed.filter(node => !unsupportedAncestor(node, turn));
             return candidates.filter(node => !candidates.some(other => other !== node && other.contains(node)));
         };
         const messageId = (node) => idOf(node.getAttribute("data-chatgpt-search-message-ids")) ?? idOf(node.getAttribute("data-message-id")) ?? idOf(node.getAttribute("data-chatgpt-selection-message-id"));
@@ -1046,9 +1130,10 @@ function providerOperation(input) {
                 return { reason: "turn-user-bubble-turn-scope-conflict" };
             if (!turn.contains(bubble) || bubble.closest('[data-turn-key]')?.getAttribute("data-turn-key") !== key)
                 return { reason: "turn-user-bubble-physical-owner-conflict" };
-            if (bubble.closest(activityIsland))
-                return { reason: "turn-user-bubble-activity-ancestor" };
-            const ancestor = bubble.closest(unsupportedTurn);
+            const activityReason = activityAncestorReason(bubble, turn);
+            if (activityReason)
+                return { reason: activityReason };
+            const ancestor = unsupportedAncestor(bubble, turn);
             const descendants = bubble.querySelectorAll(unsupportedTurn);
             if (descendants.length > 128)
                 return { reason: "turn-user-bubble-island-bounded" };
@@ -1136,9 +1221,9 @@ function providerOperation(input) {
             // same key is a stable identity fallback, not an invented message ID.
             return { id: identities.values().next().value ?? key, ...(opaque ? { opaque } : {}) };
         };
-        const userBodyOf = (unit, key) => {
+        const userBodyOf = (unit, key, turn) => {
             const selector = '.bg-user-message.text-user-message,[data-user-message-bubble]';
-            const insideUser = (node) => !node.closest(unsupportedTurn) && !node.closest(authorSelector("assistant")) && !node.querySelector(authorSelector("assistant"));
+            const insideUser = (node) => !unsupportedAncestor(node, turn) && !node.closest(authorSelector("assistant")) && !node.querySelector(authorSelector("assistant"));
             const bounded = (selector, limit) => {
                 const candidates = boundedShown(unit, selector, limit);
                 if (candidates && unit.matches(selector) && visible(unit))
@@ -1173,7 +1258,7 @@ function providerOperation(input) {
             const turnKey = turn.getAttribute("data-turn-key");
             const afterUser = (body) => !userUnit.contains(body) && !body.contains(userUnit) && Boolean(userUnit.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING) &&
                 body.closest('[data-turn-key]')?.getAttribute("data-turn-key") === turnKey;
-            const attributable = (body) => afterUser(body) && !body.closest(unsupportedTurn) && !paintedUnsupported(body) &&
+            const attributable = (body) => afterUser(body) && !unsupportedAncestor(body, turn) && !paintedUnsupported(body) &&
                 !body.closest(authorSelector("user"));
             const attributed = observed.filter(body => {
                 if (!attributable(body))
@@ -1183,13 +1268,13 @@ function providerOperation(input) {
                 // A generic sibling requires another positively attributed public
                 // assistant marker inside the exact same provider response slot.
                 const slot = body.closest('[data-response-body]');
-                return Boolean(slot && afterUser(slot) && !slot.closest(unsupportedTurn) && !paintedUnsupported(slot) &&
+                return Boolean(slot && afterUser(slot) && !unsupportedAncestor(slot, turn) && !paintedUnsupported(slot) &&
                     observed.some(other => other !== body && slot.contains(other) && attributable(other) &&
                         other.matches('[data-markdown-text-style="assistant-message"]')));
             });
             const candidates = Array.from(new Set(attributed.map(body => {
                 const slot = body.closest('[data-response-body]');
-                if (!slot || !turn.contains(slot) || !afterUser(slot) || !visible(slot) || slot.closest(unsupportedTurn) || paintedUnsupported(slot) ||
+                if (!slot || !turn.contains(slot) || !afterUser(slot) || !visible(slot) || unsupportedAncestor(slot, turn) || paintedUnsupported(slot) ||
                     slot.querySelector(authorSelector("user")))
                     return body;
                 const controls = boundedShown(slot, 'button,[role="button"],iframe,input,textarea,select,[role="dialog"],[role="alertdialog"]', 128);
@@ -1249,7 +1334,7 @@ function providerOperation(input) {
                     // Duplicate role metadata can be emitted beside the actual rendered
                     // body. Collapse only empty same-ID metadata, not repeated text or
                     // two distinct visible bodies, even if both claim the same ID.
-                    const bodies = user.filter(unit => Boolean(userBodyOf(unit, turnKey)));
+                    const bodies = user.filter(unit => Boolean(userBodyOf(unit, turnKey, turn)));
                     const assigned = bodies.length === 1 ? messageId(bodies[0]) : null;
                     if (!assigned || user.some(unit => messageId(unit) !== assigned || unit !== bodies[0] && exactText(unit).trim() !== ""))
                         return fallback("turn-unavailable", "turn-user-unit-multiple");
@@ -1267,7 +1352,7 @@ function providerOperation(input) {
                 if (user.length) {
                     if (splitState.pending)
                         return fallback("turn-unavailable", "turn-split-user-order");
-                    const userUnit = user[0], userBody = bubbleOwner ? userUnit : userBodyOf(userUnit, turnKey);
+                    const userUnit = user[0], userBody = bubbleOwner ? userUnit : userBodyOf(userUnit, turnKey, turn);
                     const userIdentity = userMessageIdentity(userUnit, userBody, turnKey, bubbleOwner);
                     if (userIdentity.conflict)
                         return fallback("turn-ambiguous", "turn-user-identity-conflict");
@@ -1350,6 +1435,9 @@ function providerOperation(input) {
                     lastTurn = id;
             }
         }
+        const layoutApproval = outerLayoutApproval(transcript, form, sidebar);
+        if (layoutApproval)
+            return fallback("active-interactive", layoutApproval);
         const home = route === "https://chatgpt.com/";
         if (bounded)
             return fallback("history-bounded", "message-content-bounded");
