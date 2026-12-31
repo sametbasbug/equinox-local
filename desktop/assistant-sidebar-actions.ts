@@ -52,7 +52,7 @@ function sidebarOperation(input:Input):Probe{
       const match=names.filter(([,pattern])=>pattern.test(raw));if(match.length!==1)continue;
       const id=match[0]![0];if(choices.has(id))return null;
       const aria=tidy(item.getAttribute("aria-label")??"");if(aria&&!match[0]![1].test(aria))return null;
-      const allow=["pin","unpin","rename","archive"].includes(id)&&safeAction(item)&&!item.hasAttribute("aria-haspopup");
+      const allow=["pin","unpin","rename"].includes(id)&&safeAction(item)&&!item.hasAttribute("aria-haspopup");
       if(allow)choices.set(id,item);
       items.push({id,label:raw,disabled:!allow,...(id==="archive"?{confirmation:true}:{}),...(id==="rename"?{text:true}:{})});
     }
@@ -119,8 +119,8 @@ function sidebarOperation(input:Input):Probe{
 
 export function createAssistantSidebarActions(contents:WebContents){
   type Session={key:string;route:string;id:string;token:string;document:string;items:AssistantSidebarActionItem[];pending?:boolean;expires:number;phase?:"open"|"action"|"close"};
-  let session:Session|null=null,busy=false,disposed=false,generation=0;
-  const invalidate=(details?:{isMainFrame:boolean})=>{if(details&&!details.isMainFrame)return;generation++;session=null;};
+  let session:Session|null=null,terminal:{route:string;id:string}|null=null,busy=false,disposed=false,generation=0;
+  const invalidate=(details?:{isMainFrame:boolean})=>{if(details&&!details.isMainFrame)return;generation++;session=null;terminal=null;};
   const gone=()=>invalidate();contents.on("did-start-navigation",invalidate);contents.on("render-process-gone",gone);
   const refused=(reason:string):AssistantSidebarActionReceipt=>({outcome:"refused",reason});
   const uncertain=(reason:string):AssistantSidebarActionReceipt=>({outcome:"uncertain",reason,pending:true});
@@ -136,7 +136,7 @@ export function createAssistantSidebarActions(contents:WebContents){
     if(busy||session||!stillSelected())return refused("sidebar-busy");busy=true;
     try{const key=randomUUID(),expires=Date.now()+2500;
       // Install quarantine before dispatch to preserve lost receipt semantics.
-      const admitted:Session={key,route,id,token:randomUUID(),document:key,items:[],pending:true,expires:Date.now()+60000,phase:"open"};session=admitted;
+      const admitted:Session={key,route,id,token:randomUUID(),document:key,items:[],pending:true,expires:Date.now()+60000,phase:"open"};session=admitted;terminal=null;
       const opened=await execute({op:"open",key,route,id,expires},stillSelected);
       if(opened?.status==="refused"){if(session===admitted)session=null;return refused(opened.reason??"sidebar-menu-unavailable");}
       if(!opened||session!==admitted)return uncertain("sidebar-open-unconfirmed");
@@ -153,24 +153,26 @@ export function createAssistantSidebarActions(contents:WebContents){
       if(result?.status==="refused"){admitted.pending=false;delete admitted.phase;return refused(result.reason??"sidebar-action-refused");}
       if(!result||session!==admitted)return uncertain("sidebar-action-unconfirmed");
       const verified=await poll({op:"verify",key:admitted.key,route,id,document:admitted.document,expires},stillSelected,p=>p.status==="confirmed"||p.status==="refused");
-      if(verified?.status==="confirmed"&&session===admitted){session=null;return {outcome:"confirmed"};}
+      if(verified?.status==="confirmed"&&session===admitted){terminal={route,id};session=null;return {outcome:"confirmed"};}
       return uncertain("sidebar-action-unconfirmed");
     }finally{busy=false;}
   }
   async function close(route:string,token:string,id:string,stillSelected:()=>boolean):Promise<AssistantSidebarActionReceipt>{
     const a=session;if(busy||!a||a.pending||a.route!==route||a.token!==token||a.id!==id||!stillSelected())return refused("sidebar-close-unadmitted");
-    busy=true;a.pending=true;a.phase="close";try{const expires=Date.now()+2500;const input:Input={op:"close",key:a.key,route,id,document:a.document,expires};const out=await execute(input,stillSelected);const verified=out?.status==="closed"?out:out?.status==="dispatched"?await poll({...input,op:"close-proof"},stillSelected,p=>p.status==="closed"||p.status==="refused"):null;if(verified?.status==="closed"&&session===a){session=null;return {outcome:"confirmed"};}return uncertain("sidebar-close-unconfirmed");}finally{busy=false;}
+    busy=true;a.pending=true;a.phase="close";try{const expires=Date.now()+2500;const input:Input={op:"close",key:a.key,route,id,document:a.document,expires};const out=await execute(input,stillSelected);const verified=out?.status==="closed"?out:out?.status==="dispatched"?await poll({...input,op:"close-proof"},stillSelected,p=>p.status==="closed"||p.status==="refused"):null;if(verified?.status==="closed"&&session===a){terminal={route,id};session=null;return {outcome:"confirmed"};}return uncertain("sidebar-close-unconfirmed");}finally{busy=false;}
   }
   async function recover(route:string,id:string,stillSelected:()=>boolean):Promise<AssistantSidebarActionReceipt>{
-    const a=session;if(busy||!a||a.route!==route||a.id!==id||!stillSelected())return refused("sidebar-recovery-unadmitted");
+    const a=session;if(busy||!stillSelected())return refused("sidebar-recovery-unadmitted");
+    if(!a)return terminal?.route===route&&terminal.id===id?{outcome:"confirmed"}:refused("sidebar-recovery-unadmitted");
+    if(a.route!==route||a.id!==id)return refused("sidebar-recovery-unadmitted");
     if(!a.pending)return {outcome:"confirmed",menu:{token:a.token,items:a.items}};
     busy=true;try{const expires=Date.now()+2500;
       const probe=await execute({op:a.phase==="open"?"read":a.phase==="close"?"close-proof":"verify-read",key:a.key,route,id,document:a.document,expires},stillSelected);
       if(session!==a)return uncertain("sidebar-session-changed");
       if(a.phase==="open"&&probe?.status==="open"&&probe.items&&Date.now()<a.expires){a.pending=false;delete a.phase;a.items=probe.items;return {outcome:"confirmed",menu:{token:a.token,items:a.items}};}
-      if(probe?.status==="closed"||probe?.status==="confirmed"){session=null;return {outcome:"confirmed"};}
+      if(probe?.status==="closed"||probe?.status==="confirmed"){terminal={route,id};session=null;return {outcome:"confirmed"};}
       return uncertain("sidebar-recovery-unconfirmed");
     }finally{busy=false;}
   }
-  return {menu,act,close,recover,isOpen:()=>Boolean(session),dispose(){disposed=true;invalidate();contents.removeListener("did-start-navigation",invalidate);contents.removeListener("render-process-gone",gone);}};
+  return {menu,act,close,recover,isOpen:()=>Boolean(session),observe:()=>session?{route:session.route,id:session.id,pending:Boolean(session.pending)}:null,dispose(){disposed=true;invalidate();contents.removeListener("did-start-navigation",invalidate);contents.removeListener("render-process-gone",gone);}};
 }

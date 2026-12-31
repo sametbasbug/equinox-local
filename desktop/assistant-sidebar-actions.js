@@ -79,7 +79,7 @@ function sidebarOperation(input) {
             const aria = tidy(item.getAttribute("aria-label") ?? "");
             if (aria && !match[0][1].test(aria))
                 return null;
-            const allow = ["pin", "unpin", "rename", "archive"].includes(id) && safeAction(item) && !item.hasAttribute("aria-haspopup");
+            const allow = ["pin", "unpin", "rename"].includes(id) && safeAction(item) && !item.hasAttribute("aria-haspopup");
             if (allow)
                 choices.set(id, item);
             items.push({ id, label: raw, disabled: !allow, ...(id === "archive" ? { confirmation: true } : {}), ...(id === "rename" ? { text: true } : {}) });
@@ -207,9 +207,9 @@ function sidebarOperation(input) {
     return { status: "dispatched" };
 }
 export function createAssistantSidebarActions(contents) {
-    let session = null, busy = false, disposed = false, generation = 0;
+    let session = null, terminal = null, busy = false, disposed = false, generation = 0;
     const invalidate = (details) => { if (details && !details.isMainFrame)
-        return; generation++; session = null; };
+        return; generation++; session = null; terminal = null; };
     const gone = () => invalidate();
     contents.on("did-start-navigation", invalidate);
     contents.on("render-process-gone", gone);
@@ -247,6 +247,7 @@ export function createAssistantSidebarActions(contents) {
             // Install quarantine before dispatch to preserve lost receipt semantics.
             const admitted = { key, route, id, token: randomUUID(), document: key, items: [], pending: true, expires: Date.now() + 60000, phase: "open" };
             session = admitted;
+            terminal = null;
             const opened = await execute({ op: "open", key, route, id, expires }, stillSelected);
             if (opened?.status === "refused") {
                 if (session === admitted)
@@ -289,6 +290,7 @@ export function createAssistantSidebarActions(contents) {
                 return uncertain("sidebar-action-unconfirmed");
             const verified = await poll({ op: "verify", key: admitted.key, route, id, document: admitted.document, expires }, stillSelected, p => p.status === "confirmed" || p.status === "refused");
             if (verified?.status === "confirmed" && session === admitted) {
+                terminal = { route, id };
                 session = null;
                 return { outcome: "confirmed" };
             }
@@ -311,6 +313,7 @@ export function createAssistantSidebarActions(contents) {
             const out = await execute(input, stillSelected);
             const verified = out?.status === "closed" ? out : out?.status === "dispatched" ? await poll({ ...input, op: "close-proof" }, stillSelected, p => p.status === "closed" || p.status === "refused") : null;
             if (verified?.status === "closed" && session === a) {
+                terminal = { route, id };
                 session = null;
                 return { outcome: "confirmed" };
             }
@@ -322,7 +325,11 @@ export function createAssistantSidebarActions(contents) {
     }
     async function recover(route, id, stillSelected) {
         const a = session;
-        if (busy || !a || a.route !== route || a.id !== id || !stillSelected())
+        if (busy || !stillSelected())
+            return refused("sidebar-recovery-unadmitted");
+        if (!a)
+            return terminal?.route === route && terminal.id === id ? { outcome: "confirmed" } : refused("sidebar-recovery-unadmitted");
+        if (a.route !== route || a.id !== id)
             return refused("sidebar-recovery-unadmitted");
         if (!a.pending)
             return { outcome: "confirmed", menu: { token: a.token, items: a.items } };
@@ -339,6 +346,7 @@ export function createAssistantSidebarActions(contents) {
                 return { outcome: "confirmed", menu: { token: a.token, items: a.items } };
             }
             if (probe?.status === "closed" || probe?.status === "confirmed") {
+                terminal = { route, id };
                 session = null;
                 return { outcome: "confirmed" };
             }
@@ -348,5 +356,5 @@ export function createAssistantSidebarActions(contents) {
             busy = false;
         }
     }
-    return { menu, act, close, recover, isOpen: () => Boolean(session), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", invalidate); contents.removeListener("render-process-gone", gone); } };
+    return { menu, act, close, recover, isOpen: () => Boolean(session), observe: () => session ? { route: session.route, id: session.id, pending: Boolean(session.pending) } : null, dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", invalidate); contents.removeListener("render-process-gone", gone); } };
 }
