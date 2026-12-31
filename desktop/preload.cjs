@@ -77,7 +77,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
         },
         requestJson: (request) => ipcRenderer.invoke("equinox-shell:control-request", request),
         assistantTabs: (value) => ipcRenderer.invoke("equinox-shell:assistant-tabs", value),
-        assistantPresentation: (active = true) => ipcRenderer.invoke("equinox-shell:assistant-presentation", active),
+        assistantPresentation: (active = true, readinessOnly = false) => ipcRenderer.invoke("equinox-shell:assistant-presentation", active, readinessOnly),
         assistantPresentationAct: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-act", value),
         assistantPresentationFeature: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-feature", value),
         assistantDraftPresence: (value) => ipcRenderer.invoke("equinox-shell:assistant-draft-presence", value),
