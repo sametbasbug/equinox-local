@@ -1331,9 +1331,24 @@ function pageSettings(input) {
         const rows = [];
         const withoutTab = petActionable.replace(/,\[tabindex\]$/u, "");
         const tabOnly = (node) => Boolean(node?.matches('[tabindex]') && !node.matches(withoutTab));
+        // The actual verified pet fieldset uses passive keyboard-focus wrappers.
+        // Accept a tabindex ancestor only when it is inside the exact fieldset,
+        // a plain DIV with no explicit role or action semantics and a genuine
+        // passive tabindex value. Never relax the label itself, any other
+        // interactive ancestor, or a wrapper outside the positively owned group.
+        const passivePetAncestor = (node) => Boolean(node && group.contains(node) && node !== group && node.tagName === "DIV" &&
+            tabOnly(node) && !node.hasAttribute("role") && ["0", "-1"].includes(node.getAttribute("tabindex") || "") &&
+            !node.hasAttribute("aria-haspopup") && !node.hasAttribute("aria-expanded") && !node.hasAttribute("aria-controls") && !node.hasAttribute("aria-owns") &&
+            !node.hasAttribute("onclick") && !node.hasAttribute("onkeydown") && !node.hasAttribute("onkeyup") && !node.hasAttribute("onkeypress") && !node.hasAttribute("onpointerdown") && !node.hasAttribute("onmousedown"));
+        const forbiddenAncestor = (node) => {
+            for (let current = node; current; current = current.parentElement)
+                if (current.matches(petActionable) && !passivePetAncestor(current))
+                    return current;
+            return null;
+        };
         for (const radio of inputs) {
             const idOkay = Boolean(radio.id && document.querySelectorAll('#' + CSS.escape(radio.id)).length === 1), hidden = radio.closest('form,[inert],[hidden],[aria-hidden="true"]');
-            const ancestor = radio.parentElement?.closest(petActionable) ?? null;
+            const ancestor = radio.parentElement?.closest(petActionable) ?? null, blockedAncestor = forbiddenAncestor(radio.parentElement);
             if (!idOkay)
                 info.radioId++;
             if (radio.form)
@@ -1373,7 +1388,7 @@ function pageSettings(input) {
                     if (!group.contains(ancestor))
                         info.labelAncestorTabOutside++;
                 }
-                if (!owner || action || role || ancestor)
+                if (!owner || action || role || forbiddenAncestor(label.parentElement))
                     labelsOkay = false;
             }
             const namedLabels = labels.filter(visible).map(n => ({ node: n, name: display(n), raw: normalize(n.innerText || "") }));
@@ -1389,7 +1404,7 @@ function pageSettings(input) {
             const childAction = Boolean(target && Array.from(target.querySelectorAll(petActionable + ',input,select,textarea')).some(n => n !== radio));
             if (childAction)
                 info.childAction++;
-            if (!idOkay || radio.form || hidden || ancestor || !labelsOkay || unsafe || distinct.size !== 1 || !named || !target || childAction)
+            if (!idOkay || radio.form || hidden || blockedAncestor || !labelsOkay || unsafe || distinct.size !== 1 || !named || !target || childAction)
                 continue;
             rows.push({ radio, target, name: named.name, selected: radio.checked, disabled: disabled(group) || disabled(radio) || radio.matches(":disabled") || disabled(target) });
         }
