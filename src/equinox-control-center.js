@@ -582,6 +582,11 @@ let assistantNativeNotice = "";
 let assistantVisibleDraftKey = null;
 let assistantProviderDraftKey = null;
 let assistantAgentIdentity = { name: "Equinox", avatar: null };
+let assistantHomeComposition = "portrait";
+try {
+    assistantHomeComposition = window.equinoxShell?.getAssistantHome?.() ?? "portrait";
+}
+catch { /* Default until Settings is available. */ }
 const assistantDrafts = new Map();
 const assistantUncertain = new Map();
 const assistantDraftPresence = new Map();
@@ -861,7 +866,7 @@ function renderAssistantMessages(snapshot) {
         }
     $("assistant-native-empty").hidden = messages.length > 0;
     const home = $("assistant-native-home-avatar");
-    home.hidden = window.equinoxShell?.getAssistantHome?.() === "type";
+    home.hidden = assistantHomeComposition === "type";
     applyAssistantAvatar(home, assistantAgentIdentity, "E");
     setText("assistant-native-welcome", assistantReadySnapshot(snapshot) ? "What can we work on?" : "Connecting to ChatGPT…");
     const unavailable = !snapshot && (chatLoadState === "offline" || chatLoadState === "failed");
@@ -7835,7 +7840,10 @@ function bindEvents() {
     }
     async function changeChatIdentity(action) {
         try {
-            renderChatIdentity(await action());
+            const identity = await action();
+            renderChatIdentity(identity);
+            assistantAgentIdentity = identity;
+            renderAssistantPresentation();
             setText("chat-identity-feedback", "");
         }
         catch (error) {
@@ -7894,6 +7902,7 @@ function bindEvents() {
     });
     const homeButtons = [...document.querySelectorAll("[data-assistant-home]")];
     function renderAssistantHome(value) {
+        assistantHomeComposition = value;
         for (const button of homeButtons) {
             const active = button.dataset.assistantHome === value;
             button.classList.toggle("is-active", active);

@@ -610,6 +610,8 @@ let assistantNativeNotice="";
 let assistantVisibleDraftKey:string|null=null;
 let assistantProviderDraftKey:string|null=null;
 let assistantAgentIdentity:{name:string;avatar:string|null}={name:"Equinox",avatar:null};
+let assistantHomeComposition:"portrait"|"type"="portrait";
+try{assistantHomeComposition=window.equinoxShell?.getAssistantHome?.()??"portrait";}catch{/* Default until Settings is available. */}
 const assistantDrafts=new Map<string,string>();
 const assistantUncertain=new Map<string,AssistantNativeAction>();
 const assistantDraftPresence=new Map<string,boolean>();
@@ -794,7 +796,7 @@ function renderAssistantMessages(snapshot:AssistantProviderSnapshot|undefined){
   for(const [id,node] of old)if(!id||!want.has(id)){node.remove();changed=true;}
   $("assistant-native-empty").hidden=messages.length>0;
   const home=$("assistant-native-home-avatar");
-  home.hidden=window.equinoxShell?.getAssistantHome?.()==="type";
+  home.hidden=assistantHomeComposition==="type";
   applyAssistantAvatar(home,assistantAgentIdentity,"E");
   setText("assistant-native-welcome",assistantReadySnapshot(snapshot)?"What can we work on?":"Connecting to ChatGPT…");
   const unavailable=!snapshot&&(chatLoadState==="offline"||chatLoadState==="failed");
@@ -6606,7 +6608,8 @@ function bindEvents() {
   }
   async function changeChatIdentity(action: () => Promise<{name:string;avatar:string|null}>) {
     try {
-      renderChatIdentity(await action());
+      const identity=await action();
+      renderChatIdentity(identity);assistantAgentIdentity=identity;renderAssistantPresentation();
       setText("chat-identity-feedback", "");
     } catch (error) {
       setText("chat-identity-feedback", error instanceof Error ? error.message : String(error));
@@ -6647,6 +6650,7 @@ function bindEvents() {
   });
   const homeButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-assistant-home]")];
   function renderAssistantHome(value:"portrait"|"type") {
+    assistantHomeComposition=value;
     for(const button of homeButtons){
       const active=button.dataset.assistantHome===value;
       button.classList.toggle("is-active",active);
