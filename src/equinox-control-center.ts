@@ -662,10 +662,13 @@ function renderAssistantMenuDiagnostic(id:string,code:string|undefined){
   status.textContent=code?localizeUiText("Menu diagnostic")+": "+code:"";
 }
 let assistantMenuState:AssistantNativeMenuState|null=null;
-// Provider preferences belong to this isolated, signed-in session. Do not
-// persist an account name or an unverified setting across authentication.
+// Every Assistant tab and the hidden settings view use the same isolated
+// provider session (persist:equinox-chatgpt-web-pilot). Native settings
+// cannot switch or sign out accounts. Retain only a verified, benign enum
+// for this renderer lifetime; authentication or genuine provider review
+// invalidates it. No profile name is used as account identity.
 type AssistantSendKeyMode="enter"|"multiline"|"modified";
-let assistantSendKeyPreference:{mode:AssistantSendKeyMode;tabId:string}|null=null;
+let assistantSendKeyPreference:AssistantSendKeyMode|null=null;
 const assistantSendKeyField="Send message";
 function assistantSendKeyMode(value:unknown):AssistantSendKeyMode|null{
   if(value==="Enter")return "enter";
@@ -685,9 +688,7 @@ function observedAssistantSendKey(menu:AssistantNativeMenu):{mode:AssistantSendK
 function currentAssistantSendKeyMode():AssistantSendKeyMode{
   const preference=assistantSendKeyPreference,current=assistantPresentationSnapshot??assistantDisplaySnapshot;
   if(!preference||!current||current.snapshot.reason==="sign-in")return "modified";
-  // A display name is not an account identifier. Only the original
-  // provider tab may reuse this session-only preference.
-  return preference.tabId===current.tabId?preference.mode:"modified";
+  return preference;
 }
 function assistantMacShortcut(){return /Mac/i.test(navigator.platform);}
 function assistantKeySends(event:Pick<KeyboardEvent,"key"|"shiftKey"|"isComposing"|"keyCode"|"altKey"|"metaKey"|"ctrlKey">,mode:AssistantSendKeyMode,text:string,mac:boolean):boolean{
@@ -1389,7 +1390,7 @@ async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:Assis
     if(menu.kind==="account"){
       const observed=observedAssistantSendKey(fresh!);
       if(observed){
-        assistantSendKeyPreference=observed.mode?{mode:observed.mode,tabId:menu.tabId}:null;
+        assistantSendKeyPreference=observed.mode;
       }
     }
     menu.menu=fresh!;delete menu.failed;delete menu.reasonCode;
@@ -1487,7 +1488,9 @@ function acceptAssistantPresentation(result:{tabId:string;snapshot:AssistantProv
   if(result.snapshot.route!==null&&result.tabId===assistantSelectedTab)setAssistantDraftKey(assistantDraftKey(result.tabId,result.snapshot.route));
   if(snap.reason==="sign-in"){assistantDisplaySnapshot=null;assistantSendKeyPreference=null;}
   const providerIdentity=snap.userName??snap.user?.name??null;
-  const previousIdentity=before?.tabId===result.tabId?(before.snapshot.userName??before.snapshot.user?.name??null):null;
+  // A changed projected label can invalidate a preference; matching labels
+  // never establish account identity or enable cross-session reuse.
+  const previousIdentity=before?.snapshot.userName??before?.snapshot.user?.name??null;
   if(previousIdentity&&providerIdentity&&previousIdentity!==providerIdentity)assistantSendKeyPreference=null;
   const recovery=assistantMenuRecoveryTargets.get(result.tabId);
   if(recovery&&((snap.route!==null&&snap.route!==recovery.route)||assistantReadySnapshot(snap))){
@@ -1511,7 +1514,6 @@ function observeAssistantTabSelection(value:AssistantTabSnapshot){
   const changed=assistantSelectedTab!==value.activeId;
   if(changed){saveAssistantDraft();assistantVisibleDraftKey=null;($("assistant-native-input") as unknown as HTMLTextAreaElement).value="";}
   const wanted=new Set(value.tabs.map(tab=>tab.id));
-  if(assistantSendKeyPreference&&!wanted.has(assistantSendKeyPreference.tabId))assistantSendKeyPreference=null;
   for(const key of assistantDrafts.keys()){
     const [tabId]=JSON.parse(key) as [string,string];
     if(!wanted.has(tabId))assistantDrafts.delete(key);
@@ -1591,6 +1593,9 @@ async function pollAssistantPresentation(){
     const uncertain=assistantUncertain.has(result.tabId),reason=snap.reason||"";
     const mustReview=!uncertain&&reason==="active-interactive"&&snap.eligibilityReason==="provider-approval-button";
     if(mustReview&&!assistantProviderOpen&&!deferPane){
+      // A genuine provider review is not a settings surface; nevertheless
+      // remote user interaction there invalidates our signed-in preference.
+      assistantSendKeyPreference=null;
       assistantRequiredReview="approval";assistantProviderOpen=true;
       assistantProviderReason="Complete the required approval before continuing.";
       $("assistant-native-layout").classList.remove("is-sidebar-open");
