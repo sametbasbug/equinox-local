@@ -1978,12 +1978,16 @@ async function invokeAssistantAccountText(menu:AssistantNativeMenuState,operatio
   const text=operation==="save"?(editor?.fields?assistantInstructionValues():assistantTextInput().value):undefined;
   if(operation==="save"&&(editor?.fields?!assistantInstructionDraftValid(editor):typeof text!=="string"||!text.trim()||text===editor!.original||text.length>editor!.maxLength||text.includes("\0")))return false;
   menu.busy=true;menu.notice="";delete menu.reasonCode;
-  renderAssistantMenu();renderAssistantPresentation();
   ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
-  let receipt:AssistantAccountTextReceipt={outcome:"uncertain"};
-  try{receipt=await bridge.assistantAccountText({tabId:menu.tabId,route:menu.route,operation,token,
+  // Bind the trusted gesture to its exact owner before rendering/focusing
+  // controls or synchronizing a draft can enqueue other bridge operations.
+  let pending:Promise<AssistantAccountTextReceipt>|undefined;
+  try{pending=bridge.assistantAccountText({tabId:menu.tabId,route:menu.route,operation,token,
     ...(operation==="open"?{id:"custom-instructions"}:{}),...(text!==undefined?{text}:{})});}
   catch{/* Never retry a lost save receipt. */}
+  renderAssistantMenu();renderAssistantPresentation();
+  let receipt:AssistantAccountTextReceipt={outcome:"uncertain"};
+  try{if(pending)receipt=await pending;}catch{/* Never retry a lost save receipt. */}
   if(!sameAssistantMenu(menu))return false;
   menu.busy=false;
   if(!receipt||typeof receipt!=="object")receipt={outcome:"uncertain"};
@@ -2018,7 +2022,7 @@ async function invokeAssistantAccountText(menu:AssistantNativeMenuState,operatio
   // Opening may have happened even if its reply was lost. Release only
   // this exact hidden settings owner, and retain the recovery panel until
   // a confirmed receipt establishes that it is no longer active.
-  const diagnostic=typeof receipt.reason==="string"&&/^(?:instruction-(?:gate-[a-z0-9-]{1,80}|editor-stale|editor-unverified)|account-text-(?:user-activation-required|selection-changed|token-changed|unverified))$/u.test(receipt.reason)?receipt.reason:"";
+  const diagnostic=typeof receipt.reason==="string"&&/^(?:instruction-(?:gate-[a-z0-9-]{1,80}|editor-stale|editor-unverified)|account-text-(?:user-activation-required|selection-changed(?:-(?:entry|lock|receipt)-[a-z-]{1,40})?|token-changed|unverified))$/u.test(receipt.reason)?receipt.reason:"";
   const notice=diagnostic?`Custom instructions could not be opened. (${diagnostic})`:"Custom instructions could not be opened.";
   menu.notice=notice;
   const released=await recoverAssistantAccountText(menu,restoreFocus);

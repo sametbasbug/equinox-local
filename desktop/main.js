@@ -1904,30 +1904,66 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
     const shape = operation === "open" ? Object.keys(input).length === 5 && fieldId === "custom-instructions" && text === undefined :
         operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined && text === undefined :
             operation === "save" ? Object.keys(input).length === 5 && fieldId === undefined && (typeof text === "string" && text.length <= 8192 && !!text.trim() && !text.includes("\0") || fieldValues(text)) : false;
-    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
-        tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
-        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
-        restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings &&
-        settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
-    if (!shape || !bounded(token, 256) || !settings?.adapter.actText || settings.privacyConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
-        return refuse("account-text-selection-changed");
+    // Keep precisely the same owner and mutation fences, but return only a
+    // bounded static failing gate so a rejected human gesture is diagnosable.
+    const ownershipGate = () => {
+        if (!trustedSender(event) || quitting)
+            return "sender";
+        if (!assistantProjectionActive)
+            return "projection";
+        if (!window?.isVisible() || window.isMinimized())
+            return "window";
+        if (!tabIdNow || tabId !== tabIdNow || selectedAssistantTab !== tabIdNow || !tab || assistantTabs.get(tabIdNow) !== tab)
+            return "tab";
+        if (epoch !== assistantSelectionEpoch)
+            return "epoch";
+        if (!view || embeddedChat !== view)
+            return "view";
+        if (tab.worker)
+            return "worker";
+        if (tab.actionUncertain)
+            return "action-review";
+        if (tab.attachmentSession?.hasState())
+            return "attachment";
+        if (tab.sidebarActions?.isOpen())
+            return "sidebar";
+        if (tab.transcriptSession)
+            return "transcript";
+        if (assistantBounds !== null || view.isProviderPresented())
+            return "provider-visible";
+        if (typeof route !== "string" || restorableAssistantUrl(route) !== route || restorableAssistantUrl(view.contents.getURL()) !== route)
+            return "conversation-route";
+        if (!settings || accountSettingsView !== settings || settings.tabId !== tabIdNow || settings.route !== route)
+            return "settings-owner";
+        if (settings.view.webContents.isDestroyed() || !accountSettingsRoute(settings.view.webContents.getURL()))
+            return "settings-document";
+        return null;
+    };
+    const compatible = () => ownershipGate() === null;
+    const initialGate = !shape ? "shape" : !bounded(token, 256) ? "token" : !settings?.adapter.actText ? "adapter" : settings.privacyConfirmation ? "privacy" : ownershipGate() ?? (assistantHumanActionId !== null ? "busy" : null);
+    if (initialGate)
+        return refuse(`account-text-selection-changed-entry-${initialGate}`);
+    if (!settings || !view || !tabIdNow || typeof token !== "string")
+        return refuse("account-text-selection-changed-entry-owner");
     if (operation === "open" ? (!!settings.textEditor || settings.textTarget?.token !== token || settings.textTarget.id !== fieldId) :
         settings.textEditor?.token !== token || operation === "save" && (settings.textEditor.fields ? !fieldValues(text) || instructionFieldIds.some(id => text[id].length > settings.textEditor.fields[id]) : typeof text !== "string" || text.length > settings.textEditor.maxLength))
         return refuse("account-text-token-changed");
     assistantHumanActionId = tabIdNow;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
-            if (!compatible())
-                return refuse("account-text-selection-changed");
+            const lockGate = ownershipGate();
+            if (lockGate)
+                return refuse(`account-text-selection-changed-lock-${lockGate}`);
             delete settings.textTarget;
             delete settings.privacyTarget;
             delete settings.textEditor;
             const result = await settings.adapter.actText(operation, token, typeof fieldId === "string" ? fieldId : undefined, typeof text === "string" || fieldValues(text) ? text : undefined, compatible)
                 .catch(() => ({ outcome: "uncertain", reason: "account-text-unavailable" }));
-            if (!compatible()) {
+            const receiptGate = ownershipGate();
+            if (receiptGate) {
                 if (accountSettingsView === settings)
                     closeAccountSettingsView();
-                return { outcome: "uncertain", reason: "account-text-selection-changed" };
+                return { outcome: "uncertain", reason: `account-text-selection-changed-receipt-${receiptGate}` };
             }
             if (result.outcome === "confirmed" && operation === "open" && result.editor && bounded(result.editor.token, 256) && result.editor.label === "Custom Instructions" &&
                 Number.isInteger(result.editor.maxLength) && result.editor.maxLength > 0 && result.editor.maxLength <= 8192 && typeof result.editor.value === "string" &&
