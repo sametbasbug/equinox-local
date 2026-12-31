@@ -1303,6 +1303,15 @@ function renderAssistantPresentation() {
     $("assistant-native-effort-label").textContent = display?.effortLabel || localizeUiText("Thinking");
     $("assistant-native-model").setAttribute("aria-label", localizeUiText("Choose model") + ": " + $("assistant-native-model-label").textContent);
     $("assistant-native-effort").setAttribute("aria-label", localizeUiText("Thinking options") + ": " + $("assistant-native-effort-label").textContent);
+    // The provider adapter owns the exact tool marker and current document.
+    // Never display a cached tool selection from an older snapshot.
+    const tool = ready && typeof snapshot?.toolLabel === "string" && snapshot.toolLabel.length <= 100 ? snapshot.toolLabel : "";
+    const toolButton = $("assistant-native-attachments"), toolText = $("assistant-native-tool-label");
+    toolText.textContent = tool;
+    toolText.hidden = !tool;
+    toolButton.classList.toggle("has-tool", Boolean(tool));
+    toolButton.title = localizeUiText("Files and tools") + (tool ? ": " + tool : "");
+    toolButton.setAttribute("aria-label", toolButton.title);
     const key = currentAssistantDraftKey();
     if (key)
         setAssistantDraftKey(key);
@@ -1311,7 +1320,7 @@ function renderAssistantPresentation() {
     const working = snapshot?.working === true || (!ready && display?.working === true);
     $("assistant-native-send").hidden = working;
     $("assistant-native-stop").hidden = !working;
-    $("assistant-native-send").disabled = input.disabled || !snapshot?.canSend || !input.value.trim();
+    $("assistant-native-send").disabled = input.disabled || !snapshot?.canSend || Boolean(snapshot.toolLabel && !snapshot.toolOwned) || !input.value.trim();
     $("assistant-native-stop").disabled = !assistantPresentationActive || !ready || !snapshot?.canStop || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
     $("assistant-native-new").disabled = !!assistantNativeAction || !!assistantMenuState?.busy;
     const canOpenMenu = assistantPresentationActive && !!snapshot?.route && !assistantProviderOpen && !assistantNativeAction && !uncertain && !!window.equinoxShell?.assistantNativeMenu;
@@ -1336,7 +1345,7 @@ function renderAssistantPresentation() {
     const externalDraft = snapshot?.reason === "provider-draft" && !assistantProviderOpen;
     $("assistant-native-review-draft").hidden = !externalDraft;
     $("assistant-native-review-draft").disabled = !!assistantNativeAction || !!assistantMenuState || !!uncertain;
-    const notice = assistantNativeNotice || (recovery && !ready ? "A menu needs recovery before conversation actions can continue." : externalDraft ? "A prepared draft needs your review." : unsupported && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
+    const notice = assistantNativeNotice || (recovery && !ready ? "A menu needs recovery before conversation actions can continue." : externalDraft ? "A prepared draft needs your review." : tool && !snapshot?.toolOwned ? "Confirm the selected tool in Files and tools before sending." : unsupported && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
     $("assistant-native-notice").hidden = !notice;
     setText("assistant-native-notice", notice);
     const draft = renderAssistantSavedDrafts();
@@ -1452,10 +1461,16 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "assistant-native-menu-item";
+        const accountSwitch = account && !categoryRow && option.control === "switch" && typeof option.selected === "boolean";
         if (account) {
             if (categoryRow)
                 button.classList.add("assistant-native-account-category");
-            if (option.selected !== undefined)
+            if (accountSwitch) {
+                button.classList.add("assistant-native-account-switch");
+                button.setAttribute("role", "switch");
+                button.setAttribute("aria-checked", String(option.selected));
+            }
+            else if (option.selected !== undefined)
                 button.setAttribute(categoryRow ? "aria-current" : "aria-pressed", String(option.selected));
             if (option.selected === true)
                 button.classList.add("is-selected");
@@ -1480,7 +1495,13 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         const mark = document.createElement("span");
         mark.className = "assistant-native-menu-mark";
         mark.setAttribute("aria-hidden", "true");
-        mark.textContent = option.selected ? "✓" : option.kind === "submenu" ? "›" : "";
+        mark.textContent = accountSwitch ? "" : option.selected ? "✓" : option.kind === "submenu" ? "›" : "";
+        if (accountSwitch) {
+            mark.classList.add("assistant-native-switch-track");
+            const knob = document.createElement("span");
+            knob.className = "assistant-native-switch-thumb";
+            mark.append(knob);
+        }
         button.append(content, mark);
         button.addEventListener("click", () => void invokeAssistantMenu(menu, "select", option.id));
         return button;
@@ -1954,7 +1975,7 @@ async function actAssistantPresentation(kind, id) {
     const key = currentAssistantDraftKey(), text = kind === "send" ? $("assistant-native-input").value : undefined;
     let action;
     if (kind === "send") {
-        if (!snapshot.canSend || snapshot.working || !text?.trim() || text.length > 12000)
+        if (!snapshot.canSend || snapshot.toolLabel && !snapshot.toolOwned || snapshot.working || !text?.trim() || text.length > 12000)
             return;
         action = { kind, token, text };
     }
@@ -2098,8 +2119,11 @@ function bindAssistantPresentation() {
         saveAssistantDraft();
         resizeAssistantInput();
         const snap = assistantPresentationSnapshot?.snapshot;
-        $("assistant-native-send").disabled = input.disabled || !snap?.canSend || !input.value.trim();
-        $("assistant-native-notice").hidden = true;
+        $("assistant-native-send").disabled = input.disabled || !snap?.canSend || Boolean(snap.toolLabel && !snap.toolOwned) || !input.value.trim();
+        const unownedTool = Boolean(snap?.toolLabel && !snap.toolOwned);
+        $("assistant-native-notice").hidden = !unownedTool;
+        if (unownedTool)
+            setText("assistant-native-notice", "Confirm the selected tool in Files and tools before sending.");
         document.querySelector(".assistant-native-shortcut").hidden = !input.value.trim();
         renderAssistantSidebar(assistantDisplaySnapshot?.snapshot ?? snap);
     });

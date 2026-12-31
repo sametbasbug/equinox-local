@@ -14,6 +14,7 @@ const TR_UI = Object.freeze({
     "No supported controls in this section": "Bu bölümde desteklenen bir kontrol yok.",
     "This part of the message is not available in Assistant yet.": "Mesajın bu kısmı henüz Asistan’da kullanılamıyor.",
     "Menu diagnostic": "Menü tanısı",
+    "Confirm the selected tool in Files and tools before sending.": "Göndermeden önce Dosyalar ve araçlar bölümünde seçili aracı doğrula.",
     "Recover menu": "Menüyü kurtar",
     "Reopen options": "Seçenekleri tekrar aç",
     "Dismiss locally": "Yerel menüyü kapat",
