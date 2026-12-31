@@ -1703,7 +1703,9 @@ function bindAssistantPresentation(){
     assistantNativeNotice="";saveAssistantDraft();resizeAssistantInput();
     const snap=assistantPresentationSnapshot?.snapshot;
     $("assistant-native-send").disabled=input.disabled||!snap?.canSend||Boolean(snap.toolLabel&&!snap.toolOwned)||!input.value.trim();
-    $("assistant-native-notice").hidden=true;
+    const unownedTool=Boolean(snap?.toolLabel&&!snap.toolOwned);
+    $("assistant-native-notice").hidden=!unownedTool;
+    if(unownedTool)setText("assistant-native-notice","Confirm the selected tool in Files and tools before sending.");
     document.querySelector<HTMLElement>(".assistant-native-shortcut")!.hidden=!input.value.trim();
     renderAssistantSidebar(assistantDisplaySnapshot?.snapshot??snap);
   });
