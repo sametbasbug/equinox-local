@@ -1132,21 +1132,15 @@ function providerOperation(input) {
     // its admitted owner, and URL-based items must have the exact provider href.
     // No navigation or unsupported action token is issued here.
     const workspaceProjection = (sidebar, sections) => {
-        if (sidebar.id !== "app-shell-sidebar" || document.querySelectorAll("#app-shell-sidebar").length !== 1 || !visible(sidebar))
-            return undefined;
+        const bits = (value) => value ? 1 : 0, count = (scope, selector) => Math.min(999, scope.querySelectorAll(selector).length);
+        const sidebarOK = sidebar.id === "app-shell-sidebar" && document.querySelectorAll("#app-shell-sidebar").length === 1 && visible(sidebar);
         // The provider mounts a mirrored compact rail as well as the real flat
         // history navigation. Choose the positively marked flat owner, never
         // deduplicate two equal labels/URLs across physical mirrors.
-        const roots = shown(sidebar, '[data-sidebar-navigation-root="true"][data-sidebar-flat="true"]');
-        if (roots.length !== 1)
-            return undefined;
-        const nav = roots[0], primary = shown(nav, '[data-sidebar-primary-navigation="true"]');
-        if (primary.length !== 1)
-            return undefined;
-        const lists = shown(primary[0], '[data-sidebar-nav-list]');
-        if (lists.length !== 1)
-            return undefined;
-        const list = lists[0], items = [];
+        const flatSelector = '[data-sidebar-navigation-root="true"][data-sidebar-flat="true"]', primarySelector = '[data-sidebar-primary-navigation="true"]', listSelector = '[data-sidebar-nav-list]';
+        const roots = shown(sidebar, flatSelector), nav = sidebarOK && roots.length === 1 ? roots[0] : undefined;
+        const primary = nav ? shown(nav, primarySelector) : [], lists = primary.length === 1 ? shown(primary[0], listSelector) : [];
+        const list = lists.length === 1 ? lists[0] : undefined, items = [];
         const clean = (value) => { const text = value.replace(/\s+/gu, " ").trim(); return text && text.length <= 100 && !/[\u0000-\u001f\u007f]/u.test(text) ? text : ""; };
         const actualName = (node) => {
             const direct = clean(node.getAttribute("aria-label") ?? ""), painted = ownedCompactText(node, 100), title = clean(node.getAttribute("title") ?? "");
@@ -1164,16 +1158,17 @@ function providerOperation(input) {
             !node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="link"]');
         const outsideHistory = (node) => !sections.some(section => section.content.contains(node) || section.heading.contains(node)) &&
             !node.closest('[data-sidebar-project-container-id],[data-sidebar-archive-chatgpt-id],[data-interactive-row-link],[data-thread-title-trigger]');
-        const raw = all(list, 'button,a[href]');
-        if (raw.length > 32)
-            return undefined;
+        const raw = list ? all(list, 'button,a[href]') : [];
+        // Independently admitted header and project controls must survive a
+        // different navigation layout or an overfull/ambiguous top-level list.
+        const controls = list && raw.length <= 32 ? raw : [];
         function uniqueButton(pattern, scope, needsMenu = false) {
-            const matches = raw.filter(node => scope(node) && maybe(node, pattern) && safeButton(node) && pattern.test(actualName(node)) &&
+            const matches = controls.filter(node => scope(node) && maybe(node, pattern) && safeButton(node) && pattern.test(actualName(node)) &&
                 (!needsMenu || node.getAttribute("aria-haspopup") === "menu" && node.getAttribute("aria-expanded") === "false" && node.getAttribute("data-state") === "closed"));
             return matches.length === 1 ? matches[0] : null;
         }
         function uniqueLink(pattern, path, destination) {
-            const matches = raw.filter(node => {
+            const matches = controls.filter(node => {
                 if (!(node instanceof HTMLAnchorElement) || node.getAttribute("data-sidebar-destination") !== destination || !node.hasAttribute("data-sidebar-cycle-item") ||
                     !outsideHistory(node) || !maybe(node, pattern) || !controlShown(node) || node.hasAttribute("download") ||
                     node.closest('[role="menu"],[role="dialog"],[role="listbox"],form,[contenteditable]') || node.querySelector('button,input,select,textarea,[role="button"]') || !pattern.test(actualName(node)))
@@ -1198,25 +1193,24 @@ function providerOperation(input) {
         add("scheduled", "navigation", uniqueButton(/^(?:Scheduled|Scheduled tasks|Zamanlananlar|Zamanlanmış görevler|Planlanan görevler)$/u, node => outsideHistory(node) && node.parentElement === list && node.getAttribute("data-sidebar-destination") === "builtin:automations" && node.hasAttribute("data-sidebar-cycle-item")));
         const space = uniqueLink(/^(?:Space|Spaces|Alan|Alanlar)$/u, "/space", "builtin:space");
         add("space", "navigation", space);
-        add("new-space", "menu", uniqueButton(/^(?:Create in Space|Create Space|New Space|Space'te oluştur|Space’te oluştur|Alan oluştur|Yeni alan)$/u, node => !!space && space.parentElement?.parentElement === list && space.parentElement.contains(node) && outsideHistory(node) && !node.hasAttribute("data-sidebar-destination"), true));
+        add("new-space", "menu", uniqueButton(/^(?:Create in Space|Create Space|New Space|Space'te oluştur|Space’te oluştur|Alan oluştur|Yeni alan)$/u, node => !!space && space.parentElement?.parentElement === list && Boolean(space.parentElement?.contains(node)) && outsideHistory(node) && !node.hasAttribute("data-sidebar-destination"), true));
         add("plugins", "navigation", uniqueLink(/^(?:Plugins|Eklentiler)$/u, "/plugins", "builtin:skills"));
         add("images", "navigation", uniqueLink(/^(?:Images|Görseller|Görselleştirme)$/u, "/images", "builtin:images"));
         add("more", "menu", uniqueButton(/^(?:More|Daha fazla)$/u, node => outsideHistory(node) && node.parentElement === list && !node.hasAttribute("data-sidebar-destination"), true));
-        const projectSections = shown(nav, 'section[data-sidebar-recents="false"][data-app-action-sidebar-section][data-app-action-sidebar-section-heading="Projects"]');
-        if (projectSections.length === 1) {
-            const section = projectSections[0], create = shown(section, 'button[data-app-action-sidebar-project-create]');
-            const candidate = create.length === 1 ? create[0] : null;
-            if (candidate && safeButton(candidate) && candidate.getAttribute("type") === "button" && candidate.getAttribute("aria-haspopup") === "dialog" &&
-                /^(?:Add new project|Add project|New project|Yeni proje ekle|Yeni proje)$/u.test(actualName(candidate)) &&
-                candidate.closest('[data-chatgpt-project-conversation-drop-target]') && !candidate.closest('[data-sidebar-project-container-id],[data-sidebar-archive-chatgpt-id]'))
-                add("new-project", "create", candidate);
+        const projectCreate = sidebarOK ? projectCreateOwner(sidebar) : null;
+        // Reuse exact mutation-admitted owner (which supports the actual
+        // hover-only icon without treating an invisible lookalike as a CTA).
+        if (projectCreate) {
+            const name = actualName(projectCreate.button);
+            if (name)
+                add("new-project", "create", projectCreate.button);
         }
         // The exact app-shell header context surface independently establishes
         // the global header owner. Temporary is in that surface; the paired
         // mode controls are sibling buttons in its same actual main header.
         const contexts = shown(document, '[data-testid="app-shell-header-context-menu-surface"]');
         const header = contexts.length === 1 ? contexts[0].closest("header") : null;
-        if (header && visible(header) && header.parentElement?.tagName === "MAIN" && !header.closest('[data-message-id],[data-turn],[data-message-author-role]')) {
+        if (sidebarOK && header && visible(header) && header.parentElement?.tagName === "MAIN" && !header.closest('[data-message-id],[data-turn],[data-message-author-role]')) {
             const buttons = boundedShown(header, "button", 80);
             if (buttons) {
                 const exact = (pattern) => buttons.filter(node => maybe(node, pattern) && safeButton(node) && pattern.test(actualName(node)));
@@ -1237,7 +1231,17 @@ function providerOperation(input) {
                 }
             }
         }
-        return items.length ? { items } : undefined;
+        const ids = ["scheduled", "space", "new-space", "plugins", "images", "more", "new-project", "temporary", "mode-chat", "mode-work"];
+        const actualControls = (id) => count(sidebar, '[data-sidebar-destination="' + id + '"]');
+        const cap = (n) => Math.min(999, n);
+        // Counts and positive proof flags only. No names, URLs, IDs or content.
+        const diagnostic = "workspace-gate sidebar=" + [count(document, "#app-shell-sidebar"), bits(sidebarOK)].join("/") + " roots=" +
+            [count(sidebar, '[data-sidebar-navigation-root]'), count(sidebar, flatSelector), cap(roots.length), count(sidebar, '.sidebar-navigation')].join("/") + " primary=" +
+            [count(sidebar, primarySelector), cap(primary.length), count(sidebar, listSelector), cap(lists.length), cap(raw.length)].join("/") + " dest=" +
+            [actualControls("builtin:automations"), actualControls("builtin:space"), actualControls("builtin:skills"), actualControls("builtin:images")].map(n => Math.min(999, n)).join("/") + " project=" +
+            [count(sidebar, 'section[data-app-action-sidebar-section-heading="Projects"]'), count(document, '[data-app-action-sidebar-project-create]'), bits(projectCreate)].join("/") + " header=" +
+            [count(document, '[data-testid="app-shell-header-context-menu-surface"]'), cap(contexts.length), bits(header), bits(header?.parentElement?.tagName === "MAIN"), header ? count(header, "button") : 0].join("/") + " admitted=" + ids.map(id => bits(items.some(item => item.id === id))).join("/");
+        return { diagnostic, ...(items.length ? { catalogue: { items } } : {}) };
     };
     const sidebarProjection = (sidebar) => {
         const links = new Map(), conversations = [];
@@ -1651,7 +1655,7 @@ function providerOperation(input) {
                 " ok=" + projectGate.admitted : undefined;
         const workspace = workspaceProjection(sidebar, sections);
         const create = projectCreateOwner(sidebar) ?? undefined;
-        return { links, conversations, projectOwners, groupOwners, history, create, sidebar: { groups, partial, ...(workspace ? { workspace } : {}), ...(create ? { projectCreateAvailable: true } : {}), ...(history ? { pagination: { state: history.state } } : {}), ...(historyDiagnostic ? { historyDiagnostic } : {}), ...(world.__equinoxAssistantSidebarHistoryAction?.route === originRoute && world.__equinoxAssistantSidebarHistoryAction.document === docNonce ? { historyWakeDiagnostic: historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction) } : {}), ...(diagnostic ? { diagnostic } : {}), ...(project ? { projectPage: { id: project.item.id, title: project.item.title } } : {}) } };
+        return { links, conversations, projectOwners, groupOwners, history, create, sidebar: { groups, partial, ...(workspace.catalogue ? { workspace: workspace.catalogue } : {}), workspaceDiagnostic: workspace.diagnostic, ...(create ? { projectCreateAvailable: true } : {}), ...(history ? { pagination: { state: history.state } } : {}), ...(historyDiagnostic ? { historyDiagnostic } : {}), ...(world.__equinoxAssistantSidebarHistoryAction?.route === originRoute && world.__equinoxAssistantSidebarHistoryAction.document === docNonce ? { historyWakeDiagnostic: historyWakeDiagnostic(world.__equinoxAssistantSidebarHistoryAction) } : {}), ...(diagnostic ? { diagnostic } : {}), ...(project ? { projectPage: { id: project.item.id, title: project.item.title } } : {}) } };
     };
     const safeSidebarButton = (node, hoverAction = false) => node.isConnected && (controlShown(node) || hoverAction && semanticControlShown(node, true) && node.getBoundingClientRect().width >= 2 && node.getBoundingClientRect().height >= 2) && enabled(node) && !node.form &&
         !["submit", "reset"].includes((node.getAttribute("type") ?? "").toLowerCase()) && !node.closest('a,area,[href],[role="link"]') &&

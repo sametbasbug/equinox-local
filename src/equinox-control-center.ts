@@ -54,7 +54,7 @@ type AssistantProjectTab={id:"project-tab:chats"|"project-tab:sources";label:str
 type AssistantProjectPage={id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:AssistantProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}};
 type AssistantWorkspaceItem={id:"scheduled"|"space"|"plugins"|"images"|"more"|"temporary"|"new-project"|"new-space"|"mode-chat"|"mode-work";label:string;kind:"navigation"|"menu"|"create"|"toggle"|"mode";enabled:false;selected?:boolean};
 type AssistantWorkspaceCatalog={items:AssistantWorkspaceItem[]};
-type AssistantSidebar={workspace?:AssistantWorkspaceCatalog;groups:AssistantSidebarGroup[];partial:boolean;projectCreateAvailable?:true;diagnostic?:string;historyDiagnostic?:string;historyWakeDiagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
+type AssistantSidebar={workspace?:AssistantWorkspaceCatalog;workspaceDiagnostic?:string;groups:AssistantSidebarGroup[];partial:boolean;projectCreateAvailable?:true;diagnostic?:string;historyDiagnostic?:string;historyWakeDiagnostic?:string;projectPage?:AssistantProjectPage;pagination?:{state:"available"|"at-end"|"limit"}};
 type AssistantProjectCreateEditor={token:string;label:"Project name";value:string;maxLength:number;memory:"Default memory"};
 type AssistantProjectCreateReceipt=AssistantProviderReceipt&{editor?:AssistantProjectCreateEditor;pending?:boolean;menuClosed?:boolean;project?:{id:string;route:string}};
 type AssistantProjectCreateRequest={tabId:string;route:string;operation:"open"|"save"|"cancel"|"recover";token?:string;text?:string};
@@ -1049,6 +1049,9 @@ let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string;notice?
 function sidebarSafeDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=180&&/^project-gate nav=\d{1,3} out=\d{1,3}\/\d{1,3}\/\d{1,3} markers=\d{1,3}\/\d{1,3}\/\d{1,3} reject=\d{1,3}(?:\/\d{1,3}){10} ok=\d{1,3}$/u.test(value)?value:"";
 }
+function sidebarSafeWorkspaceDiagnostic(value:unknown){
+  return typeof value==="string"&&value.length<=260&&/^workspace-gate sidebar=\d{1,3}\/[01] roots=\d{1,3}(?:\/\d{1,3}){3} primary=\d{1,3}(?:\/\d{1,3}){4} dest=\d{1,3}(?:\/\d{1,3}){3} project=\d{1,3}\/\d{1,3}\/[01] header=\d{1,3}\/\d{1,3}\/[01]\/[01]\/\d{1,3} admitted=[01](?:\/[01]){9}$/u.test(value)?value:"";
+}
 function sidebarSafeHistoryWake(value:unknown){
   return typeof value==="string"&&value.length<=120&&/^history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)$/u.test(value)?value:"";
 }
@@ -1995,7 +1998,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
   const note=refusal?refusal.notice??"Conversation actions could not be opened. Try again after the sidebar refreshes.":historyNotice||(!pendingHistory?.outcome&&pendingHistory?"Loading more conversations…":"")||(projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?(current?.status==="provider"?"The conversation list is currently unavailable in Assistant.":"Loading conversations…"):search&&!shownRows?"No matching displayed chats.":(snapshot.sidebar?.partial||diagnostic)?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"");
   $("assistant-native-history-note").hidden=!note;setText("assistant-native-history-note",note);
   const projectDiagnostic=assistantSelectedTab?assistantProjectDiagnostics.get(assistantSelectedTab):undefined;
-  const diagnosticParts=[diagnostic,historyDiagnostic,historyWake,refusal?.reason,projectDiagnostic?.code,projectDiagnostic?.detail,verifiedProjectReason(current?.eligibilityReason)||verifiedProjectReason(current?.reason),!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
+  const diagnosticParts=[diagnostic,historyDiagnostic,historyWake,sidebarSafeWorkspaceDiagnostic(snapshot?.sidebar?.workspaceDiagnostic),refusal?.reason,projectDiagnostic?.code,projectDiagnostic?.detail,verifiedProjectReason(current?.eligibilityReason)||verifiedProjectReason(current?.reason),!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
   const details=$("assistant-native-sidebar-diagnostic");
   details.hidden=diagnosticParts.length===0;
   details.textContent=diagnosticParts.length?localizeUiText("Sidebar diagnostic")+": "+diagnosticParts.join("; "):"";

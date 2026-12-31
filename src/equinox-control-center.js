@@ -1021,6 +1021,9 @@ let assistantSidebarRowRefusal = null;
 function sidebarSafeDiagnostic(value) {
     return typeof value === "string" && value.length <= 180 && /^project-gate nav=\d{1,3} out=\d{1,3}\/\d{1,3}\/\d{1,3} markers=\d{1,3}\/\d{1,3}\/\d{1,3} reject=\d{1,3}(?:\/\d{1,3}){10} ok=\d{1,3}$/u.test(value) ? value : "";
 }
+function sidebarSafeWorkspaceDiagnostic(value) {
+    return typeof value === "string" && value.length <= 260 && /^workspace-gate sidebar=\d{1,3}\/[01] roots=\d{1,3}(?:\/\d{1,3}){3} primary=\d{1,3}(?:\/\d{1,3}){4} dest=\d{1,3}(?:\/\d{1,3}){3} project=\d{1,3}\/\d{1,3}\/[01] header=\d{1,3}\/\d{1,3}\/[01]\/[01]\/\d{1,3} admitted=[01](?:\/[01]){9}$/u.test(value) ? value : "";
+}
 function sidebarSafeHistoryWake(value) {
     return typeof value === "string" && value.length <= 120 && /^history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)$/u.test(value) ? value : "";
 }
@@ -2576,7 +2579,7 @@ function renderAssistantSidebar(snapshot) {
     $("assistant-native-history-note").hidden = !note;
     setText("assistant-native-history-note", note);
     const projectDiagnostic = assistantSelectedTab ? assistantProjectDiagnostics.get(assistantSelectedTab) : undefined;
-    const diagnosticParts = [diagnostic, historyDiagnostic, historyWake, refusal?.reason, projectDiagnostic?.code, projectDiagnostic?.detail, verifiedProjectReason(current?.eligibilityReason) || verifiedProjectReason(current?.reason), !snapshot && current?.status === "provider" ? sidebarSafeProjectionReason(current.eligibilityReason) || sidebarSafeProjectionReason(current.reason) : ""].filter(Boolean);
+    const diagnosticParts = [diagnostic, historyDiagnostic, historyWake, sidebarSafeWorkspaceDiagnostic(snapshot?.sidebar?.workspaceDiagnostic), refusal?.reason, projectDiagnostic?.code, projectDiagnostic?.detail, verifiedProjectReason(current?.eligibilityReason) || verifiedProjectReason(current?.reason), !snapshot && current?.status === "provider" ? sidebarSafeProjectionReason(current.eligibilityReason) || sidebarSafeProjectionReason(current.reason) : ""].filter(Boolean);
     const details = $("assistant-native-sidebar-diagnostic");
     details.hidden = diagnosticParts.length === 0;
     details.textContent = diagnosticParts.length ? localizeUiText("Sidebar diagnostic") + ": " + diagnosticParts.join("; ") : "";
