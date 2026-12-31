@@ -361,8 +361,15 @@ function providerOperation(input) {
                         if (admittedSend && user) {
                             const bubbles = boundedShown(user, '.bg-user-message.text-user-message,[data-user-message-bubble]', 8);
                             const bodies = bubbles?.filter(node => !bubbles.some(other => other !== node && other.contains(node))) ?? [];
-                            if (bodies.length === 1 && exactText(bodies[0]) === admission.expectedText)
-                                matchedPrompt = true;
+                            if (bodies.length === 1 && typeof admission.expectedText === "string") {
+                                const rendered = exactText(bodies[0]);
+                                // Only the actual tool label attested at the one send click
+                                // may explain this exact provider-rendered message prefix.
+                                // No inferred label, arbitrary prefix removal or whitespace normalization.
+                                if (rendered === admission.expectedText || admission.expectedToolLabel &&
+                                    rendered === admission.expectedToolLabel + "\n " + admission.expectedText)
+                                    matchedPrompt = true;
+                            }
                         }
                     }
                     // The full-navigation PerformanceNavigationTiming entry proves
@@ -2566,7 +2573,7 @@ function providerOperation(input) {
             result.latestText = null;
         result.observation = { status, route, identity: layoutApproval ? null : identity, lastUser: layoutApproval ? null : lastUser, title: (document.title || "ChatGPT").trim().slice(0, 200), working,
             canSend: status === "ready" && !working && (!result.knownHint || Boolean(result.ownedHint)) && Boolean(result.send || buttons.filter(button => button.matches('[data-composer-body] button.bg-composer-primary') && voiceLabel.test(label(button))).length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
-            messages, conversations: availableConversations, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(result.knownHint ? { toolLabel: result.knownHint.label, toolOwned: Boolean(result.ownedHint) } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(activeInteractive ? { reason: "active-interactive" } : dirty ? { reason: "provider-draft" } : complex ? { reason: "rich-content" } : {}) };
+            messages, conversations: availableConversations, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(result.knownHint ? { toolLabel: result.knownHint.label, toolMode: result.knownHint.mode, toolOwned: Boolean(result.ownedHint) } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(activeInteractive ? { reason: "active-interactive" } : dirty ? { reason: "provider-draft" } : complex ? { reason: "rich-content" } : {}) };
         return result;
     }
     const project = (state) => ({ observation: state.observation, latestText: state.latestText, draft: state.draft || state.attachment, documentNonce: docNonce });
@@ -2594,15 +2601,18 @@ function providerOperation(input) {
             return stage("waiting");
         if (Date.now() >= input.expiresAt || routeOf(location.href) !== before.route)
             return receipt("uncertain", "operation-expired");
+        // A known owned marker can only attest its label after exact insertion
+        // AND the current composer/marker/text and send control were revalidated.
+        const clickedToolLabel = initial.ownedHint && insertion?.owner === initial.ownedHint ? initial.ownedHint.label : undefined;
         if (before.route === "https://chatgpt.com/" && before.lastUser === null) {
             const roots = boundedShown(document, '[data-chatgpt-conversation-selection-target]', 8);
             const alias = roots?.length === 1 ? roots[0].getAttribute("data-chatgpt-conversation-selection-target") : null;
             world.__equinoxAssistantAliasAdmission = { document: docNonce, expiresAt: Date.now() + 15000, expectedText: action.text,
-                ...(alias?.startsWith("local-chatgpt:") ? { alias } : {}) };
+                ...(clickedToolLabel ? { expectedToolLabel: clickedToolLabel } : {}), ...(alias?.startsWith("local-chatgpt:") ? { alias } : {}) };
         }
         delete world.__equinoxAssistantHintInsertion;
         initial.send.click(); // Exactly one dispatch. Never retry an ambiguous click.
-        return stage("clicked");
+        return { ...stage("clicked"), ...(clickedToolLabel ? { clickedToolLabel } : {}) };
     }
     if (before.status !== "ready")
         return receipt("refused", "provider-changed");
@@ -2945,6 +2955,7 @@ export function createAssistantProviderAdapter(contents) {
         admitted = null;
         cached = null;
         capture = null;
+        let clickedToolLabel;
         const dispatch = (phase, expiresAt = Date.now() + WAIT_MS) => evaluate({
             nonce: randomUUID(), expected: previous.identity, action: request, expiresAt, ...(phase ? { phase } : {})
         });
@@ -2968,6 +2979,8 @@ export function createAssistantProviderAdapter(contents) {
                     const attempt = await dispatch("click", Math.min(deadline, Date.now() + WAIT_MS));
                     if (attempt?.stage === "clicked") {
                         clicked = true;
+                        if (typeof attempt.clickedToolLabel === "string" && /^(?:Web search|Web araması|Create image|Görsel oluştur)$/iu.test(attempt.clickedToolLabel))
+                            clickedToolLabel = attempt.clickedToolLabel;
                         break;
                     }
                     if (attempt?.receipt)
@@ -3009,7 +3022,8 @@ export function createAssistantProviderAdapter(contents) {
                         if (!expectedRoute && next.route !== previous.route)
                             return { outcome: "uncertain", reason: "provider-changed" };
                         const sameUserIdentityKind = previous.lastUser === null || Boolean(next.lastUser && next.lastUser.startsWith("turn:") === previous.lastUser.startsWith("turn:"));
-                        if (expectedRoute && sameUserIdentityKind && Boolean(next.lastUser) && next.lastUser !== previous.lastUser && check.latestText === request.text && check.draft === false)
+                        const exactSubmittedText = check.latestText === request.text || Boolean(clickedToolLabel && check.latestText === clickedToolLabel + "\n " + request.text);
+                        if (expectedRoute && sameUserIdentityKind && Boolean(next.lastUser) && next.lastUser !== previous.lastUser && exactSubmittedText && check.draft === false)
                             return { outcome: "confirmed" };
                     }
                 }
