@@ -11,7 +11,7 @@ function canonicalRoute(value) {
         if (url.origin !== "https://chatgpt.com" || url.username || url.password || url.search || url.hash)
             return null;
         return url.pathname === "/" ? url.origin + "/" :
-            /^\/c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(url.pathname) ? url.origin + url.pathname.replace(/\/$/u, "") : null;
+            /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(url.pathname) ? url.origin + url.pathname.replace(/\/$/u, "") : null;
     }
     catch {
         return null;
@@ -29,7 +29,7 @@ function providerOperation(input) {
                 return null;
             if (u.pathname === "/")
                 return u.origin + "/";
-            return /^\/c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+            return /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
         }
         catch {
             return null;
@@ -40,9 +40,12 @@ function providerOperation(input) {
         return /^[A-Za-z0-9_:-]{1,200}$/u.test(id) ? id : null;
     };
     const visible = (node) => {
-        if (!node.isConnected || node.closest('[hidden],[inert],[aria-hidden="true"]'))
+        if (!node.isConnected || node.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))
             return false;
         const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
+        if (style.display === "contents" && style.visibility === "visible") {
+            return Array.from(node.children).some(child => { const bounds = child.getBoundingClientRect(); return bounds.width > 0 && bounds.height > 0 && getComputedStyle(child).visibility === "visible"; });
+        }
         return rect.width > 0 && rect.height > 0 && style.visibility === "visible" && style.display !== "none";
     };
     const all = (root, selector) => Array.from(root.querySelectorAll(selector));
@@ -66,9 +69,10 @@ function providerOperation(input) {
             return null;
         let visited = 0, failed = false, total = 0;
         const blocks = [];
+        const evidence = [];
         const inlineTags = new Set(["SPAN", "STRONG", "B", "EM", "I", "CODE", "KBD", "DEL", "S", "SUB", "SUP", "MARK", "BR"]);
         const copyButton = (element) => element.tagName === "BUTTON" &&
-            /^(?:Copy code|Kodu kopyala|Copy|Kopyala)$/iu.test(label(element)) && Boolean(element.closest("pre"));
+            /^(?:Copy code|Kodu kopyala|Copy|Kopyala)$/iu.test(label(element)) && Boolean(element.closest('pre,[data-code-block="true"]'));
         const within = (depth) => { if (++visited > 2000 || depth > 24) {
             failed = true;
             return false;
@@ -78,7 +82,13 @@ function providerOperation(input) {
                 return "";
             if (node.nodeType === Node.TEXT_NODE)
                 return node.nodeValue || "";
-            if (!(node instanceof Element) || !visible(node))
+            if (!(node instanceof Element))
+                return "";
+            if (literal) {
+                if (node.closest('[hidden],[aria-hidden="true"],.sr-only') || getComputedStyle(node).visibility !== "visible" || getComputedStyle(node).display === "none")
+                    return "";
+            }
+            else if (!visible(node))
                 return "";
             if (node.tagName === "BR")
                 return "\n";
@@ -92,15 +102,17 @@ function providerOperation(input) {
             }
             return Array.from(node.childNodes).map(child => inline(child, depth + 1, literal)).join("");
         };
-        const add = (block) => {
+        const add = (block, observed) => {
             const size = block.text?.length ?? block.items?.reduce((n, item) => n + item.length, 0) ?? block.rows?.reduce((n, row) => n + row.reduce((m, cell) => m + cell.length, 0), 0) ?? 0;
             total += size;
             if (total > 12000 || blocks.length >= 160) {
                 failed = true;
                 return;
             }
-            if (size > 0)
+            if (size > 0) {
                 blocks.push(block);
+                evidence.push(observed ?? block.text ?? block.items?.join("\n") ?? block.rows?.map(row => row.join("\t")).join("\n") ?? "");
+            }
         };
         // Normalize only layout-generated whitespace for completeness proof.
         // Code itself retains exact text content in its typed block.
@@ -139,15 +151,14 @@ function providerOperation(input) {
                     const text = Array.from(node.childNodes).map(child => inline(child, depth + 1)).join("").trim();
                     add(tag === "P" ? { kind: "paragraph", text } : { kind: "heading", level: Number(tag.slice(1)), text });
                 }
-                else if (tag === "PRE") {
-                    const code = shown(node, "code");
+                else if (tag === "PRE" || node.matches('[data-code-block="true"]')) {
+                    const pre = tag === "PRE" ? [node] : shown(node, "pre");
+                    const code = pre.length === 1 ? shown(pre[0], "code") : [];
                     if (code.length !== 1) {
                         failed = true;
                         return;
                     }
                     const selected = code[0];
-                    // Syntax highlight spans are presentation only; their complete
-                    // visible text must equal the actual code text exactly.
                     const text = selected.textContent || "";
                     const projected = Array.from(selected.childNodes).map(child => inline(child, depth + 1, true)).join("");
                     if (text !== projected) {
@@ -159,13 +170,42 @@ function providerOperation(input) {
                         failed = true;
                         return;
                     }
-                    // A pre may include a language label/copy toolbar. Refuse unknown
-                    // text rather than silently discarding it; only code alone is mapped.
-                    if (norm(textOf(node)) !== norm(text)) {
+                    const lang = (selected.getAttribute("data-language") || pre[0].getAttribute("data-language") ||
+                        Array.from(selected.classList).find(name => /^language-[a-z0-9+#._-]{1,40}$/iu.test(name))?.slice(9) || "").trim();
+                    // Recognize a language label only from the provider's rendered code
+                    // metadata and require all other visible text to be the actual code
+                    // or the exact ordinary Copy code control. No arbitrary toolbar.
+                    const outsideText = (element) => {
+                        if (element === selected || copyButton(element))
+                            return "";
+                        if (element !== node && (!["DIV", "SPAN", "PRE"].includes(element.tagName) || element.hasAttribute("aria-haspopup") || element.hasAttribute("role")))
+                            return null;
+                        let value = "";
+                        for (const child of element.childNodes) {
+                            if (child.nodeType === Node.TEXT_NODE)
+                                value += child.nodeValue || "";
+                            else if (child instanceof Element && visible(child)) {
+                                const part = outsideText(child);
+                                if (part === null)
+                                    return null;
+                                value += part;
+                            }
+                        }
+                        return value;
+                    };
+                    const toolbar = outsideText(node);
+                    if (toolbar === null || (norm(toolbar) && (!lang || norm(toolbar).toLowerCase() !== norm(lang).toLowerCase()))) {
                         failed = true;
                         return;
                     }
-                    add({ kind: "code", text });
+                    const visibleCopy = shown(node, "button").filter(copyButton).map(button => textOf(button)).join("");
+                    const observed = textOf(node);
+                    const candidates = [norm(toolbar + visibleCopy + text), norm(toolbar + text + visibleCopy), norm(visibleCopy + toolbar + text)];
+                    if (!candidates.includes(norm(observed))) {
+                        failed = true;
+                        return;
+                    }
+                    add({ kind: "code", text }, observed);
                 }
                 else if (tag === "BLOCKQUOTE") {
                     const text = Array.from(node.childNodes).map(child => inline(child, depth + 1)).join("").trim();
@@ -212,7 +252,7 @@ function providerOperation(input) {
             flush();
         };
         walk(root, 0);
-        const projected = blocks.map(b => b.text ?? b.items?.join("\n") ?? b.rows?.map(row => row.join("\t")).join("\n") ?? "").join("\n");
+        const projected = evidence.join("\n");
         if (failed || norm(projected) !== norm(textOf(root)))
             return null;
         return blocks;
@@ -284,7 +324,7 @@ function providerOperation(input) {
             return fallback("send-ambiguous");
         const messages = [];
         const seen = new Set();
-        let remaining = 96000, complex = false, ambiguous = false, lastUser = null, lastTurn = null;
+        let remaining = 96000, complex = false, ambiguous = false, bounded = false, lastUser = null, lastTurn = null;
         const push = (role, id, unit, content) => {
             if (!id || !content || seen.has(id + ":" + role)) {
                 ambiguous = true;
@@ -310,6 +350,7 @@ function providerOperation(input) {
                 return;
             }
             complex ||= isComplex || truncated;
+            bounded ||= truncated;
             messages.push({ id: messageId, role, text, complex: isComplex || truncated, ...(blocks && !truncated && role === "assistant" ? { blocks } : {}) });
             if (role === "user") {
                 lastUser = messageId;
@@ -348,7 +389,7 @@ function providerOperation(input) {
                 push("user", userId, userUnit, userBody);
                 if (assistant.length) {
                     const unit = assistant[0];
-                    const candidates = shown(unit, '[data-markdown-text-style="assistant-message"],.markdown');
+                    const candidates = shown(unit, '[data-markdown-text-style="assistant-message"],.markdown,[data-response-body] [class*="MarkdownRoot"]');
                     const bodies = candidates.filter(body => !candidates.some(other => other !== body && other.contains(body)));
                     const assistantId = idOf(unit.getAttribute("data-chatgpt-search-message-ids")) ?? turnKey;
                     if (bodies.length === 1)
@@ -378,7 +419,7 @@ function providerOperation(input) {
             for (const unit of legacy) {
                 const role = unit.getAttribute("data-message-author-role") === "user" ? "user" : "assistant";
                 const id = idOf(unit.getAttribute("data-message-id"));
-                const bodies = shown(unit, role === "user" ? '.bg-user-message.text-user-message,[data-user-message-bubble],.whitespace-pre-wrap' : '[data-markdown-text-style="assistant-message"],.markdown');
+                const bodies = shown(unit, role === "user" ? '.bg-user-message.text-user-message,[data-user-message-bubble],.whitespace-pre-wrap' : '[data-markdown-text-style="assistant-message"],.markdown,[data-response-body] [class*="MarkdownRoot"]');
                 const outer = bodies.filter(body => !bodies.some(other => other !== body && other.contains(body)));
                 push(role, id, unit, outer.length === 1 ? outer[0] : null);
                 if (role === "user")
@@ -386,6 +427,8 @@ function providerOperation(input) {
             }
         }
         const home = route === "https://chatgpt.com/";
+        if (bounded)
+            return fallback("history-bounded");
         if (ambiguous || (!home && !lastUser) || (home && (messages.length || modern.length)) ||
             messages.some((m, i) => m.role !== (i % 2 === 0 ? "user" : "assistant")))
             return fallback("history-unavailable");
@@ -400,7 +443,7 @@ function providerOperation(input) {
             const target = routeOf(link.href);
             if (!target || target === "https://chatgpt.com/" || link.target && link.target !== "_self" || link.hasAttribute("download"))
                 continue;
-            const id = new URL(target).pathname.slice(3);
+            const id = new URL(target).pathname;
             if (result.links.has(id)) {
                 duplicates.add(id);
                 continue;
@@ -418,10 +461,20 @@ function providerOperation(input) {
         const availableConversations = conversations.filter(c => result.links.has(c.id));
         const identity = JSON.stringify([docNonce, route, lastTurn, lastUser, messages.at(-1)?.id ?? null, working]);
         const dirty = result.draft || result.attachment;
-        const status = complex || dirty ? "provider" : "ready";
+        const lastUnits = messages.slice(messages.findLastIndex(message => message.role === "user"));
+        const activeComplex = working && lastUnits.some(message => message.complex);
+        const currentTurn = modern.at(-1) ?? shown(document, '[data-message-author-role="assistant"][data-message-id]').at(-1);
+        // Unknown genuine controls within the latest turn may still await human
+        // consent even when no Stop button is shown. Old observed rich messages
+        // are only placeholders; they do not prevent a new native conversation.
+        const unresolved = Boolean(currentTurn && (shown(currentTurn, 'iframe,input:not([type="hidden"]),select,textarea,[role="dialog"],[role="alertdialog"],[data-testid*="approval"]')
+            .some(node => !node.closest(".eq-run-host")) ||
+            shown(currentTurn, 'button').some(button => /^(?:Approve|Allow|Deny|Reject|Confirm|Authorize|Onayla|İzin ver|Reddet|Yetkilendir)$/iu.test(label(button)))));
+        const activeInteractive = activeComplex || unresolved;
+        const status = dirty || activeInteractive ? "provider" : "ready";
         result.observation = { status, route, identity, lastUser, title: (document.title || "ChatGPT").trim().slice(0, 200), working,
             canSend: status === "ready" && !working && Boolean(result.send || shown(form, '[data-composer-body] button.bg-composer-primary').length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
-            messages, conversations: availableConversations, ...(complex ? { reason: "rich-content" } : dirty ? { reason: "provider-draft" } : {}) };
+            messages, conversations: availableConversations, ...(dirty ? { reason: "provider-draft" } : activeInteractive ? { reason: "active-interactive" } : complex ? { reason: "rich-content" } : {}) };
         return result;
     }
     const project = (state) => ({ observation: state.observation, latestText: state.latestText, draft: state.draft || state.attachment });
@@ -454,7 +507,7 @@ function providerOperation(input) {
         if (before.working || initial.draft || initial.attachment)
             return receipt("refused", "provider-busy");
         const link = initial.links.get(action.id);
-        if (!link || !visible(link) || routeOf(link.href) !== "https://chatgpt.com/c/" + action.id)
+        if (!link || !visible(link) || routeOf(link.href) !== "https://chatgpt.com" + action.id)
             return receipt("refused", "conversation-unavailable");
         if (before.route === routeOf(link.href))
             return receipt("confirmed");
@@ -623,17 +676,17 @@ export function createAssistantProviderAdapter(contents) {
                 const next = check?.observation;
                 if (next) {
                     if (request.kind === "open") {
-                        if (next.route === "https://chatgpt.com/c/" + request.id && next.identity)
+                        if (next.route === "https://chatgpt.com" + request.id && next.identity)
                             return { outcome: "confirmed" };
                     }
                     else if (request.kind === "stop") {
                         if (next.route !== previous.route || next.lastUser !== previous.lastUser)
                             return { outcome: "uncertain", reason: "provider-changed" };
-                        if (!next.working && (next.status === "ready" || next.reason === "rich-content"))
+                        if (!next.working && (next.status === "ready" || next.reason === "active-interactive"))
                             return { outcome: "confirmed" };
                     }
                     else {
-                        const expectedRoute = previous.route === "https://chatgpt.com/" ? Boolean(next.route?.startsWith("https://chatgpt.com/c/")) : next.route === previous.route;
+                        const expectedRoute = previous.route === "https://chatgpt.com/" ? Boolean(next.route && /^https:\/\/chatgpt\.com\/c\//u.test(next.route)) : next.route === previous.route;
                         if (!expectedRoute && next.route !== previous.route)
                             return { outcome: "uncertain", reason: "provider-changed" };
                         if (expectedRoute && Boolean(next.lastUser) && next.lastUser !== previous.lastUser && check.latestText === request.text && check.draft === false)
