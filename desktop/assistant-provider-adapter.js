@@ -12,7 +12,9 @@ function canonicalRoute(value) {
         if (url.origin !== "https://chatgpt.com" || url.username || url.password || url.search || url.hash)
             return null;
         return url.pathname === "/" ? url.origin + "/" :
-            /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(url.pathname) ? url.origin + url.pathname.replace(/\/$/u, "") : null;
+            (/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(url.pathname) ||
+                /^\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project\/?$/u.test(url.pathname)) ?
+                url.origin + url.pathname.replace(/\/$/u, "") : null;
     }
     catch {
         return null;
@@ -36,6 +38,19 @@ function providerOperation(input) {
             return null;
         }
     };
+    const projectRouteOf = (value) => {
+        try {
+            const u = new URL(value);
+            if (u.origin !== "https://chatgpt.com" || u.username || u.password || u.hash || u.search)
+                return null;
+            return /^\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+        }
+        catch {
+            return null;
+        }
+    };
+    const navigationRouteOf = (value) => routeOf(value) ?? projectRouteOf(value);
+    const projectIdOf = (value) => /^\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/(?:project|c\/)/u.exec(new URL(value).pathname)?.[1] ?? null;
     const idOf = (value) => {
         const id = value?.trim() ?? "";
         return /^[A-Za-z0-9_:-]{1,200}$/u.test(id) ? id : null;
@@ -899,7 +914,7 @@ function providerOperation(input) {
         return { blocks: reason ? [] : blocks, providerControls, plainSafe: !partial && nonInteractive && (!reason || provePlain()),
             ...(partial ? { partial: true } : {}), ...(reason || omission ? { reason: reason ?? omission } : {}) };
     };
-    const originRoute = routeOf(location.href);
+    const originRoute = navigationRouteOf(location.href);
     if (location.origin !== "https://chatgpt.com" || !originRoute)
         return { observation: base("provider", "provider-route") };
     // A nonce lives only in the isolated document. Reload replaces the world,
@@ -999,6 +1014,472 @@ function providerOperation(input) {
         const withoutNewlines = (value) => value.replace(/\r?\n/gu, "");
         return plain !== null && visibleMatches && ["", " ", "\n"].some(sep => withoutNewlines(plain) === withoutNewlines(baselinePlain + sep + text));
     };
+    // Sidebar rows are the visible provider catalogue, not the whole account
+    // history. Group/project identities come only from exact rendered anchors
+    // and their bounded structural owner; no guessed destinations or titles.
+    const sidebarProjection = (sidebar) => {
+        const links = new Map(), conversations = [];
+        const projectOwners = new Map(), ambiguousProjects = new Set(), groups = [];
+        const groupOwners = new Map();
+        const physicalProjects = [], order = new Map();
+        let partial = false;
+        const clean = (value, limit = 200) => { const text = value.replace(/\s+/gu, " ").trim(); return text && text.length <= limit && !/[\u0000-\u001f\u007f]/u.test(text) ? text : ""; };
+        const category = (name) => {
+            if (/^(?:Pinned|Pinned chats|Sabitlenenler|Sabitlenmiş sohbetler|Sabitlenen sohbetler)$/iu.test(name))
+                return "pinned";
+            if (/^(?:Recent|Recents|Recent chats|Chats|Your chats|Yakın zamanlılar|Son sohbetler|Sohbetler|Sohbetleriniz)$/iu.test(name))
+                return "recent";
+            if (/^(?:Projects|Projeler)$/iu.test(name))
+                return "projects";
+            return "other";
+        };
+        const titleOf = (link) => {
+            const named = boundedShown(link, '[data-conversation-title],[data-testid="conversation-title"]', 12);
+            if (named?.length === 1) {
+                const value = clean(textOf(named[0]));
+                if (value)
+                    return value;
+            }
+            return clean(textOf(link)) || clean(link.getAttribute("aria-label") ?? "");
+        };
+        const historyNavs = shown(sidebar, 'nav[aria-label]').filter(node => /^(?:Chat history|Conversation history|Sohbet geçmişi)$/iu.test(node.getAttribute("aria-label") ?? ""));
+        if (historyNavs.length > 1)
+            return { links, conversations, projectOwners, groupOwners, sidebar: { groups, partial: true } };
+        const nav = historyNavs[0] ?? sidebar;
+        const sections = [];
+        if (historyNavs.length === 1) {
+            const headings = boundedShown(nav, 'h2', 48);
+            if (!headings)
+                partial = true;
+            else
+                for (const heading of headings) {
+                    const name = clean(textOf(heading), 100), kind = category(name);
+                    if (kind === "other")
+                        continue;
+                    const button = heading.closest('button[aria-expanded]') ?? (shown(heading, 'button[aria-expanded]').length === 1 ? shown(heading, 'button[aria-expanded]')[0] : null);
+                    if (!(button instanceof HTMLButtonElement) || !["true", "false"].includes(button.getAttribute("aria-expanded") ?? "")) {
+                        partial = true;
+                        continue;
+                    }
+                    // Actual provider owns a heading/button and a sibling aria-hidden
+                    // section content inside one flex wrapper. Never walk across
+                    // another named section or infer a group from row order alone.
+                    let content = null;
+                    for (let owner = heading.parentElement, depth = 0; owner && owner !== nav && depth < 6; owner = owner.parentElement, depth++) {
+                        if (headings.filter(candidate => owner.contains(candidate) && category(clean(textOf(candidate), 100)) !== "other").length !== 1)
+                            break;
+                        const headingChild = Array.from(owner.children).find(child => child === heading || child.contains(heading));
+                        const candidates = Array.from(owner.children).filter(child => child !== headingChild && child.matches('div[aria-hidden]'));
+                        if (candidates.length === 1) {
+                            content = candidates[0];
+                            break;
+                        }
+                        if (candidates.length > 1)
+                            break;
+                    }
+                    if (!content || content.getAttribute("aria-hidden") !== (button.getAttribute("aria-expanded") === "true" ? "false" : "true") ||
+                        sections.some(section => section.group.kind === kind)) {
+                        partial = true;
+                        continue;
+                    }
+                    const group = { id: kind, kind, label: name, items: [], expanded: button.getAttribute("aria-expanded") === "true" };
+                    groups.push(group);
+                    sections.push({ content, heading, group });
+                    const exactLabelledBy = (node) => {
+                        if (!node.hasAttribute("aria-labelledby"))
+                            return true;
+                        const ids = (node.getAttribute("aria-labelledby") ?? "").trim().split(/\s+/u).filter(Boolean);
+                        if (!ids.length || new Set(ids).size !== ids.length)
+                            return false;
+                        const labels = ids.map(id => {
+                            const nodes = document.querySelectorAll('#' + CSS.escape(id));
+                            return nodes.length === 1 && visible(nodes[0]) ? clean(textOf(nodes[0]), 100) : "";
+                        });
+                        return labels.every(Boolean) && labels.join(" ") === name;
+                    };
+                    if (headings.filter(candidate => category(clean(textOf(candidate), 100)) === kind).length === 1 && clean(textOf(button), 100) === name &&
+                        [button.getAttribute("aria-label"), button.getAttribute("title")].filter(value => Boolean(value?.trim())).every(value => clean(value, 100) === name) &&
+                        exactLabelledBy(button) && exactLabelledBy(heading) && exactLabelledBy(content))
+                        groupOwners.set("group:" + kind, { heading, content, button, item: group });
+                    else
+                        group.actionable = false;
+                }
+        }
+        else
+            partial = true;
+        const sectionFor = (node) => sections.filter(section => section.content.contains(node)).length === 1 ? sections.find(section => section.content.contains(node)) : undefined;
+        const fallbackGroup = () => { let group = groups.find(item => item.id === "other"); if (!group) {
+            group = { id: "other", kind: "other", label: "Chats", items: [] };
+            groups.push(group);
+        } return group; };
+        const projectId = (value) => /^g-p-[a-f0-9]{32}$/u.test(value ?? "") ? value : null;
+        const projectOuters = boundedShown(nav, '[data-sidebar-project-container-id][data-sidebar-project-kind]', 96);
+        if (!projectOuters)
+            partial = true;
+        else
+            for (const outer of projectOuters) {
+                const section = sectionFor(outer);
+                if (!section || !["pinned", "projects"].includes(section.group.kind)) {
+                    partial = true;
+                    continue;
+                }
+                const rows = boundedShown(outer, '[role="group"][data-app-action-sidebar-project-row][data-app-action-sidebar-project-id][data-app-action-sidebar-project-label][data-sidebar-project-expandable]', 4);
+                if (rows?.length !== 1) {
+                    partial = true;
+                    continue;
+                }
+                const row = rows[0], id = projectId(row.getAttribute("data-app-action-sidebar-project-id"));
+                if (!id || outer.getAttribute("data-sidebar-project-container-id") !== "project:" + id || outer.getAttribute("data-sidebar-project-kind") !== "local") {
+                    partial = true;
+                    continue;
+                }
+                const buttons = boundedShown(row, 'button[data-interactive-row-button][data-sidebar-row-label][aria-expanded][aria-label]', 4);
+                if (buttons?.length !== 1 || !(buttons[0] instanceof HTMLButtonElement)) {
+                    partial = true;
+                    continue;
+                }
+                const button = buttons[0], title = clean(row.getAttribute("data-app-action-sidebar-project-label") ?? ""), expanded = button.getAttribute("aria-expanded");
+                const visibleTitle = clean(textOf(button)), ariaTitle = clean(button.getAttribute("aria-label") ?? "");
+                const labelEvidence = [button.getAttribute("data-sidebar-row-label"), row.getAttribute("aria-label")]
+                    .filter(value => Boolean(value?.trim())).map(value => clean(value));
+                if (!title || visibleTitle !== title || ariaTitle !== title || !labelEvidence.every(value => value === title) || !["true", "false"].includes(expanded ?? "")) {
+                    partial = true;
+                    continue;
+                }
+                const canonical = id, opaque = "project:" + canonical;
+                const item = { id: opaque, title, kind: "project", projectId: canonical, active: Boolean(projectRouteOf(originRoute) && projectIdOf(originRoute) === canonical), expanded: expanded === "true" };
+                const overflows = boundedShown(row, 'button[aria-haspopup="menu"]', 4), overflow = overflows?.length === 1 && overflows[0] instanceof HTMLButtonElement && overflows[0] !== button ? overflows[0] : null;
+                const owner = { outer, row, button, overflow, item };
+                if (ambiguousProjects.has(opaque) || projectOwners.has(opaque)) {
+                    const previous = projectOwners.get(opaque);
+                    if (previous)
+                        previous.item.actionable = false;
+                    item.actionable = false;
+                    projectOwners.delete(opaque);
+                    ambiguousProjects.add(opaque);
+                    partial = true;
+                }
+                else
+                    projectOwners.set(opaque, owner);
+                physicalProjects.push(owner);
+                order.set(item, outer);
+                section.group.items.push(item);
+            }
+        const anchors = boundedShown(nav, 'a[href]', 240);
+        if (!anchors)
+            partial = true;
+        else
+            for (const node of anchors) {
+                if (!(node instanceof HTMLAnchorElement) || node.target && node.target !== "_self" || node.hasAttribute("download"))
+                    continue;
+                const route = routeOf(node.href);
+                if (!route || route === "https://chatgpt.com/")
+                    continue;
+                // The current provider uses explicit interactive row anchors. Older
+                // signed layouts without the exact history nav preserve their
+                // previously admitted visible chat links as unclassified.
+                if (historyNavs.length === 1 && !node.matches('a[data-interactive-row-link]'))
+                    continue;
+                const title = titleOf(node);
+                if (!title) {
+                    partial = true;
+                    continue;
+                }
+                const id = new URL(route).pathname, pid = projectIdOf(route);
+                const item = { id, title, kind: "chat", active: route === originRoute, ...(pid ? { projectId: pid } : {}) };
+                const owners = physicalProjects.filter(owner => owner.outer.contains(node));
+                let group;
+                if (owners.length) {
+                    if (owners.length !== 1 || owners[0].item.expanded !== true || pid !== owners[0].item.projectId) {
+                        partial = true;
+                        continue;
+                    }
+                    const children = owners[0].item.children ?? (owners[0].item.children = []);
+                    if (!children.some(child => child.id === id))
+                        children.push(item);
+                }
+                else {
+                    if (node.closest('[data-sidebar-project-container-id][data-sidebar-project-kind]')) {
+                        partial = true;
+                        continue;
+                    }
+                    // Ordinary exact visible chat row, not a source or unrelated link.
+                    if (historyNavs.length === 1) {
+                        const owner = node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
+                        if (!node.closest('[data-thread-title-trigger]') || !owner || owner.getAttribute("data-sidebar-archive-chatgpt-id") !== id.split("/").at(-1)) {
+                            partial = true;
+                            continue;
+                        }
+                    }
+                    group = sectionFor(node)?.group ?? fallbackGroup();
+                    if (!group.items.some(value => value.id === id)) {
+                        group.items.push(item);
+                        order.set(item, node);
+                    }
+                }
+                if (!links.has(id)) {
+                    links.set(id, node);
+                    conversations.push({ id, title, kind: "chat", active: item.active, ...(pid ? { projectId: pid } : {}), ...(group ? { group: group.label } : {}) });
+                }
+                if (conversations.length >= 120) {
+                    partial = true;
+                    break;
+                }
+            }
+        // Keep actual provider row order in each group (pinned may mix project
+        // and chat rows). No alphabetical sorting or invented recency.
+        for (const group of groups)
+            group.items.sort((a, b) => {
+                const first = order.get(a), second = order.get(b);
+                if (!first || !second)
+                    return 0;
+                return first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : first === second ? 0 : 1;
+            });
+        const project = [...projectOwners.values()].find(owner => owner.item.active);
+        // The project catalogue currently needs one visible admitted sidebar
+        // owner to prove its page identity. Closing that owner's section on the
+        // project home would strand the native panel; do not offer/dispatch
+        // that one collapse until page identity has an independent proof.
+        if (project && projectRouteOf(originRoute)) {
+            const ownerSection = sectionFor(project.outer);
+            if (ownerSection?.group.expanded === true) {
+                ownerSection.group.actionable = false;
+                groupOwners.delete("group:" + ownerSection.group.id);
+            }
+        }
+        return { links, conversations, projectOwners, groupOwners, sidebar: { groups, partial, ...(project ? { projectPage: { id: project.item.id, title: project.item.title } } : {}) } };
+    };
+    const safeSidebarButton = (node, hoverAction = false) => node.isConnected && (controlShown(node) || hoverAction && semanticControlShown(node, true) && node.getBoundingClientRect().width >= 2 && node.getBoundingClientRect().height >= 2) && enabled(node) && !node.form &&
+        !["submit", "reset"].includes((node.getAttribute("type") ?? "").toLowerCase()) && !node.closest('a,area,[href],[role="link"]') &&
+        !["form", "formaction", "formtarget", "formmethod", "formenctype", "formnovalidate", "target"].some(attribute => node.hasAttribute(attribute));
+    const sidebarContext = () => {
+        if (document.readyState === "loading" || modalReason() || document.querySelector('form[data-logged-out]'))
+            return null;
+        const sidebars = shown(document, '#app-shell-sidebar');
+        if (sidebars.length !== 1)
+            return null;
+        const sidebar = sidebars[0];
+        if (!sidebar.querySelector('[data-sidebar-navigation-root],.sidebar-navigation'))
+            return null;
+        const forms = shown(document, 'form[data-chatgpt-composer]');
+        if (forms.length > 1)
+            return null;
+        const form = forms[0], editors = form ? shown(form, '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]') : [];
+        if (form && (editors.length !== 1 || !emptyEditor(editors[0]) || outsideEditor(form, editors[0]) || stopButtons(form)?.length !== 0 ||
+            form.querySelector(attachmentSelector) || all(form, 'input[type="file"]').some(node => Boolean(node.files?.length))))
+            return null;
+        if (!form && !projectRouteOf(originRoute) || !form && shown(document, '[contenteditable="true"],textarea').length)
+            return null;
+        const scope = transcriptOwner(originRoute).scope;
+        const approvals = boundedShown(document, 'button,[data-testid*="approval"],iframe', 4096);
+        if (!scope || !approvals || currentPairApproval(scope) || form && routeOf(location.href) && outerLayoutApproval(scope, form, sidebar) ||
+            approvals.some(node => !sidebar.contains(node) && (node.matches('[data-testid*="approval"],iframe') || approvalLabel.test(label(node)))))
+            return null;
+        return sidebar;
+    };
+    const projectPageProjection = () => {
+        const sidebar = document.querySelector("#app-shell-sidebar");
+        if (!sidebar || document.readyState === "loading" || document.querySelector('form[data-logged-out]'))
+            return { observation: base("loading", "provider-hydrating", originRoute) };
+        const navigation = sidebarProjection(sidebar), project = navigation.sidebar.projectPage;
+        const main = boundedShown(document, 'main[data-app-shell-main-surface="browser"]', 8);
+        const headings = main?.length === 1 ? shown(main[0], 'h1') : [], verified = Boolean(project && headings.length === 1 && textOf(headings[0]).trim() === project.title && sidebarContext() === sidebar);
+        if (verified && project && main) {
+            const parent = navigation.projectOwners.get(project.id);
+            // Read only actual project-scoped chat links under the exact project
+            // home main surface. Source cards/non-chat routes never become chats.
+            const tabs = shown(main[0], '[role="tab"]');
+            const chats = tabs.filter(tab => /^(?:Chats|Sohbetler)$/iu.test(label(tab)) && tab.getAttribute("aria-selected") === "true");
+            if (parent && chats.length === 1) {
+                const panelId = chats[0].getAttribute("aria-controls");
+                const panel = panelId ? document.getElementById(panelId) : null;
+                const scope = panel && main[0].contains(panel) && visible(panel) ? panel : main[0];
+                const links = boundedShown(scope, 'a[href]', 120);
+                if (links)
+                    for (const node of links) {
+                        if (!(node instanceof HTMLAnchorElement) || node.target && node.target !== "_self" || node.hasAttribute("download"))
+                            continue;
+                        const target = routeOf(node.href);
+                        if (!target || projectIdOf(target) !== parent.item.projectId)
+                            continue;
+                        const title = textOf(node).replace(/\s+/gu, " ").trim();
+                        if (!title || title.length > 200 || /[\u0000-\u001f\u007f]/u.test(title))
+                            continue;
+                        const id = new URL(target).pathname, child = { id, title, kind: "chat", active: false, projectId: parent.item.projectId };
+                        const children = parent.item.children ?? (parent.item.children = []);
+                        if (!children.some(value => value.id === id))
+                            children.push(child);
+                        if (!navigation.links.has(id)) {
+                            navigation.links.set(id, node);
+                            navigation.conversations.push(child);
+                        }
+                    }
+                else
+                    navigation.sidebar.partial = true;
+            }
+        }
+        const observation = { ...base(verified ? "ready" : "provider", "project-catalog", originRoute), title: project?.title ?? "Project",
+            conversations: navigation.conversations, sidebar: navigation.sidebar, identity: verified ? JSON.stringify([docNonce, originRoute, "project-catalog", project.id]) : null };
+        if (!input.action && !input.readinessOnly)
+            world.__equinoxAssistantSidebarProjection = { route: originRoute, document: docNonce, owners: navigation.projectOwners, groups: navigation.groupOwners };
+        if (input.readinessOnly)
+            return { observation, documentNonce: docNonce, ...(verified ? { navigationProof: { route: originRoute, document: docNonce } } : {}) };
+        if (input.action) {
+            const action = input.action;
+            if (action.kind !== "open" || !verified || input.expected !== observation.identity || !input.expiresAt || Date.now() >= input.expiresAt ||
+                projectRouteOf(location.href) !== originRoute)
+                return { observation, receipt: { outcome: "refused", reason: "project-catalog-unavailable" } };
+            const link = navigation.links.get(action.id), target = link ? routeOf(link.href) : null;
+            if (!link || !visible(link) || !target || target !== "https://chatgpt.com" + action.id || link.target && link.target !== "_self" || link.hasAttribute("download"))
+                return { observation, receipt: { outcome: "refused", reason: "conversation-unavailable" } };
+            location.assign(target);
+            return { observation, stage: "clicked", documentNonce: docNonce };
+        }
+        return { observation, documentNonce: docNonce };
+    };
+    if (input.sidebarProject) {
+        const request = input.sidebarProject, result = (status, title) => ({ observation: base("provider", "sidebar-project", originRoute), sidebarProject: { status, ...(title ? { title } : {}) }, documentNonce: docNonce });
+        if (input.expectedRoute !== originRoute || request.document !== docNonce || !input.expiresAt || Date.now() >= input.expiresAt)
+            return result("refused");
+        const prior = world.__equinoxAssistantSidebarProjection, action = world.__equinoxAssistantSidebarAction;
+        if (/^group:(?:pinned|projects|recent)$/u.test(request.id)) {
+            const sidebar = sidebarContext();
+            if (!sidebar || typeof request.expanded !== "boolean")
+                return result("refused");
+            const fresh = sidebarProjection(sidebar).groupOwners.get(request.id);
+            if (request.operation === "verify-toggle") {
+                const groupAction = world.__equinoxAssistantSidebarGroupAction;
+                if (!groupAction || groupAction.id !== request.id || groupAction.route !== originRoute || groupAction.document !== docNonce || groupAction.expanded !== request.expanded)
+                    return result("refused");
+                return fresh && fresh.item.label === groupAction.title && fresh.item.expanded === groupAction.expanded ? result("confirmed", fresh.item.label) : result("waiting");
+            }
+            const original = prior?.groups.get(request.id);
+            if (request.operation !== "toggle" || !prior || prior.route !== originRoute || prior.document !== docNonce || !original || !fresh ||
+                original.heading !== fresh.heading || original.content !== fresh.content || original.button !== fresh.button ||
+                original.item.label !== fresh.item.label || original.item.expanded !== fresh.item.expanded || !safeSidebarButton(fresh.button))
+                return result("refused");
+            if (fresh.item.expanded === request.expanded)
+                return result("confirmed", fresh.item.label);
+            world.__equinoxAssistantSidebarGroupAction = { id: request.id, route: originRoute, document: docNonce, title: fresh.item.label, expanded: request.expanded };
+            fresh.button.click();
+            return result("dispatched", fresh.item.label);
+        }
+        if (request.operation === "toggle" || request.operation === "open-menu") {
+            const sidebar = sidebarContext();
+            if (!sidebar || !prior || prior.route !== originRoute || prior.document !== docNonce)
+                return result("refused");
+            const original = prior.owners.get(request.id), fresh = sidebarProjection(sidebar).projectOwners.get(request.id);
+            if (!original || !fresh || original.outer !== fresh.outer || original.row !== fresh.row || original.button !== fresh.button ||
+                original.item.title !== fresh.item.title || original.item.expanded !== fresh.item.expanded)
+                return result("refused");
+            if (request.operation === "toggle") {
+                if (typeof request.expanded !== "boolean" || !safeSidebarButton(fresh.button))
+                    return result("refused");
+                if (fresh.item.expanded === request.expanded)
+                    return result("confirmed", fresh.item.title);
+                world.__equinoxAssistantSidebarAction = { id: request.id, route: originRoute, document: docNonce, owner: fresh, expanded: request.expanded };
+                fresh.button.click();
+                return result("dispatched", fresh.item.title);
+            }
+            const overflow = fresh.overflow;
+            // A menu disclosure must be the same exact project-owned local
+            // control, not an arbitrary nearby button or an external action.
+            if (fresh.item.active || !overflow || overflow !== original.overflow || !safeSidebarButton(overflow, true) || overflow.getAttribute("aria-expanded") !== "false" || overflow.getAttribute("data-state") !== "closed" || !overflow.id || !(overflow.getAttribute("aria-label") ?? "").includes(fresh.item.title))
+                return result("refused");
+            world.__equinoxAssistantSidebarAction = { id: request.id, route: originRoute, document: docNonce, owner: fresh };
+            if (overflow.hasAttribute("data-state"))
+                overflow.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+            else
+                overflow.click();
+            return result("dispatched", fresh.item.title);
+        }
+        if (!action || action.id !== request.id || action.route !== originRoute || action.document !== docNonce)
+            return result("refused");
+        if (request.operation === "verify-toggle") {
+            if (action.expanded !== request.expanded)
+                return result("refused");
+            const sidebar = sidebarContext();
+            if (!sidebar)
+                return result("waiting");
+            const fresh = sidebarProjection(sidebar).projectOwners.get(action.id);
+            return fresh && fresh.item.title === action.owner.item.title && fresh.item.expanded === action.expanded ? result("confirmed", fresh.item.title) : result("waiting");
+        }
+        const overflow = action.owner.overflow;
+        if (!overflow || !overflow.isConnected || !action.owner.outer.isConnected || !action.owner.row.contains(overflow) || !(overflow.getAttribute("aria-label") ?? "").includes(action.owner.item.title))
+            return result("refused");
+        const menus = shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]');
+        if (request.operation === "verify-close")
+            return !menus.length && overflow.getAttribute("aria-expanded") !== "true" ? result("confirmed") : result("waiting");
+        if (menus.length !== 1 || !menus[0].matches('[role="menu"]') || !(menus[0] instanceof HTMLElement) || overflow.getAttribute("aria-expanded") !== "true")
+            return result("waiting");
+        const menu = menus[0];
+        const controls = (overflow.getAttribute("aria-controls") ?? "").trim();
+        const labelledBy = (menu.getAttribute("aria-labelledby") ?? "").trim();
+        const linked = Boolean(menu.id && overflow.id && controls === menu.id && labelledBy === overflow.id &&
+            overflow.matches('button[aria-haspopup="menu"][aria-expanded="true"][data-state="open"]') &&
+            menu.matches('[role="menu"][data-radix-menu-content][data-state="open"]') &&
+            document.querySelectorAll('#' + CSS.escape(menu.id)).length === 1 && document.querySelectorAll('#' + CSS.escape(overflow.id)).length === 1);
+        const items = boundedShown(menu, '[role="menuitem"]', 32);
+        if (!items)
+            return result("refused");
+        const exactMenuLabel = (node, pattern) => {
+            const text = textOf(node).replace(/\s+/gu, " ").trim();
+            if (!pattern.test(text))
+                return false;
+            const explicit = node.getAttribute("aria-label")?.replace(/\s+/gu, " ").trim();
+            const labelledBy = node.getAttribute("aria-labelledby");
+            const references = labelledBy?.trim().split(/\s+/u).filter(Boolean) ?? [];
+            if (explicit && explicit !== text)
+                return false;
+            const title = node.getAttribute("title")?.replace(/\s+/gu, " ").trim();
+            if (title && title !== text)
+                return false;
+            if (references.length) {
+                const values = references.map(id => { const found = document.querySelectorAll('#' + CSS.escape(id)); return found.length === 1 && visible(found[0]) ? textOf(found[0]).replace(/\s+/gu, " ").trim() : ""; });
+                if (values.some(value => !value) || values.join(" ") !== text)
+                    return false;
+            }
+            return true;
+        };
+        const home = items.filter(node => node.hasAttribute("data-radix-collection-item") && exactMenuLabel(node, /^(?:Project home|Proje ana sayfası)$/iu));
+        const settings = items.filter(node => node.hasAttribute("data-radix-collection-item") && exactMenuLabel(node, /^(?:Project settings|Proje ayarları)$/iu));
+        // Actual provider Radix menu has bidirectional unique owner IDs.
+        // A project-looking but unlinked popup is never treated as owned.
+        if (!linked || home.length !== 1 || settings.length !== 1)
+            return result("refused");
+        if (action.menu && action.menu !== menu)
+            return result("refused");
+        action.menu = menu;
+        if (request.operation === "close-menu") {
+            if (action.homeDispatched || action.closed)
+                return result("refused");
+            action.closed = true;
+            const focus = document.activeElement, target = focus instanceof HTMLElement && menu.contains(focus) ? focus : menu;
+            target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+            return result("dispatched");
+        }
+        if (request.operation !== "choose-home" || action.homeDispatched || action.closed || home.length !== 1 || !(home[0] instanceof HTMLElement) || !controlShown(home[0]) ||
+            home[0].getAttribute("aria-disabled") === "true")
+            return result("refused");
+        const item = home[0];
+        if (item instanceof HTMLAnchorElement) {
+            const destination = projectRouteOf(item.href);
+            if (!destination || projectIdOf(destination) !== action.owner.item.projectId || item.target && item.target !== "_self" || item.hasAttribute("download"))
+                return result("refused");
+            action.homeDispatched = true;
+            location.assign(destination);
+        }
+        else {
+            if (item.closest('a,area,[href],[role="link"],form') || item.querySelector('a[href],form') ||
+                item instanceof HTMLButtonElement && !safeSidebarButton(item))
+                return result("refused");
+            action.homeDispatched = true;
+            item.click();
+        }
+        return result("dispatched", action.owner.item.title);
+    }
+    if (projectRouteOf(originRoute))
+        return projectPageProjection();
     const transientReasons = new Set(["composer-unavailable", "workspace-unavailable", "generation-ambiguous", "send-ambiguous", "turn-ambiguous", "turn-unavailable", "history-unavailable", "response-unavailable"]);
     const readiness = () => {
         const route = routeOf(location.href);
@@ -2871,54 +3352,11 @@ function providerOperation(input) {
         // A verified idle conversation must have its latest response mounted.
         if (!home && !working && messages.at(-1)?.role !== "assistant")
             return fallback("response-unavailable");
-        const conversations = [];
-        // Deliberately only rendered genuine conversation links, not a complete
-        // account history. Sidebar search, projects and pagination stay genuine.
-        for (const link of shown(sidebar, 'a[href]')) {
-            const target = routeOf(link.href);
-            if (!target || target === "https://chatgpt.com/" || link.target && link.target !== "_self" || link.hasAttribute("download"))
-                continue;
-            const id = new URL(target).pathname;
-            const title = (textOf(link).trim() || link.getAttribute("aria-label") || "").slice(0, 200);
-            if (!title)
-                continue;
-            const groupRoot = link.closest('[data-sidebar-nav-list],[role="group"]');
-            const headingSelector = '[role="heading"],h2,h3';
-            let heading = groupRoot ? shown(groupRoot, headingSelector).filter(element => !element.closest('[data-thread-title-trigger],[data-sidebar-archive-chatgpt-id]')) : [];
-            if (!heading.length && groupRoot) {
-                const previous = groupRoot.previousElementSibling;
-                if (previous && visible(previous) && !previous.closest('[data-thread-title-trigger],[data-sidebar-archive-chatgpt-id]')) {
-                    if (previous.matches(headingSelector))
-                        heading = [previous];
-                    else if (!previous.querySelector('a[href]'))
-                        heading = shown(previous, headingSelector);
-                }
-                if (!heading.length && groupRoot.parentElement && groupRoot.parentElement.querySelectorAll(':scope > [data-sidebar-nav-list],:scope > [role="group"]').length === 1)
-                    heading = shown(groupRoot.parentElement, ':scope > [role="heading"],:scope > h2,:scope > h3');
-            }
-            const group = heading.length === 1 ? boundedLabel(textOf(heading[0])) : "";
-            const previous = result.links.get(id);
-            if (previous) {
-                // Every candidate resolves to the same admitted URL. Prefer the
-                // provider's actual thread-title trigger, then preserve the first
-                // visible exact anchor; duplicate rows never erase a valid chat.
-                if (!previous.closest('[data-thread-title-trigger]') && link.closest('[data-thread-title-trigger]')) {
-                    result.links.set(id, link);
-                    const existing = conversations.find(row => row.id === id);
-                    if (existing) {
-                        existing.title = title;
-                        if (group)
-                            existing.group = group;
-                    }
-                }
-                continue;
-            }
-            result.links.set(id, link);
-            conversations.push({ id, title, active: target === route, ...(group ? { group } : {}) });
-            if (conversations.length >= 100)
-                break;
-        }
-        const availableConversations = conversations;
+        const navigation = sidebarProjection(sidebar);
+        if (!input.action && !input.readinessOnly)
+            world.__equinoxAssistantSidebarProjection = { route, document: docNonce, owners: navigation.projectOwners, groups: navigation.groupOwners };
+        result.links = navigation.links;
+        const availableConversations = navigation.conversations;
         const identity = JSON.stringify([docNonce, route, lastTurn, lastUser, messages.at(-1)?.id ?? null, working, result.ownedHint?.session ?? null, observedHint?.nonce ?? null]);
         const dirty = result.draft || result.attachment;
         const unresolved = observedApproval ?? currentPairApproval(transcript) ?? layoutApproval;
@@ -2941,7 +3379,7 @@ function providerOperation(input) {
         }
         result.observation = { status, route, identity: layoutApproval ? null : identity, lastUser: layoutApproval ? null : lastUser, title: (document.title || "ChatGPT").trim().slice(0, 200), working,
             canSend: status === "ready" && !working && (!result.knownHint || Boolean(result.ownedHint)) && Boolean(result.send || buttons.filter(button => button.matches('[data-composer-body] button.bg-composer-primary') && voiceLabel.test(label(button))).length === 1), canStop: status === "ready" && Boolean(result.stop) && Boolean(lastUser),
-            messages, conversations: availableConversations, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(result.knownHint ? { toolLabel: result.knownHint.label, toolMode: result.knownHint.mode, toolOwned: Boolean(result.ownedHint), ...(status === "ready" && !working && hintOnly(result.knownHint) && toolRemovalPopupAbsent() ? { toolRemovable: true } : {}) } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(activeInteractive ? { reason: "active-interactive" } : dirty ? { reason: "provider-draft" } : complex ? { reason: "rich-content" } : {}) };
+            messages, conversations: availableConversations, sidebar: navigation.sidebar, ...(eligibilityReason ? { eligibilityReason } : {}), ...(modelLabel ? { modelLabel } : {}), ...(effortLabel ? { effortLabel } : {}), ...(result.knownHint ? { toolLabel: result.knownHint.label, toolMode: result.knownHint.mode, toolOwned: Boolean(result.ownedHint), ...(status === "ready" && !working && hintOnly(result.knownHint) && toolRemovalPopupAbsent() ? { toolRemovable: true } : {}) } : {}), ...(userName ? { userName } : {}), ...(userAvatar !== undefined ? { userAvatar } : {}), ...(activeInteractive ? { reason: "active-interactive" } : dirty ? { reason: "provider-draft" } : complex ? { reason: "rich-content" } : {}) };
         return result;
     }
     const project = (state) => {
@@ -3028,16 +3466,16 @@ function providerOperation(input) {
         if (before.working || initial.draft || initial.attachment)
             return receipt("refused", "provider-busy");
         const link = initial.links.get(action.id);
-        if (!link || !visible(link) || routeOf(link.href) !== "https://chatgpt.com" + action.id)
+        if (!link || !visible(link) || navigationRouteOf(link.href) !== "https://chatgpt.com" + action.id)
             return receipt("refused", "conversation-unavailable");
-        if (before.route === routeOf(link.href))
+        if (before.route === navigationRouteOf(link.href))
             return receipt("confirmed");
         if (Date.now() >= input.expiresAt || routeOf(location.href) !== before.route)
             return receipt("refused", "operation-expired");
         // Revalidate the actual observed href and current turn in this same
         // isolated transaction, then navigate the genuine provider document.
         // A detached SPA React click is not necessary for ordinary chat paths.
-        const destination = routeOf(link.href);
+        const destination = navigationRouteOf(link.href);
         location.assign(destination);
         return { observation: before, stage: "clicked", documentNonce: docNonce };
     }
@@ -3206,7 +3644,8 @@ export function createAssistantProviderAdapter(contents) {
         // Never install a replacement world to perform an already admitted
         // mutation. A missing old document/runner is an uncertain/refused action.
         const nativeMutation = Boolean(input.nativeMenu && ["trigger", "retry-trigger", "reveal", "select", "close", "query", "remove"].includes(input.nativeMenu.operation) ||
-            input.nativeAttachment && ["remove", "insert", "click"].includes(input.nativeAttachment.operation));
+            input.nativeAttachment && ["remove", "insert", "click"].includes(input.nativeAttachment.operation) ||
+            input.sidebarProject && ["toggle", "open-menu", "choose-home", "close-menu"].includes(input.sidebarProject.operation));
         if ((input.action || nativeMutation) && !installed)
             return null;
         if (!await ensureRunner(deadline) || !stableDocument() || Date.now() >= deadline || generation !== runnerGeneration)
@@ -3263,7 +3702,7 @@ export function createAssistantProviderAdapter(contents) {
                 projection.modelLabel = modelCache.label;
             return { ...projection, token: null };
         }
-        if (projection.status === "ready" && projection.route && !projection.modelLabel) {
+        if (projection.status === "ready" && projection.route && !projection.sidebar?.projectPage && !projection.modelLabel) {
             if (!projection.working && (projection.route === "https://chatgpt.com/" || Date.now() - hydratingSince >= 2500) &&
                 (!modelCache || modelCache.route !== projection.route || Date.now() - modelCache.at > 5000)) {
                 const route = projection.route;
@@ -3292,7 +3731,7 @@ export function createAssistantProviderAdapter(contents) {
         const ready = projection.status === "ready" && identity && projection.route && typeof raw.documentNonce === "string";
         const token = ready ? (admitted?.identity === identity ? admitted.token : randomUUID()) : null;
         const value = { ...projection, token };
-        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, ...(value.toolRemovable && value.toolMode ? { toolMode: value.toolMode, toolRemovable: true } : {}), conversationIds: new Set(value.conversations.map(c => c.id)) } : null;
+        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, ...(value.toolRemovable && value.toolMode ? { toolMode: value.toolMode, toolRemovable: true } : {}), conversationIds: new Set(value.conversations.map(c => c.id)), projectIds: new Set(value.sidebar?.groups.flatMap(group => [...group.items.filter(item => item.kind === "project" && item.actionable !== false).map(item => item.id), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? ["group:" + group.id] : [])]) ?? []) } : null;
         if (value.status === "ready")
             cached = { epoch, at: Date.now(), value };
         return value;
@@ -3463,6 +3902,106 @@ export function createAssistantProviderAdapter(contents) {
             busy = false;
             admitted = null;
             cached = null;
+        }
+    }
+    async function sidebarProject(route, token, id, operation, stillSelected) {
+        const refused = (reason) => ({ outcome: "refused", reason });
+        const uncertain = (reason) => ({ outcome: "uncertain", reason });
+        const previous = admitted, start = epoch;
+        const selected = () => alive() && stillSelected();
+        const sameDocument = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
+        if (!previous || previous.token !== token || previous.route !== route || !previous.projectIds.has(id) || !/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent))$/u.test(id) || id.startsWith("group:") && operation === "open" ||
+            !["expand", "collapse", "open"].includes(operation) || busy || nativeSession || attachmentAdmission || ownedAttachment || !sameDocument())
+            return refused("sidebar-project-stale");
+        busy = true;
+        projectionRevision++;
+        admitted = null;
+        cached = null;
+        capture = null;
+        const deadline = Date.now() + 6500, expanded = operation === "expand";
+        const probe = async (step) => {
+            if (!sameDocument() || Date.now() >= deadline)
+                return null;
+            const receipt = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS),
+                sidebarProject: { id, document: previous.documentNonce, operation: step, ...(operation !== "open" ? { expanded } : {}) } });
+            if (!receipt || receipt.documentNonce !== previous.documentNonce)
+                return null;
+            return receipt.sidebarProject ?? null;
+        };
+        try {
+            const first = await probe(operation === "open" ? "open-menu" : "toggle");
+            if (first?.status === "refused")
+                return refused("sidebar-project-unavailable");
+            if (first?.status === "confirmed" && operation !== "open")
+                return { outcome: "confirmed" };
+            if (first?.status !== "dispatched" || !first.title)
+                return uncertain("sidebar-project-unconfirmed");
+            if (operation !== "open") {
+                while (sameDocument() && Date.now() < deadline) {
+                    const next = await probe("verify-toggle");
+                    if (next?.status === "confirmed" && next.title === first.title)
+                        return { outcome: "confirmed" };
+                    if (next?.status === "refused")
+                        break;
+                    await delay(90);
+                }
+                return uncertain("sidebar-project-disclosure-unconfirmed");
+            }
+            let clicked = false;
+            const menuDeadline = Math.min(deadline, Date.now() + 2700);
+            while (sameDocument() && Date.now() < menuDeadline) {
+                const next = await probe("choose-home");
+                if (next?.status === "dispatched" && next.title === first.title) {
+                    clicked = true;
+                    break;
+                }
+                // A missing receipt may be the one dispatched Project home click,
+                // even before the route event arrives. Never close/retry after it;
+                // proceed only to read-only route confirmation.
+                if (!next || next.status === "dispatched") {
+                    clicked = true;
+                    break;
+                }
+                if (next.status !== "waiting")
+                    break;
+                await delay(80);
+            }
+            if (!clicked) {
+                if (sameDocument()) {
+                    const closed = await probe("verify-close");
+                    if (closed?.status === "confirmed")
+                        return refused("sidebar-project-home-unavailable");
+                    const close = await probe("close-menu");
+                    if (close?.status === "dispatched") {
+                        while (sameDocument() && Date.now() < deadline) {
+                            if ((await probe("verify-close"))?.status === "confirmed")
+                                return refused("sidebar-project-home-unavailable");
+                            await delay(80);
+                        }
+                    }
+                }
+                return uncertain("sidebar-project-menu-unconfirmed");
+            }
+            // The actual provider action supplies the destination. Never invent
+            // a project slug or navigate the guessed /g/.../project path.
+            while (selected() && Date.now() < deadline) {
+                const current = canonicalRoute(contents.getURL());
+                if (current !== route && stableDocument() && current && /^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(current)) {
+                    const check = await evaluate({ nonce: randomUUID(), readinessOnly: true, expiresAt: Math.min(deadline, Date.now() + WAIT_MS) });
+                    if (selected() && canonicalRoute(contents.getURL()) === current && check?.navigationProof?.route === current &&
+                        check.observation.sidebar?.projectPage?.id === id && check.observation.sidebar.projectPage.title === first.title)
+                        return { outcome: "confirmed" };
+                }
+                await delay(100);
+            }
+            return uncertain("sidebar-project-home-unconfirmed");
+        }
+        finally {
+            busy = false;
+            admitted = null;
+            cached = null;
+            capture = null;
+            projectionRevision++;
         }
     }
     async function nativeMenu(kind, route, operation, token, id, stillSelected, query, attachmentTabId, allowAttachment = false) {
@@ -3981,5 +4520,5 @@ export function createAssistantProviderAdapter(contents) {
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
-    return { snapshot, act, nativeMenu, prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
+    return { snapshot, act, nativeMenu, sidebarProject, hasNativeMenu: () => Boolean(nativeSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
 }

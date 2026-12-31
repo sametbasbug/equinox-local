@@ -24,7 +24,7 @@ function pageSettings(input) {
         return waiting("document-loading");
     const categories = [
         ["Security and login", "Güvenlik ve oturum açma"], ["Account", "Hesap"], ["Parental controls", "Ebeveyn denetimleri"], ["Safety & wellbeing", "Güvenlik ve esenlik"], ["Usage", "Kullanım"],
-        ["General", "Genel"], ["Appearance", "Görünüm"], ["Notifications", "Bildirimler"], ["Voice", "Ses"], ["Personalization", "Kişiselleştirme"], ["Pets", "Evcil hayvanlar"], ["Keyboard", "Klavye"],
+        ["General", "Genel"], ["Appearance", "Görünüm"], ["Notifications", "Bildirimler"], ["Voice", "Ses"], ["Personalization", "Kişiselleştirme"], ["Pets", "Evcil hayvanlar", "Maskotlar"], ["Keyboard", "Klavye"],
         ["Archived chats", "Arşivlenmiş sohbetler"], ["ChatGPT storage", "ChatGPT depolama alanı"], ["Data controls", "Veri denetimleri"], ["Plugins", "Eklentiler"], ["Passwords", "Parolalar"], ["Browser", "Tarayıcı"], ["Cloud computer", "Bulut bilgisayar"], ["Connections", "Bağlantılar"], ["Codex Cloud"], ["Code Review", "Kod inceleme"],
     ];
     const normalize = (s) => s.replace(/\s+/gu, " ").trim();
@@ -73,6 +73,242 @@ function pageSettings(input) {
     if (input.document && state.document !== input.document)
         return refuse("document-changed");
     const livePopups = () => shown(document, '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
+    // Concrete provider replacement view, observed on the exact
+    // Personalization route. Never read a field value while discovering it.
+    const instructionRoute = "https://chatgpt.com/settings/personalization";
+    const instructionFields = [
+        { id: "instructions", name: "traits_model_message", labels: ["ChatGPT talimatları", "ChatGPT instructions"], label: "ChatGPT instructions" },
+        { id: "nickname", name: "name_user_message", labels: ["Takma ad", "Nickname"], label: "Nickname" },
+        { id: "occupation", name: "role_user_message", labels: ["Meslek", "Occupation"], label: "Occupation" },
+        { id: "about", name: "other_user_message", labels: ["Hakkında daha fazlası", "More about you"], label: "More about you" },
+    ];
+    const instructionCurrent = () => { try {
+        return route === instructionRoute && location.href.replace(/\/$/u, "") === instructionRoute && Date.now() < input.expiresAt && livePopups().length === 0;
+    }
+    catch {
+        return false;
+    } };
+    const instructionButton = (node) => node instanceof HTMLButtonElement && node.type === "button" && !node.form && visible(node) && localAction(node) && node.getAttribute("aria-busy") !== "true" && !node.hasAttribute("aria-expanded") && (!node.getAttribute("aria-haspopup") || node.getAttribute("aria-haspopup") === "false");
+    const instructionAction = (node, kind, scope) => {
+        const names = {
+            edit: ["Düzenle", "Edit", "ChatGPT özel talimatlarını düzenle", "Edit ChatGPT custom instructions"],
+            save: ["Kaydet", "Save"], cancel: ["İptal", "Cancel"], back: ["Geri", "Back"],
+        };
+        const visibleNames = kind === "edit" ? ["Düzenle", "Edit"] : names[kind];
+        if (!scope.contains(node) || !visibleNames.includes(display(node)))
+            return false;
+        // An accessible label must never conceal a contradictory visible action.
+        // The only distinct edit labels allowed are the known ChatGPT-specific
+        // name and its exact generic visible Edit synonym. All explicit title
+        // and linked names must independently agree with the same semantics.
+        for (const attr of ["aria-label", "title"]) {
+            const value = node.getAttribute(attr);
+            if (value !== null && !names[kind].includes(bounded(value)))
+                return false;
+        }
+        const linked = node.getAttribute("aria-labelledby");
+        if (linked !== null) {
+            const ids = linked.split(/\s+/u).filter(Boolean);
+            if (ids.length !== 1)
+                return false;
+            const matches = document.querySelectorAll('#' + CSS.escape(ids[0]));
+            if (matches.length !== 1 || !scope.contains(matches[0]) || !visible(matches[0]) || !names[kind].includes(display(matches[0])))
+                return false;
+        }
+        return true;
+    };
+    const instructionDisabled = (node) => node.disabled || node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled");
+    const instructionTrigger = () => {
+        if (!instructionCurrent())
+            return null;
+        const heads = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => ["Personalization", "Kişiselleştirme"].includes(display(n)));
+        if (heads.length !== 1)
+            return null;
+        const sub = shown(document, 'h2,[role="heading"][aria-level="2"]').filter(n => ["Özel talimatlar", "Custom instructions", "Custom Instructions"].includes(display(n)));
+        if (sub.length !== 1)
+            return null;
+        const section = sub[0].closest("section");
+        if (!section || section.closest('nav,[role="navigation"],aside') || !visible(section))
+            return null;
+        const buttons = shown(section, "button");
+        if (buttons.length > 20)
+            return null;
+        const chatgpt = buttons.filter(n => ["ChatGPT özel talimatlarını düzenle", "Edit ChatGPT custom instructions"].includes(n.getAttribute("aria-label") || ""));
+        if (chatgpt.length !== 1 || !instructionButton(chatgpt[0]) || instructionDisabled(chatgpt[0]))
+            return null;
+        const button = chatgpt[0], entry = button.closest("[data-settings-search-entry]");
+        if (!entry || !section.contains(entry) || !visible(entry) || shown(entry, "button").length !== 1 || !instructionAction(button, "edit", entry))
+            return null;
+        return button;
+    };
+    const instructionView = () => {
+        if (!instructionCurrent())
+            return null;
+        const heads = shown(document, 'h1,[role="heading"][aria-level="1"]');
+        if (heads.length !== 1 || !["ChatGPT özel talimatları", "ChatGPT custom instructions", "ChatGPT Custom Instructions"].includes(display(heads[0])))
+            return null;
+        const main = heads[0].closest("main,[role=main]");
+        if (!(main instanceof HTMLElement) || !visible(main) || main.getAttribute("aria-busy") === "true")
+            return null;
+        const all = shown(main, 'textarea,input,select,[contenteditable],[role="textbox"],[role="combobox"]');
+        if (all.length !== 4 || all.some(n => !(n instanceof HTMLTextAreaElement)))
+            return null;
+        const fields = [];
+        for (const spec of instructionFields) {
+            const found = all.filter(n => n.name === spec.name);
+            if (found.length !== 1)
+                return null;
+            const field = found[0];
+            if (field.form || field.disabled || field.readOnly || field.getAttribute("aria-busy") === "true")
+                return null;
+            const aria = field.getAttribute("aria-label"), linked = field.getAttribute("aria-labelledby"), nativeLabels = Array.from(field.labels ?? []).filter(visible);
+            let positive = false;
+            if (aria !== null) {
+                if (!spec.labels.includes(aria))
+                    return null;
+                positive = true;
+            }
+            if (linked !== null) {
+                const ids = linked.split(/\s+/u).filter(Boolean);
+                if (ids.length !== 1)
+                    return null;
+                const matches = document.querySelectorAll('#' + CSS.escape(ids[0]));
+                if (matches.length !== 1 || !main.contains(matches[0]) || !visible(matches[0]) || !spec.labels.includes(display(matches[0])))
+                    return null;
+                positive = true;
+            }
+            if (nativeLabels.length) {
+                if (nativeLabels.length !== 1 || !spec.labels.includes(display(nativeLabels[0])))
+                    return null;
+                positive = true;
+            }
+            if (!positive)
+                return null;
+            fields.push(field);
+        }
+        if (new Set(fields).size !== 4)
+            return null;
+        const buttons = shown(main, "button"), save = buttons.filter(n => instructionAction(n, "save", main)), cancel = buttons.filter(n => instructionAction(n, "cancel", main)), back = buttons.filter(n => instructionAction(n, "back", main));
+        if (save.length !== 1 || cancel.length !== 1 || !instructionButton(save[0]) || !instructionButton(cancel[0]) || instructionDisabled(cancel[0]))
+            return null;
+        // Exact replacement editor owns four editable fields, two actions
+        // and at most one exact Back control (never dispatched here). A
+        // different physical structure is not a safe Save.
+        if (back.length > 1 || back.some(n => !instructionButton(n)) || buttons.some(n => n !== save[0] && n !== cancel[0] && !back.includes(n)) || shown(main, 'a[href],[role="button"],[role="switch"],[role="checkbox"]').some(n => n !== save[0] && n !== cancel[0] && !back.includes(n)))
+            return null;
+        const maxima = fields.map(field => field.maxLength > 0 ? Math.min(field.maxLength, 8192) : 8192);
+        return { main, fields, save: save[0], cancel: cancel[0], maxima };
+    };
+    const instructionValues = (fields) => Object.fromEntries(instructionFields.map((spec, i) => [spec.id, fields[i].value]));
+    const sameInstructionValues = (a, b) => instructionFields.every(spec => a[spec.id] === b[spec.id]);
+    if (input.operation.startsWith("instruction-")) {
+        if (!instructionCurrent() || !input.editor)
+            return refuse("instruction-editor-unverified");
+        if (input.operation === "instruction-open") {
+            const trigger = instructionTrigger(), prior = state.last, row = prior?.rows.find(r => r.item.id === input.id);
+            if (!trigger || input.id !== "custom-instructions" || !prior || prior.fingerprint !== input.fingerprint || prior.route !== route || prior.category !== "Personalization" || row?.node !== trigger || row.action !== "edit-instruction-view")
+                return refuse("instruction-editor-stale");
+            delete state.last;
+            state.instructions = { token: input.editor, route, document: state.document, expires: Date.now() + 600_000, phase: "opening" };
+            const lease = input.editor;
+            setTimeout(() => { if (state.instructions?.token === lease)
+                delete state.instructions; }, 600_000);
+            trigger.click();
+            return { status: "instruction-opened" };
+        }
+        const editor = state.instructions;
+        if (!editor || editor.token !== input.editor || editor.route !== route || editor.document !== state.document || Date.now() >= editor.expires)
+            return refuse("instruction-editor-stale");
+        if (input.operation === "instruction-return") {
+            if (!instructionTrigger())
+                return waiting("instruction-return-unverified");
+            if (editor.phase !== "cancelled" && editor.phase !== "saving")
+                return refuse("instruction-editor-stale");
+            delete state.instructions;
+            return { status: "instruction-cancelled" };
+        }
+        const proof = instructionView();
+        if (input.operation === "instruction-read") {
+            if (!proof || editor.phase !== "opening" || !instructionDisabled(proof.save))
+                return waiting("instruction-editor-unverified");
+            const values = instructionValues(proof.fields);
+            if (instructionFields.some((spec, i) => values[spec.id].length > proof.maxima[i]))
+                return refuse("instruction-editor-unverified");
+            Object.assign(editor, { phase: "editing", baseline: values, main: proof.main, fields: proof.fields, save: proof.save, cancel: proof.cancel });
+            return { status: "instruction-fields", fields: instructionFields.map((spec, i) => ({ id: spec.id, label: spec.label, value: values[spec.id], maxLength: proof.maxima[i] })) };
+        }
+        if (input.operation === "instruction-verify") {
+            if ((editor.phase !== "saving" && editor.phase !== "verifying") || !editor.expected)
+                return refuse("instruction-editor-stale");
+            // Some providers close the replacement view after Save. Re-open
+            // this exact editor once only for readback, never repeat Save.
+            if (!proof && editor.phase === "saving") {
+                const trigger = instructionTrigger();
+                if (trigger) {
+                    editor.phase = "verifying";
+                    trigger.click();
+                }
+                return waiting("instruction-save-unconfirmed");
+            }
+            if (!proof || !instructionDisabled(proof.save) || !sameInstructionValues(instructionValues(proof.fields), editor.expected))
+                return waiting("instruction-save-unconfirmed");
+            return { status: "instruction-verified" };
+        }
+        if (input.operation === "instruction-finish") {
+            if ((editor.phase !== "saving" && editor.phase !== "verifying") || !editor.expected || !proof || !instructionDisabled(proof.save) || !sameInstructionValues(instructionValues(proof.fields), editor.expected))
+                return refuse("instruction-save-unconfirmed");
+            // After exact readback, Cancel exits the clean editor only; it must
+            // never be used to discard a dirty or unverified provider draft.
+            editor.phase = "cancelled";
+            delete editor.expected;
+            proof.cancel.click();
+            return { status: "instruction-cancelled" };
+        }
+        if (!proof || editor.phase !== "editing" || !editor.baseline || editor.main !== proof.main || editor.save !== proof.save || editor.cancel !== proof.cancel || !editor.fields?.every((n, i) => n === proof.fields[i]))
+            return refuse("instruction-editor-stale");
+        if (input.operation === "instruction-cancel") {
+            if (!sameInstructionValues(instructionValues(proof.fields), editor.baseline) || !instructionDisabled(proof.save))
+                return refuse("instruction-editor-dirty");
+            editor.phase = "cancelled";
+            delete editor.baseline;
+            proof.cancel.click();
+            return { status: "instruction-cancelled" };
+        }
+        if (input.operation !== "instruction-save" || !input.fields || typeof input.fields !== "object" || Object.keys(input.fields).length !== 4 ||
+            instructionFields.some((spec, i) => typeof input.fields?.[spec.id] !== "string" || input.fields[spec.id].length > proof.maxima[i]) ||
+            !sameInstructionValues(instructionValues(proof.fields), editor.baseline) || sameInstructionValues(input.fields, editor.baseline) || !instructionDisabled(proof.save))
+            return refuse("instruction-save-unverified");
+        const expected = { ...input.fields }, working = { ...editor.baseline };
+        editor.phase = "saving";
+        editor.expected = expected;
+        delete editor.baseline;
+        const lease = editor.token;
+        setTimeout(() => { if (state.instructions?.token === lease)
+            delete state.instructions; }, 10_000);
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        if (!setter)
+            return refuse("instruction-save-unverified");
+        for (const [index, spec] of instructionFields.entries()) {
+            if (working[spec.id] === expected[spec.id])
+                continue;
+            const fresh = instructionView();
+            if (!fresh || fresh.main !== proof.main || fresh.save !== proof.save || fresh.cancel !== proof.cancel || !fresh.fields.every((n, i) => n === proof.fields[i]) || !sameInstructionValues(instructionValues(fresh.fields), working))
+                return refuse("instruction-save-unconfirmed");
+            const field = fresh.fields[index];
+            setter.call(field, expected[spec.id]);
+            working[spec.id] = expected[spec.id];
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+            const afterInput = instructionView();
+            if (!afterInput || afterInput.main !== proof.main || afterInput.save !== proof.save || afterInput.cancel !== proof.cancel || !afterInput.fields.every((n, i) => n === proof.fields[i]) || afterInput.fields[index] !== field || !sameInstructionValues(instructionValues(afterInput.fields), working))
+                return refuse("instruction-save-unconfirmed");
+            field.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        const fresh = instructionView();
+        if (!fresh || fresh.main !== proof.main || fresh.save !== proof.save || fresh.cancel !== proof.cancel || !fresh.fields.every((n, i) => n === proof.fields[i]) || !sameInstructionValues(instructionValues(fresh.fields), expected) || instructionDisabled(fresh.save))
+            return refuse("instruction-save-unconfirmed");
+        fresh.save.click();
+        return { status: "instruction-saved" };
+    }
     const activePopups = livePopups();
     const popupFor = (node) => {
         const activePopups = livePopups();
@@ -163,7 +399,8 @@ function pageSettings(input) {
         }
         return true;
     };
-    const headings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => categoryIndex(display(n)) >= 0);
+    const headingCategory = (node) => route === "https://chatgpt.com/settings/pets" && ["Choose your pet", "Maskotunu seç"].includes(display(node)) ? categoryIndex("Pets") : categoryIndex(display(node));
+    const headings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => headingCategory(n) >= 0);
     if (!popup && headings.length === 0) {
         // Some routes do not expose a recognized section H1. Do not read their
         // page content or guess a heading. One exact canonical current-route
@@ -245,7 +482,7 @@ function pageSettings(input) {
     if (!popup && headings.length !== 1)
         return waiting("section-heading-unverified");
     const heading = popup && drop ? drop.heading : headings[0];
-    const sectionIndex = categoryIndex(display(heading));
+    const sectionIndex = headingCategory(heading);
     const category = categories[sectionIndex]?.[0] ?? null;
     if (!category || popup && drop?.category !== category)
         return waiting("section-identity-unverified");
@@ -302,7 +539,7 @@ function pageSettings(input) {
             Notifications: /^(?:Responses|Task notifications|Tasks|Recommendations|Email notifications|Push notifications|Desktop notifications|Codex|dots|Group chats|Health|Library|Marketing|Personalized tips|Projects|Usage|Yanıtlar|Görev bildirimleri|Görevler|Öneriler|E-posta bildirimleri|Anlık bildirimler|Masaüstü bildirimleri)$/iu,
             Keyboard: /^(?:Enter to send|Send with Enter|Keyboard shortcuts|Enter ile gönder|Klavye kısayolları)$/iu,
             Personalization: /^(?:Base style and tone|Style and tone|Characteristics|Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers|Temel stil ve ton|Stil ve ton|Özellikler|Samimi|Coşkulu|Başlıklar ve listeler|Emoji)$/iu,
-            Voice: /^(?:Voice|Voice selection|Language|Intelligence|Background conversations|Start with Voice|Ses|Ses seçimi)$/iu,
+            Voice: /^(?:Voice|Voice selection|Language|Intelligence|Background conversations|Start with Voice|Read aloud model|Always show live transcription|Ses|Ses seçimi)$/iu,
             "Data controls": /^(?:Improve the model for everyone|Allow Work network access|Global Privacy Control \(GPC\))$/iu,
         };
         return Boolean(map[section]?.test(value));
@@ -330,7 +567,189 @@ function pageSettings(input) {
         }
         return null;
     };
+    // The current Voice settings expose exact provider-owned search-entry
+    // identities. Dialogs and microphone/shortcut/dictionary controls remain
+    // read-only; only the observed language/model menus and live transcription
+    // preference are admitted as ordinary local preferences.
+    const voiceEntries = {
+        "voice-account-voice": { name: "Voice", kind: "dialog", mutable: false },
+        "voice-dot-voice": { name: "Dot voice", kind: "dialog", mutable: false },
+        "voice-language": { name: "Language", kind: "menu", mutable: true },
+        "voice-account-dictation": { name: "Enable dictation", kind: "switch", mutable: false },
+        "voice-composer-dictation-shortcut": { name: "Dictation shortcut", kind: "menu", mutable: false },
+        "voice-live-transcription": { name: "Always show live transcription", kind: "switch", mutable: true },
+        "voice-account-dictionary": { name: "Dictionary", kind: "dialog", mutable: false },
+        "voice-read-aloud-model": { name: "Read aloud model", kind: "menu", mutable: true },
+    };
+    const voiceMeaning = (node, entry, id) => {
+        // An ID and role are not sufficient authority: the actual visible or
+        // associated label must name the preference, and every direct label
+        // channel must agree. Never interpret activation text as a value.
+        const names = {
+            "voice-language": ["Language", "Spoken language", "Dil", "Konuşma dili"],
+            "voice-live-transcription": ["Always show live transcription", "Canlı transkripsiyonu her zaman göster"],
+            "voice-read-aloud-model": ["Read aloud model", "Sesli okuma modeli"],
+        };
+        const fields = names[id];
+        if (!fields)
+            return null;
+        const isField = (text) => fields.some(name => equal(text, name));
+        const raw = node.innerText || "", rendered = normalize(raw), lines = raw.split(/\n/u).map(normalize).filter(Boolean);
+        const acceptable = (text) => Boolean(bounded(text) && safeOption(text) && safeVoiceOption(text));
+        const isSwitch = id === "voice-live-transcription";
+        let current = "", positive = false;
+        if (isSwitch) {
+            if (rendered) {
+                if (!isField(rendered))
+                    return null;
+                positive = true;
+            }
+        }
+        else if (lines.length === 2 && isField(lines[0])) {
+            current = lines[1];
+            positive = true;
+        }
+        else {
+            // A menu may render its field label and current value inline or
+            // render only the current value, in which case explicit row label
+            // evidence is still mandatory.
+            const prefix = fields.find(name => rendered.toLowerCase().startsWith(name.toLowerCase() + " "));
+            if (prefix) {
+                current = rendered.slice(prefix.length + 1);
+                positive = true;
+            }
+            else if (!isField(rendered))
+                current = rendered;
+            else
+                positive = true;
+            if (!acceptable(current))
+                return null;
+        }
+        if (!isSwitch && !acceptable(current))
+            return null;
+        const agree = (rawLabel) => {
+            const value = normalize(rawLabel);
+            if (isField(value)) {
+                positive = true;
+                return true;
+            }
+            if (!acceptable(value))
+                return false;
+            if (!isSwitch && equal(value, current))
+                return true;
+            if (!isSwitch && fields.some(name => equal(value, name + " " + current))) {
+                positive = true;
+                return true;
+            }
+            return false;
+        };
+        for (const attribute of ["aria-label", "title"]) {
+            const actual = node.getAttribute(attribute);
+            if (actual !== null && !agree(actual))
+                return null;
+        }
+        const referenced = node.getAttribute("aria-labelledby");
+        if (referenced !== null) {
+            const ids = referenced.split(/\s+/u).filter(Boolean);
+            if (!ids.length || ids.length > 4 || new Set(ids).size !== ids.length)
+                return null;
+            const texts = [];
+            for (const ref of ids) {
+                const matches = document.querySelectorAll('#' + CSS.escape(ref));
+                const label = matches[0];
+                if (matches.length !== 1 || !label || !entry.contains(label) || !visible(label))
+                    return null;
+                const value = display(label);
+                if (!agree(value))
+                    return null;
+                texts.push(value);
+            }
+            if (!agree(texts.join(" ")))
+                return null;
+        }
+        if (node instanceof HTMLInputElement) {
+            for (const label of Array.from(node.labels ?? [])) {
+                if (!entry.contains(label) || !visible(label) || !agree(display(label)))
+                    return null;
+            }
+        }
+        // For the language menu, the current value may be the trigger's
+        // entire visible text. Require one actual primary label in the
+        // structurally adjacent row branch, never any descendant whose text
+        // happens to match. Switches need direct or explicitly associated
+        // evidence; an unrelated row description cannot authorize a switch.
+        if (!positive && id === "voice-language") {
+            const controls = shown(entry, 'button,[role="button"],[role="switch"],input,select,[role="combobox"]').filter(n => n !== node && !node.contains(n) && !n.contains(node));
+            if (controls.length)
+                return null;
+            let branch = node;
+            for (let depth = 0; branch !== entry && depth < 7; depth++) {
+                const parent = branch.parentElement;
+                if (!parent || !entry.contains(parent))
+                    return null;
+                const siblings = Array.from(parent.children).filter(n => n !== branch && visible(n) && Boolean(display(n)));
+                if (!siblings.length) {
+                    branch = parent;
+                    continue;
+                }
+                // A single sibling branch must own the label, with a direct
+                // primary text slot first. Descendant matches after a competing
+                // primary label or a description never establish ownership.
+                if (siblings.length !== 1)
+                    return null;
+                const labelBranch = siblings[0];
+                let primary = labelBranch;
+                for (let slot = 0; slot < 5; slot++) {
+                    if (isField(display(primary)))
+                        break;
+                    if (Array.from(primary.childNodes).some(n => n.nodeType === Node.TEXT_NODE && normalize(n.textContent || "")))
+                        break;
+                    const children = Array.from(primary.children).filter(n => visible(n) && Boolean(display(n)));
+                    if (!children.length)
+                        break;
+                    primary = children[0];
+                }
+                if (!isField(display(primary)))
+                    return null;
+                // Competing explicit labels or short activation labels in the
+                // same structural branch contradict the primary slot. Descriptive
+                // prose is not projected and never grants authority.
+                const competing = shown(labelBranch, 'label,[data-setting-label],h2,h3,p,span,div').filter(n => n !== primary && !n.contains(primary) && !primary.contains(n) && !Array.from(n.children).some(visible));
+                if (competing.length > 40 || competing.some(n => {
+                    const text = display(n);
+                    if (!text)
+                        return false;
+                    const known = Object.values(names).flat().some(field => equal(field, text)) || /^(?:Voice|Dot voice|Enable dictation|Dictation shortcut|Dictionary|Ses|Dikteyi etkinleştir|Dikte kısayolu|Sözlük)$/iu.test(text);
+                    const activation = /^(?:Start|Preview|Play|Record|Enable microphone|Open microphone|Start voice|Başlat|Önizle|Oynat|Kaydet|Mikrofonu aç|Sesi başlat|Konuşmayı başlat)(?:\s|$)/iu.test(text);
+                    return known || activation || n.matches('label,[data-setting-label],h2,h3') && !isField(text);
+                }))
+                    return null;
+                positive = true;
+                break;
+            }
+        }
+        return positive ? { current } : null;
+    };
+    const voiceOwner = (node, scope = region) => {
+        if (category !== "Voice" || route !== "https://chatgpt.com/settings/voice" || !outsideNav(node) || !visible(node))
+            return null;
+        const entry = node.closest('[data-settings-search-entry]');
+        if (!(entry instanceof HTMLElement) || !visible(entry) || scope && !scope.contains(entry))
+            return null;
+        const id = entry.getAttribute("data-settings-search-entry") || "", spec = voiceEntries[id];
+        if (!Object.hasOwn(voiceEntries, id) || !spec || document.querySelectorAll('[data-settings-search-entry="' + CSS.escape(id) + '"]').length !== 1)
+            return null;
+        const selector = spec.kind === "switch" ? '[role="switch"],input[type="checkbox"]' : 'button[aria-haspopup="' + spec.kind + '"],[role="button"][aria-haspopup="' + spec.kind + '"]';
+        const candidates = shown(entry, selector);
+        if (candidates.length !== 1 || candidates[0] !== node ||
+            !localAction(node) || node.closest('[data-settings-search-entry]') !== entry)
+            return null;
+        return { id, spec, entry, meaning: spec.mutable ? voiceMeaning(node, entry, id) : null };
+    };
     const fieldLabel = (node, scope = region) => {
+        const owned = voiceOwner(node, scope);
+        if (owned)
+            return owned.spec.name;
         if (!outsideNav(node))
             return "";
         const name = label(node), explicit = splitField(name);
@@ -359,6 +778,20 @@ function pageSettings(input) {
         return "";
     };
     const controlValue = (node, name = fieldLabel(node)) => {
+        const voice = voiceOwner(node);
+        if (voice?.spec.kind === "switch") {
+            if (node instanceof HTMLInputElement)
+                return node.indeterminate ? "" : String(node.checked);
+            const state = node.getAttribute("aria-checked");
+            return state === "true" || state === "false" ? state : "";
+        }
+        if (voice?.spec.kind === "menu" && voice.meaning?.current)
+            return voice.meaning.current;
+        if (voice?.id === "voice-read-aloud-model") {
+            const lines = (node.innerText || "").split(/\n/u).map(x => bounded(x)).filter(Boolean);
+            if (lines.length === 2 && /^(?:Read aloud model|Sesli okuma modeli)$/iu.test(lines[0]) && safeOption(lines[1]))
+                return lines[1];
+        }
         if (node instanceof HTMLSelectElement)
             return bounded(node.selectedOptions.length === 1 ? node.selectedOptions[0].label : "");
         if (node instanceof HTMLInputElement && node.type === "checkbox")
@@ -383,13 +816,8 @@ function pageSettings(input) {
     const voicePreferencePopup = (node, name) => {
         if (category !== "Voice")
             return true;
-        if (!/^(?:Voice|Voice selection|Language|Intelligence|Ses|Ses seçimi)$/iu.test(name))
-            return false;
-        const kind = node.getAttribute("aria-haspopup"), value = controlValue(node, name);
-        // Only proven preference list/menu triggers, never anonymous dialog,
-        // start/play/preview controls or a direct voice action.
-        const ordinary = /^(?:Language|Intelligence)$/iu.test(name);
-        return (ordinary || kind === "listbox" || kind === "menu" || node.getAttribute("role") === "combobox" && (!kind || kind === "listbox")) && Boolean(value) && safeVoiceOption(value);
+        const owner = voiceOwner(node);
+        return Boolean(owner && owner.spec.mutable && owner.meaning && owner.spec.kind === "menu" && owner.spec.name === name && owner.meaning.current);
     };
     const rawControlSelector = controlSelector + ',button,[role="button"],a[href][aria-haspopup]';
     const controlsIn = (scope) => {
@@ -401,7 +829,7 @@ function pageSettings(input) {
         const outer = controls.filter(node => node.matches(controlSelector) ? !semantic.some(other => other !== node && other.contains(node)) : !semantic.some(other => other.contains(node) || node.contains(other)) && !controls.some(other => other !== node && other.contains(node)));
         return { outer, raw: controls.length };
     };
-    if (!popup && input.mode === "section") {
+    if (!popup && input.mode === "section" && category !== "Keyboard") {
         const candidateScopes = [];
         for (let node = heading.parentElement, depth = 1; node && node !== document.body && depth <= 16; node = node.parentElement, depth++) {
             if (!outsideNav(node))
@@ -440,6 +868,124 @@ function pageSettings(input) {
             scopeRaw = best.raw;
         }
     }
+    // The actual Keyboard route contains dozens of exact shortcut rows.
+    // Read that bounded catalogue directly rather than repeatedly scanning
+    // every Edit/Create/Clear control as a generic settings candidate.
+    const keyboardCatalogue = () => {
+        const stats = { rows: 0, owned: 0, named: 0, keys: 0, unassigned: 0, ambiguous: 0 };
+        const items = [];
+        const result = () => ({ items, detail: `keyboard-catalog: rows=${stats.rows}; owned=${stats.owned}; named=${stats.named}; keys=${stats.keys}; unassigned=${stats.unassigned}; ambiguous=${stats.ambiguous}` });
+        if (category !== "Keyboard" || popup || route !== "https://chatgpt.com/settings/keyboard-shortcuts" || !navRoot || !visible(heading) || !["Keyboard", "Klavye"].includes(display(heading)))
+            return result();
+        const candidates = shown(document, '[id^="keyboard-shortcut-"]').filter((n) => n instanceof HTMLElement && outsideNav(n) && /^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/u.test(n.id));
+        stats.rows = Math.min(candidates.length, 99);
+        if (!candidates.length || candidates.length > 75 || new Set(candidates.map(n => n.id)).size !== candidates.length || candidates.some(node => candidates.some(other => node !== other && node.contains(other)))) {
+            stats.ambiguous = 1;
+            return result();
+        }
+        let owner = null;
+        for (let node = heading.parentElement, depth = 0; node && node !== document.body && depth < 16 && outsideNav(node); node = node.parentElement, depth++) {
+            const heads = shown(node, 'h1,[role="heading"][aria-level="1"]').filter(outsideNav);
+            if (heads.length !== 1 || heads[0] !== heading)
+                break;
+            if (candidates.every(row => node.contains(row))) {
+                owner = node;
+                break;
+            }
+            if (node.contains(navRoot))
+                break;
+        }
+        if (!owner)
+            return result();
+        stats.owned = candidates.length;
+        const proposed = [];
+        for (const row of candidates) {
+            const heads = shown(row, 'h3,[role="heading"][aria-level="3"]').filter(outsideNav);
+            if (heads.length !== 1) {
+                stats.ambiguous++;
+                continue;
+            }
+            const name = display(heads[0]);
+            if (!name)
+                continue; // read-only action name, never an executable command
+            const keyNodes = shown(row, "kbd").filter(outsideNav);
+            if (keyNodes.length > 12) {
+                stats.ambiguous++;
+                continue;
+            }
+            const keys = keyNodes.map(node => bounded(display(node), 32));
+            if (keys.some(key => !key || !/[\p{L}\p{N}\p{S}\p{P}]/u.test(key))) {
+                stats.ambiguous++;
+                continue;
+            }
+            if (keys.length) {
+                stats.keys++;
+                proposed.push({ name, detail: keys.join(" + ") });
+            }
+            else {
+                const create = shown(row, 'button,[role="button"]').filter(node => ["Create", "Create shortcut", "Set shortcut", "Oluştur", "Kısayol oluştur", `Set shortcut for ${name}`, `${name} için kısayol ayarla`].includes(label(node)));
+                if (create.length === 1) {
+                    stats.unassigned++;
+                    proposed.push({ name, detail: "Not assigned" });
+                }
+                else
+                    proposed.push({ name });
+            }
+        }
+        for (const item of proposed) {
+            if (proposed.filter(other => equal(item.name, other.name)).length !== 1) {
+                stats.ambiguous++;
+                continue;
+            }
+            items.push(item);
+        }
+        stats.named = items.length;
+        return result();
+    };
+    // Pets is a closed radio group, not an arbitrary click catalogue.
+    // Read only unique visible names from the two actual associated labels;
+    // never expose the provider's input value or invent a fallback pet.
+    const petsEvidence = () => {
+        if (category !== "Pets" || route !== "https://chatgpt.com/settings/pets" || !region || popup ||
+            !["Choose your pet", "Maskotunu seç"].includes(display(heading)))
+            return null;
+        const sets = document.querySelectorAll('#pets-options');
+        const group = sets[0];
+        if (sets.length !== 1 || !(group instanceof HTMLFieldSetElement) || !region.contains(group) || !visible(group) || !outsideNav(group))
+            return null;
+        const inputs = Array.from(group.querySelectorAll('input[type="radio"][name="chatgpt-pet"]'));
+        if (inputs.length !== 15 || document.querySelectorAll('input[type="radio"][name="chatgpt-pet"]').length !== 15 ||
+            group.querySelectorAll('input').length !== 15 || inputs.filter(n => n.checked).length !== 1)
+            return null;
+        const rows = [];
+        for (const radio of inputs) {
+            if (!radio.id || document.querySelectorAll('#' + CSS.escape(radio.id)).length !== 1 || radio.form ||
+                radio.closest('form,[inert],[hidden],[aria-hidden="true"]'))
+                return null;
+            const labels = Array.from(radio.labels ?? []);
+            const actionable = 'button,a,area,[href],[target],form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable],[tabindex]';
+            if (radio.parentElement?.closest(actionable))
+                return null;
+            if (labels.length !== 2 || labels.some(n => !group.contains(n) || n.control !== radio || n.matches(actionable) || n.hasAttribute("role") || n.parentElement?.closest(actionable)))
+                return null;
+            const namedLabels = labels.filter(visible).map(n => ({ node: n, name: display(n), raw: normalize(n.innerText || "") }));
+            if (namedLabels.some(x => x.raw && !safeOption(x.name)))
+                return null;
+            const names = namedLabels.filter(x => safeOption(x.name));
+            if (new Set(names.map(x => x.name)).size !== 1)
+                return null;
+            const named = names[0];
+            if (!named)
+                return null;
+            const target = named.node;
+            if (Array.from(target.querySelectorAll(actionable + ',input,select,textarea')).some(n => n !== radio))
+                return null;
+            rows.push({ radio, target, name: named.name, selected: radio.checked, disabled: disabled(group) || disabled(radio) || radio.matches(":disabled") || disabled(target) });
+        }
+        if (new Set(rows.map(x => x.name.toLowerCase())).size !== rows.length)
+            return null;
+        return { group, rows };
+    };
     // Never read a value while discovering this editor. Only explicitly
     // associated visible fields in the exact Personalization section qualify.
     const canonicalSettingsAction = (value) => { try {
@@ -550,9 +1096,9 @@ function pageSettings(input) {
     // cluster. No link, internal app ID, permission value or other row text
     // enters the receipt. There is intentionally no navigation or mutation.
     function pluginCatalogEvidence() {
-        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0, headingRows: 0, markedRows: 0, uniqueTextRows: 0, linkTextRows: 0, linkAriaRows: 0, linkLinkedRows: 0, siblingNamed: 0, ambiguousTitles: 0 };
+        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0, headingRows: 0, markedRows: 0, uniqueTextRows: 0, linkTextRows: 0, linkAriaRows: 0, linkLinkedRows: 0, siblingNamed: 0, ambiguousTitles: 0, primaryTitle: 0 };
         let names = [];
-        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}` });
+        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}; primaryTitle=${counts.primaryTitle}` });
         if (category !== "Plugins" || popup || !visible(heading) || !navRoot)
             return diagnostic();
         // First prove actual visible exact source-known settings links outside
@@ -714,6 +1260,35 @@ function pageSettings(input) {
                                         return "";
                                     return accessible;
                                 };
+                                // The actual connected-app settings row uses a linked title
+                                // DIV with exact typography tokens next to a separate
+                                // description DIV. Both are independently rendered; do not
+                                // concatenate status, account or permission strings into a name.
+                                const primaryTitle = (link, row) => {
+                                    const candidates = shown(link, 'div.text-default.font-medium.break-words').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
+                                    const descriptions = shown(link, 'div.text-xs.leading-4.text-secondary').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
+                                    if (!candidates.length)
+                                        return { status: "absent" };
+                                    if (candidates.length !== 1 || descriptions.length !== 1 || candidates[0].parentElement !== descriptions[0].parentElement || candidates[0].contains(descriptions[0]) || descriptions[0].contains(candidates[0]))
+                                        return { status: "conflict" };
+                                    const node = candidates[0], description = descriptions[0], name = appName(display(node)), parts = renderedParts(node, row);
+                                    const detail = renderedParts(description, row), all = renderedParts(link, row);
+                                    if (!name || !parts || parts.length !== 1 || parts[0] !== name || !detail || !detail.some(Boolean) || !all || all.filter(x => x === name).length !== 1 || all.some(p => p && p !== name && !detail.includes(p)))
+                                        return { status: "conflict" };
+                                    for (const attr of ["aria-label", "title"]) {
+                                        const actual = link.getAttribute(attr);
+                                        if (actual !== null && bounded(actual) !== name && !titleAction(actual))
+                                            return { status: "conflict" };
+                                    }
+                                    const labelled = link.getAttribute("aria-labelledby");
+                                    if (labelled !== null) {
+                                        const ids = labelled.split(/\s+/u).filter(Boolean);
+                                        if (ids.length !== 1 || document.querySelectorAll('#' + CSS.escape(ids[0])).length !== 1 || document.getElementById(ids[0]) !== node)
+                                            return { status: "conflict" };
+                                    }
+                                    counts.primaryTitle++;
+                                    return { status: "valid", name };
+                                };
                                 const titleAction = (value) => /^(?:Settings|App settings|Plugin settings|Open settings|Manage|Manage app|Configure|Details|Ayarlar|Uygulama ayarları|Eklenti ayarları|Yönet|Ayrıntılar)$/iu.test(bounded(value));
                                 const siblingName = (link, row) => {
                                     const headingNodes = shown(row, 'h2,h3,h4,h5,h6,[role="heading"][aria-level]').filter(n => outsideNav(n) && !link.contains(n) && !n.contains(link));
@@ -775,9 +1350,14 @@ function pageSettings(input) {
                                 };
                                 const proposed = rowChildren.map(row => {
                                     const link = globalCandidates.find(link => row.contains(link));
-                                    const sibling = siblingName(link, row), direct = exactName(link, row);
-                                    if (sibling.status === "conflict")
+                                    const sibling = siblingName(link, row), direct = exactName(link, row), primary = primaryTitle(link, row);
+                                    if (sibling.status === "conflict" || primary.status === "conflict")
                                         return "";
+                                    if (primary.status === "valid") {
+                                        if (direct && direct !== primary.name || sibling.status === "valid" && sibling.name !== primary.name)
+                                            return "";
+                                        return primary.name;
+                                    }
                                     if (direct)
                                         return sibling.status === "valid" && sibling.name !== direct ? "" : direct;
                                     if (sibling.status === "valid") {
@@ -1378,7 +1958,7 @@ function pageSettings(input) {
         // controls and submenu entries are not interpreted as setting choices.
         const leafField = (category === "General" && /^(?:App language|Language|Display language|Uygulama dili|Dil|Görüntüleme dili|Send message)$/iu.test(drop.label)) ||
             (category === "Personalization" && /^(?:Base style and tone|Style and tone|Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers|Temel stil ve ton|Stil ve ton|Samimi|Coşkulu|Başlıklar ve listeler)$/iu.test(drop.label)) ||
-            (category === "Voice" && /^(?:Voice|Voice selection|Language|Intelligence|Ses|Ses seçimi)$/iu.test(drop.label));
+            (category === "Voice" && /^(?:Language|Read aloud model|Dil)$/iu.test(drop.label));
         const standardSelector = '[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="radio"]';
         const genericSelector = '[role="menuitem"],button[aria-selected],button[aria-checked],[role="button"][aria-selected],[role="button"][aria-checked]';
         const candidates = shown(popup, standardSelector + ',' + genericSelector).filter(n => n instanceof HTMLElement);
@@ -1540,13 +2120,25 @@ function pageSettings(input) {
                         continue;
                     }
                     const value = controlValue(node, name);
+                    const voice = voiceOwner(node, region);
+                    if (category === "Voice" && voice && (!voice.spec.mutable || !voice.meaning)) {
+                        partial = true;
+                        if (voice.spec.kind === "switch") {
+                            if (value !== "true" && value !== "false")
+                                continue;
+                            rows.push({ node, action: "unavailable", item: { id: "voice:" + voice.id, label: name, selected: value === "true", disabled: true, kind: "choice", control: "switch" } });
+                        }
+                        else
+                            rows.push({ node, action: "unavailable", item: { id: "voice:" + voice.id, label: name, ...(value && safeOption(value) && safeVoiceOption(value) ? { detail: value } : {}), disabled: true, kind: "dialog" } });
+                        continue;
+                    }
                     const toggle = node.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]');
                     if (toggle) {
                         if (value !== "true" && value !== "false") {
                             partial = true;
                             continue;
                         }
-                        if (category === "Voice") {
+                        if (category === "Voice" && (voice?.id !== "voice-live-transcription" || !voice.meaning)) {
                             const checked = node instanceof HTMLInputElement && node.type === "checkbox" && !node.indeterminate ? String(node.checked) : node.getAttribute("aria-checked");
                             if (checked !== "true" && checked !== "false") {
                                 partial = true;
@@ -1600,6 +2192,21 @@ function pageSettings(input) {
             else
                 partial = true;
         }
+        if (category === "Pets") {
+            const pets = petsEvidence();
+            if (pets)
+                for (const [i, pet] of pets.rows.entries())
+                    rows.push({ node: pet.target, petRadio: pet.radio, petGroup: pets.group, action: "pet-select", value: pet.name, item: { id: "pet:" + i, label: pet.name, selected: pet.selected, disabled: pet.disabled, kind: "choice" } });
+            else {
+                partial = true;
+                rows.push({ node: null, action: "unavailable", item: { id: "pets-unavailable", label: "Pet choices unavailable", disabled: true, kind: "dialog" } });
+            }
+            const uploads = document.querySelectorAll('#chatgpt-pet-upload');
+            if (uploads.length === 1 && region?.contains(uploads[0]) && visible(uploads[0])) {
+                partial = true;
+                rows.push({ node: null, action: "unavailable", item: { id: "pet-upload", label: "Upload a pet", disabled: true, kind: "dialog" } });
+            }
+        }
         if (category === "Voice" && partial && region) {
             // Bounded structural counts only: no voice names, current values,
             // descriptions, markup, account data or guessed provider controls.
@@ -1617,8 +2224,10 @@ function pageSettings(input) {
             rows.push({ node: null, action: "unavailable", item: { id: "voice-unverified", label: "Some voice settings are unavailable", detail: `voice-fields labels/explicit/associated (Voice; Voice selection; Language; Intelligence; Background conversations; Start with Voice): ${evidence}; raw=${raw}; aria=${aria}; linked=${linked}`, disabled: true, kind: "dialog" } });
         }
         if (category === "Personalization") {
-            const editor = textEvidence();
-            if (editor && disabled(editor.save))
+            const trigger = instructionTrigger(), editor = textEvidence();
+            if (trigger && region?.contains(trigger))
+                rows.push({ node: trigger, action: "edit-instruction-view", item: { id: "custom-instructions", label: "Custom Instructions", kind: "dialog", control: "text" } });
+            else if (editor && disabled(editor.save))
                 rows.push({ node: editor.field, action: "edit-text", item: { id: "custom-instructions", label: "Custom Instructions", kind: "dialog", control: "text" } });
             else {
                 partial = true;
@@ -1626,6 +2235,13 @@ function pageSettings(input) {
                 if (structure.evidence)
                     rows.push({ node: null, action: "unavailable", item: { id: "custom-instructions", label: "Custom Instructions", detail: `Explicit text field and Save ownership not verified (${textDiagnostic}${structure.detail})`, kind: "dialog", control: "text", disabled: true } });
             }
+        }
+        if (category === "Keyboard") {
+            partial = true;
+            const keyboard = keyboardCatalogue();
+            for (const [index, item] of keyboard.items.entries())
+                rows.push({ node: null, action: "unavailable", item: { id: `keyboard-catalog:${index}`, label: item.name, ...(item.detail ? { detail: item.detail } : {}), disabled: true, kind: "dialog" } });
+            rows.push({ node: null, action: "unavailable", item: { id: "keyboard-catalog-diagnostic", label: keyboard.items.length ? "Keyboard shortcuts are read-only" : "Keyboard shortcuts unavailable", detail: keyboard.detail, disabled: true, kind: "dialog" } });
         }
         if (category === "Plugins") {
             partial = true;
@@ -1659,7 +2275,7 @@ function pageSettings(input) {
     if (rows.length === 0 || rows.length > 100 || new Set(rows.map(r => r.item.id)).size !== rows.length)
         return refuse("rows-unverified");
     const fingerprint = JSON.stringify([state.document, route, input.mode, category, Boolean(popup), partial, popupScroll ?? null, rows.map(r => [r.item, r.action, r.value, r.destination])]);
-    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), partial, popupPage, ...(popupScroll !== undefined ? { popupScroll } : {}), popupDiagnostic, ...(category === "Archived chats" ? { archiveRestorable: rows.filter(r => r.action === "archive-prepare").map(r => r.item.id) } : {}), navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value, ...(r.destination ? { destination: r.destination } : {}) })) };
+    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), partial, popupPage, ...(popupScroll !== undefined ? { popupScroll } : {}), popupDiagnostic, ...(rows.some(r => r.action === "edit-instruction-view") ? { instructionView: true } : {}), ...(category === "Archived chats" ? { archiveRestorable: rows.filter(r => r.action === "archive-prepare").map(r => r.item.id) } : {}), navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value, ...(r.destination ? { destination: r.destination } : {}) })) };
     if (input.operation === "read") {
         state.last = { fingerprint, rows, mode: input.mode, route, category };
         return { status: "ready", view };
@@ -1725,6 +2341,9 @@ function pageSettings(input) {
         const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(field, input.text);
         field.dispatchEvent(new Event("input", { bubbles: true }));
+        const afterInput = textEvidence();
+        if (!afterInput || afterInput.field !== field || afterInput.form !== form || afterInput.save !== save || field.value !== input.text || livePopups().length)
+            return refuse("text-save-unconfirmed");
         field.dispatchEvent(new Event("change", { bubbles: true }));
         const fresh = textEvidence();
         if (!fresh || fresh.field !== field || fresh.form !== form || fresh.save !== save || field.value !== input.text || disabled(save) || livePopups().length)
@@ -1845,7 +2464,7 @@ function pageSettings(input) {
     const readOnlyCategory = !popup && row.action === "navigate" && previous?.action === "navigate" &&
         previous.item.label === row.item.label && previous.value === row.value && previous.destination === row.destination && !previous.item.disabled;
     const localBack = input.mode === "section" && !popup && row.action === "back" && row.item.id === "back" && previous?.action === "back" && previous.item.id === "back" && previous.node === null && row.node === null;
-    if (!readOnlyCategory && !localBack && (input.fingerprint !== fingerprint || rows.length !== prior.rows.length || rows.some((r, i) => r.action !== "navigate" && r.node !== prior.rows[i].node)))
+    if (!readOnlyCategory && !localBack && (input.fingerprint !== fingerprint || rows.length !== prior.rows.length || rows.some((r, i) => r.action !== "navigate" && (r.node !== prior.rows[i].node || r.petRadio !== prior.rows[i].petRadio || r.petGroup !== prior.rows[i].petGroup))))
         return refuse("menu-node-changed");
     const node = row.node;
     delete state.last;
@@ -1888,6 +2507,24 @@ function pageSettings(input) {
         }
         node.click();
         return { status: "dispatched", action: "navigate", category: row.value };
+    }
+    if (row.action === "pet-select" && !popup) {
+        const pets = petsEvidence(), p = pets?.rows.filter(x => x.target === node && x.radio === row.petRadio && pets.group === row.petGroup && x.name === row.item.label && x.name === row.value && x.selected === row.item.selected && !x.disabled);
+        if (!p || p.length !== 1)
+            return refuse("pet-selection-unverified");
+        const before = pets.rows.find(x => x.selected).name;
+        // Associated label activation follows the provider's ordinary native
+        // radio behavior. No focus, raw value assignment, or retry.
+        if (!p[0].selected)
+            node.click();
+        return { status: "dispatched", action: "pet-select", label: row.item.label, before, expected: row.item.label };
+    }
+    if (row.action === "toggle" && !popup && category === "Voice" && voiceOwner(node)?.id === "voice-live-transcription" && voiceOwner(node)?.meaning) {
+        const before = controlValue(node, row.item.label);
+        if ((before !== "true" && before !== "false") || row.value !== (before === "true" ? "false" : "true") || !localAction(node))
+            return refuse("control-unavailable");
+        node.click();
+        return { status: "dispatched", action: "toggle", label: row.item.label, before, expected: row.value };
     }
     if (row.action === "toggle" && category !== "Voice" && mutableLabel(category, row.item.label) && !popup) {
         const before = controlValue(node);
@@ -1933,12 +2570,14 @@ function pageSettings(input) {
         return { status: "dispatched", action: "option", label: row.item.label, before, expected };
     }
     const focusOption = (node, popup, field, fieldName, row) => {
+        if (category === "Voice" && !voicePreferencePopup(field, fieldName))
+            return false;
         const beforePresentation = optionPresentation(node, fieldName), beforeLabel = beforePresentation.name, beforeValue = controlValue(field, fieldName), before = popupOptionState(node, popup, beforeLabel, beforeValue);
         if (beforeLabel !== row.item.label || beforePresentation.detail !== row.item.detail || !safeChoice(beforeLabel) || before.selected !== row.item.selected || before.check !== (row.action === "check-option"))
             return false;
         const beforeSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
         node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || languageDisabled(node, fieldName) || popupFor(field) !== popup || !popup.contains(node))
+        if (!localAction(node) || !visible(node) || languageDisabled(node, fieldName) || popupFor(field) !== popup || !popup.contains(node) || category === "Voice" && !voicePreferencePopup(field, fieldName))
             return false;
         const afterPresentation = optionPresentation(node, fieldName), afterLabel = afterPresentation.name, afterValue = controlValue(field, fieldName), after = popupOptionState(node, popup, afterLabel, afterValue);
         const afterSemantics = [node.getAttribute("aria-haspopup"), node.getAttribute("aria-expanded"), node.hasAttribute("data-state"), node.hasAttribute("data-radix-collection-item")];
@@ -2217,7 +2856,7 @@ export function createAssistantAccountSettings(contents) {
             }
             // A genuine option/switch is never clicked a second time. Read only
             // after dispatch, and require the expected selected value or state.
-            const expected = (v) => v.route === view.route && v.items.some(item => result.action === "toggle" ? !v.popup && item.id.startsWith("control:") && item.label === result.label && item.selected === (result.expected === "true") : v.popup ? item.id.startsWith("option:") && v.title === result.label && item.label === result.expected && item.selected === true : item.id.startsWith("control:") && (item.selected && item.label === result.label || item.label === result.label && item.detail === result.expected));
+            const expected = (v) => v.route === view.route && v.items.some(item => result.action === "pet-select" ? !v.popup && item.id.startsWith("pet:") && item.label === result.expected && item.selected === true : result.action === "toggle" ? !v.popup && item.id.startsWith("control:") && item.label === result.label && item.selected === (result.expected === "true") : v.popup ? item.id.startsWith("option:") && v.title === result.label && item.label === result.expected && item.selected === true : item.id.startsWith("control:") && (item.selected && item.label === result.label || item.label === result.label && item.detail === result.expected));
             const next = await readUntil("section", expected, 2300);
             if (next)
                 return present(next, "section");
@@ -2235,13 +2874,13 @@ export function createAssistantAccountSettings(contents) {
             if (textEditor || !current || current.token !== token || id !== "custom-instructions" || value !== undefined || !current.view.items.some(item => item.id === id && !item.disabled && item.control === "text"))
                 return refuse("text-editor-stale");
         }
-        else if (!textEditor || textEditor.token !== token || id !== undefined || operation === "cancel" && value !== undefined || operation === "save" && (typeof value !== "string" || value.length < 1 || value.length > textEditor.maxLength))
+        else if (!textEditor || textEditor.token !== token || id !== undefined || operation === "cancel" && value !== undefined || operation === "save" && (textEditor.fields ? (!value || typeof value !== "object" || Object.keys(value).length !== 4 || Object.entries(textEditor.fields).some(([key, max]) => typeof value[key] !== "string" || value[key].length > max)) : typeof value !== "string" || value.length < 1 || value.length > textEditor.maxLength))
             return refuse("text-editor-stale");
         const prior = current, editor = textEditor;
         current = null;
         textEditor = null;
         busy = true;
-        const deadline = Date.now() + 5000;
+        const deadline = Date.now() + 7000;
         const route = prior?.view.route ?? editor?.route, document = prior?.view.document ?? editor?.document;
         const compatible = () => Boolean(route && document && alive() && stillSelected() && Date.now() < deadline && canonicalSettingsRoute(contents.getURL()) === route && !contents.isLoadingMainFrame());
         async function call(request) {
@@ -2272,7 +2911,27 @@ export function createAssistantAccountSettings(contents) {
         }
         try {
             if (operation === "open" && prior) {
-                const next = randomUUID(), r = await call({ operation: "text-open", editor: next, id: id, fingerprint: prior.view.fingerprint });
+                const next = randomUUID();
+                if (prior.view.instructionView) {
+                    const opened = await call({ operation: "instruction-open", editor: next, id: id, fingerprint: prior.view.fingerprint });
+                    if (opened?.status !== "instruction-opened")
+                        return menu("refused", "instruction-editor-unverified");
+                    while (compatible()) {
+                        const r = await call({ operation: "instruction-read", editor: next });
+                        if (r?.status === "instruction-fields" && r.fields.length === 4 && r.fields.every(field => typeof field.value === "string" && Number.isInteger(field.maxLength) && field.maxLength > 0 && field.maxLength <= 8192 && field.value.length <= field.maxLength)) {
+                            const first = r.fields.find(field => field.id === "instructions");
+                            if (!first)
+                                return menu("refused", "instruction-editor-unverified");
+                            textEditor = { token: next, route: prior.view.route, document: prior.view.document, maxLength: first.maxLength, fields: Object.fromEntries(r.fields.map(field => [field.id, field.maxLength])) };
+                            return { outcome: "confirmed", editor: { token: next, label: "Custom Instructions", value: first.value, maxLength: first.maxLength, fields: r.fields } };
+                        }
+                        if (r?.status === "refused")
+                            break;
+                        await sleep(120);
+                    }
+                    return uncertain("instruction-editor-unconfirmed");
+                }
+                const r = await call({ operation: "text-open", editor: next, id: id, fingerprint: prior.view.fingerprint });
                 if (r?.status !== "text-open" || typeof r.value !== "string" || r.value.length > 8192 || !Number.isInteger(r.maxLength) || r.maxLength < 1 || r.maxLength > 8192 || r.value.length > r.maxLength)
                     return menu("refused", "text-editor-unverified");
                 textEditor = { token: next, route: prior.view.route, document: prior.view.document, maxLength: r.maxLength };
@@ -2280,6 +2939,50 @@ export function createAssistantAccountSettings(contents) {
             }
             if (!editor)
                 return refuse("text-editor-stale");
+            if (editor.fields) {
+                if (operation === "cancel") {
+                    const r = await call({ operation: "instruction-cancel", editor: editor.token });
+                    if (r?.status !== "instruction-cancelled")
+                        return uncertain("instruction-cancel-unconfirmed");
+                    while (compatible()) {
+                        const result = await call({ operation: "instruction-return", editor: editor.token });
+                        if (result?.status === "instruction-cancelled")
+                            return menu("confirmed");
+                        await sleep(120);
+                    }
+                    return uncertain("instruction-cancel-unconfirmed");
+                }
+                const sent = await call({ operation: "instruction-save", editor: editor.token, fields: value });
+                if (sent?.status !== "instruction-saved")
+                    return uncertain("instruction-save-unconfirmed");
+                let stable = 0, observations = 0;
+                while (compatible()) {
+                    const verified = await call({ operation: "instruction-verify", editor: editor.token });
+                    if (verified?.status === "instruction-verified") {
+                        if (!stable)
+                            stable = Date.now();
+                        observations++;
+                        if (observations >= 3 && Date.now() - stable >= 700) {
+                            const finished = await call({ operation: "instruction-finish", editor: editor.token });
+                            if (finished?.status !== "instruction-cancelled")
+                                return { outcome: "confirmed" };
+                            while (compatible()) {
+                                const returned = await call({ operation: "instruction-return", editor: editor.token });
+                                if (returned?.status === "instruction-cancelled")
+                                    return menu("confirmed");
+                                await sleep(120);
+                            }
+                            return { outcome: "confirmed" };
+                        }
+                    }
+                    else {
+                        stable = 0;
+                        observations = 0;
+                    }
+                    await sleep(120);
+                }
+                return uncertain("instruction-save-unconfirmed");
+            }
             if (operation === "cancel") {
                 const r = await call({ operation: "text-cancel", editor: editor.token });
                 return menu(r?.status === "text-confirmed" ? "confirmed" : "uncertain", r?.status === "text-confirmed" ? undefined : "text-editor-close-unconfirmed");

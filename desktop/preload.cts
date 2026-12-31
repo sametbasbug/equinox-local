@@ -1,5 +1,7 @@
 import electron = require("electron");
 const { contextBridge, ipcRenderer } = electron;
+type InstructionValues={instructions:string;nickname:string;occupation:string;about:string};
+type AccountTextRequest={tabId:string;route:string;operation:"open"|"save"|"cancel";token:string;id?:string;text?:string|InstructionValues};
 const COMPANION_IDS = ["nyx", "hemera", "asteria", "selene"] as const;
 const isCompanionId = (value: unknown): value is typeof COMPANION_IDS[number] =>
   COMPANION_IDS.some(id => id === value);
@@ -73,6 +75,12 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
     assistantPresentation:(active=true,readinessOnly=false)=>ipcRenderer.invoke("equinox-shell:assistant-presentation",active,readinessOnly),
     assistantPresentationAct:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-presentation-act",value),
     assistantNativeMenu:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-native-menu",value),
+    assistantSidebarAction:(value:unknown)=>{
+      const operation=value&&typeof value==="object"?(value as {operation?:unknown}).operation:undefined;
+      if(operation!=="recover"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"sidebar-user-gesture"});
+      return ipcRenderer.invoke("equinox-shell:assistant-sidebar-action",value);
+    },
+    assistantSidebarProject:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-sidebar-project",value):Promise.resolve({outcome:"refused",reason:"sidebar-project-user-gesture"}),
     assistantAttachment:(value:unknown)=>{
       // A file chooser/upload/removal/send must originate in a real local UI
       // gesture; acknowledgement only retires an already confirmed receipt.
@@ -80,7 +88,8 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
       if(operation!=="acknowledge"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"attachment-user-gesture"});
       return ipcRenderer.invoke("equinox-shell:assistant-attachment",value);
     },
-    assistantAccountText:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-account-text",value),
+    assistantAccountText:(value:AccountTextRequest)=>navigator.userActivation?.isActive?
+      ipcRenderer.invoke("equinox-shell:assistant-account-text",value):Promise.resolve({outcome:"refused",reason:"account-text-user-activation-required"}),
     assistantAccountPrivacy:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-account-privacy",value),
     assistantSignIn:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-sign-in",value),
     assistantDraftPresence:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-draft-presence",value),

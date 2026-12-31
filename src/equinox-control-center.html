@@ -826,9 +826,10 @@
                   <h3>Assistant</h3>
                 </div>
                 <button type="button" id="assistant-native-new" class="assistant-native-new" title="New chat" aria-label="New chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M13.5 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7.5M12 12l.5-3 7-7 2 2-7 7-2.5 1Z"/></svg><span>New chat</span></button>
-                <label class="assistant-native-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.5 15.5 4 4"/></svg><input id="assistant-native-search" type="search" placeholder="Find displayed chats" aria-label="Find displayed chats" autocomplete="off"></label>
+                  <button type="button" id="assistant-native-history" class="assistant-native-subtle assistant-native-global-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.3"/><path d="m15.4 15.4 4.1 4.1"/></svg><span>Search all chats</span><span class="assistant-native-chevron" aria-hidden="true">›</span></button>
+                <label class="assistant-native-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.6" cy="10.6" r="6.3"/><path d="m15.5 15.5 4 4"/></svg><input id="assistant-native-search" type="search" placeholder="Filter displayed chats" aria-label="Filter displayed chats" autocomplete="off"></label>
                 <nav id="assistant-native-conversations" class="assistant-native-conversations" aria-label="Conversations"></nav>
-                <p id="assistant-native-history-note" class="assistant-native-sidebar-note" hidden></p>
+                <p id="assistant-native-history-note" class="assistant-native-sidebar-note" role="status" hidden></p>
                 <div class="assistant-native-sidebar-bottom">
                   <button id="assistant-native-saved-drafts" class="assistant-native-subtle" type="button" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8m-8 4h8m-8 4h5"/></svg><span>Saved drafts</span></button>
                   <section id="assistant-native-drafts-panel" class="assistant-native-drafts-panel" aria-label="Saved drafts" hidden>
@@ -836,7 +837,7 @@
                     <select id="assistant-provider-draft-select" aria-label="Choose saved draft" hidden></select>
                     <div><button id="assistant-provider-copy-draft" class="button secondary compact" type="button" hidden>Copy saved draft</button><button id="assistant-provider-discard-draft" class="button secondary compact" type="button" hidden>Discard saved draft</button></div>
                   </section>
-                  <button type="button" id="assistant-native-history" class="assistant-native-subtle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 9m0-5v5h5m3-1v4l3 2"/></svg><span>All history and search</span><span class="assistant-native-chevron" aria-hidden="true">›</span></button>
+
                   <button id="assistant-native-account" class="assistant-native-account" type="button" title="Account settings" aria-label="Account settings" hidden><span class="assistant-native-avatar" id="assistant-native-account-avatar" aria-hidden="true"></span><span class="assistant-native-account-details"><strong id="assistant-native-account-name"></strong><small id="assistant-native-account-caption">ChatGPT account</small></span><svg class="assistant-native-account-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
                 </div>
               </aside>
@@ -1583,6 +1584,19 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <section id="assistant-native-sidebar-menu" class="assistant-native-menu assistant-native-sidebar-menu" role="dialog" aria-labelledby="assistant-native-sidebar-menu-title" hidden>
+    <header class="assistant-native-menu-header">
+      <strong id="assistant-native-sidebar-menu-title"></strong>
+      <button id="assistant-native-sidebar-menu-close" class="assistant-native-icon" type="button" title="Close" aria-label="Close">×</button>
+    </header>
+    <p id="assistant-native-sidebar-menu-status" class="assistant-native-menu-status" role="status" hidden></p>
+    <div id="assistant-native-sidebar-menu-items" class="assistant-native-menu-items" role="group" aria-label="Conversation actions"></div>
+    <section id="assistant-native-sidebar-rename" class="assistant-native-sidebar-rename" hidden>
+      <label class="field"><span>Rename conversation</span><input id="assistant-native-sidebar-rename-value" type="text" maxlength="200" autocomplete="off"></label>
+      <div class="assistant-native-account-text-actions"><button id="assistant-native-sidebar-rename-cancel" class="button secondary compact" type="button">Cancel</button><button id="assistant-native-sidebar-rename-save" class="button primary compact" type="button">Save</button></div>
+    </section>
+    <button id="assistant-native-sidebar-menu-recover" class="button secondary compact" type="button" hidden>Recover menu</button>
+  </section>
   <div id="assistant-native-account-backdrop" class="assistant-native-account-backdrop" hidden aria-hidden="true"></div>
   <section id="assistant-native-menu" class="assistant-native-menu" aria-labelledby="assistant-native-menu-title" tabindex="-1" hidden>
     <header class="assistant-native-menu-header">
@@ -1623,9 +1637,23 @@
         </section>
         <section id="assistant-native-account-text-editor" class="assistant-native-account-text-editor" aria-labelledby="assistant-native-account-category-title" hidden>
           <p>Tell ChatGPT what it should keep in mind when responding. Changes apply to your connected account.</p>
-          <label class="field" for="assistant-native-account-text-value"><span>Custom Instructions</span>
+          <label class="field" for="assistant-native-account-text-value"><span id="assistant-native-account-text-label">Custom Instructions</span>
             <textarea id="assistant-native-account-text-value" rows="8" spellcheck="true" autocomplete="off"></textarea>
           </label>
+          <div id="assistant-native-account-text-profile" class="assistant-native-account-text-profile" hidden>
+            <label class="field" for="assistant-native-account-text-nickname"><span>Nickname</span>
+              <textarea id="assistant-native-account-text-nickname" rows="2" autocomplete="off" aria-describedby="assistant-native-account-text-nickname-count"></textarea>
+              <small id="assistant-native-account-text-nickname-count" class="assistant-native-account-text-count"></small>
+            </label>
+            <label class="field" for="assistant-native-account-text-occupation"><span>Occupation</span>
+              <textarea id="assistant-native-account-text-occupation" rows="2" autocomplete="off" aria-describedby="assistant-native-account-text-occupation-count"></textarea>
+              <small id="assistant-native-account-text-occupation-count" class="assistant-native-account-text-count"></small>
+            </label>
+            <label class="field assistant-native-account-text-about" for="assistant-native-account-text-about"><span>More about you</span>
+              <textarea id="assistant-native-account-text-about" rows="4" autocomplete="off" aria-describedby="assistant-native-account-text-about-count"></textarea>
+              <small id="assistant-native-account-text-about-count" class="assistant-native-account-text-count"></small>
+            </label>
+          </div>
           <p id="assistant-native-account-text-clear-note" role="status" hidden>Clearing this setting is not available in Assistant yet.</p>
           <div class="assistant-native-account-text-actions">
             <span id="assistant-native-account-text-count" class="assistant-native-account-text-count" aria-live="polite"></span>
