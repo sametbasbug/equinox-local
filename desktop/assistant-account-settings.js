@@ -402,7 +402,7 @@ function pageSettings(input) {
     // arbitrary button content to diagnose the unavailable editor.
     const textStructureDiagnostic = () => {
         if (category !== "Personalization" || route !== "https://chatgpt.com/settings/personalization" || popup)
-            return "";
+            return { detail: "", evidence: false };
         const clamp = (n) => Math.min(n, 99);
         const count = (selector, scope = document) => {
             const all = Array.from(scope.querySelectorAll(selector)).filter(outsideNav);
@@ -412,12 +412,12 @@ function pageSettings(input) {
         const editor = '[role="textbox"],[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]';
         const triggers = Array.from(document.querySelectorAll('button,[role="button"]')).filter(n => outsideNav(n) && visible(n));
         if (triggers.length > 350)
-            return "; structure=over-budget";
+            return { detail: "; structure=over-budget", evidence: false };
         // XPath returns only exact matching static label elements; no account
         // instruction or preview string is projected into this diagnostic.
         const result = document.evaluate(".//*[not(*) and normalize-space(text())='Custom Instructions']", document.body, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
         if (result.snapshotLength > 40)
-            return "; structure=over-budget";
+            return { detail: "; structure=over-budget", evidence: false };
         const labels = [];
         for (let i = 0; i < result.snapshotLength; i++) {
             const n = result.snapshotItem(i);
@@ -442,7 +442,7 @@ function pageSettings(input) {
                 if (buttons.length > 1)
                     break;
             }
-        return `; structure: native=${count(native)}; scoped=${region ? count(native, region) : "0/0"}; alt=${count(editor)}; labels=${clamp(labels.length)}; scoped-labels=${clamp(labels.filter(n => region?.contains(n)).length)}; triggers=${clamp(exactTrigger.length)}; dialog=${clamp(dialogTrigger.length)}; closed=${clamp(closedTriggers.length)}; row=${clamp(rowButtons.size)}`;
+        return { detail: `; structure: native=${count(native)}; scoped=${region ? count(native, region) : "0/0"}; alt=${count(editor)}; labels=${clamp(labels.length)}; scoped-labels=${clamp(labels.filter(n => region?.contains(n)).length)}; triggers=${clamp(exactTrigger.length)}; dialog=${clamp(dialogTrigger.length)}; closed=${clamp(closedTriggers.length)}; row=${clamp(rowButtons.size)}`, evidence: labels.length > 0 || exactTrigger.length > 0 };
     };
     const textEvidence = () => {
         if (category !== "Personalization" || popup || route !== "https://chatgpt.com/settings/personalization" || !region ||
@@ -1181,7 +1181,9 @@ function pageSettings(input) {
                 rows.push({ node: editor.field, action: "edit-text", item: { id: "custom-instructions", label: "Custom Instructions", kind: "dialog", control: "text" } });
             else {
                 partial = true;
-                rows.push({ node: null, action: "unavailable", item: { id: "custom-instructions", label: "Custom Instructions", detail: `Explicit text field and Save ownership not verified (${textDiagnostic}${textStructureDiagnostic()})`, kind: "dialog", control: "text", disabled: true } });
+                const structure = textStructureDiagnostic();
+                if (structure.evidence)
+                    rows.push({ node: null, action: "unavailable", item: { id: "custom-instructions", label: "Custom Instructions", detail: `Explicit text field and Save ownership not verified (${textDiagnostic}${structure.detail})`, kind: "dialog", control: "text", disabled: true } });
             }
         }
         if (category === "Plugins") {
