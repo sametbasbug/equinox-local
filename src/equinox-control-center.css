@@ -1866,6 +1866,12 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-project-conversation:hover:not(:disabled) { background:var(--workspace-hover); }
 .assistant-native-project-conversation:disabled { opacity:.6;cursor:default; }
 .assistant-native-project-sources { display:flex;flex-direction:column;align-items:center;gap:9px;text-align:center;padding:clamp(28px,7vh,60px) 14px;border:1px dashed var(--line-strong);border-radius:11px; }
+.assistant-native-project-upload-files { display:flex;flex-direction:column;gap:4px;max-height:190px;overflow:auto; }
+.assistant-native-project-upload-file { display:flex;gap:7px;align-items:center;padding:7px 8px;border:1px solid var(--line);border-radius:6px;min-width:0; }
+.assistant-native-project-upload-file svg { flex:none;width:15px;height:15px;color:var(--muted); }
+.assistant-native-project-upload-file span { flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px; }
+.assistant-native-project-upload-file small { flex:none;color:var(--muted);font-size:11px; }
+.assistant-native-project-upload-controls { display:flex;gap:5px;justify-content:flex-end;flex-wrap:wrap;padding-top:5px; }
 .assistant-native-project-add-source { margin-top:3px;align-self:center; }
 .assistant-native-project-sources svg { width:29px;height:29px;color:var(--muted); }
 .assistant-native-project-sources strong { font-size:14px;font-weight:600; }

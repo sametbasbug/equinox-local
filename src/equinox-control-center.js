@@ -1213,7 +1213,32 @@ function projectSourceMenuAvailable(id) {
 function verifiedProjectSourceMenu(menu) {
     return menu && typeof menu.token === "string" && menu.token.length > 0 && menu.token.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(menu.token) &&
         Array.isArray(menu.items) && menu.items.length === 5 && menu.items.every(item => item && ["upload-file", "paste-text", "space", "slack", "google-drive"].includes(item.id) &&
-        typeof item.label === "string" && item.label.length > 0 && item.label.length <= 120 && item.disabled === true) && new Set(menu.items.map(item => item.id)).size === 5 ? menu : null;
+        typeof item.label === "string" && item.label.length > 0 && item.label.length <= 120 && typeof item.disabled === "boolean" && (item.id === "upload-file" || item.disabled === true)) && new Set(menu.items.map(item => item.id)).size === 5 ? menu : null;
+}
+function verifiedProjectSourceUpload(upload, target) {
+    if (!upload || upload.route !== target.route || upload.id !== target.id || typeof upload.token !== "string" || !upload.token || upload.token.length > 256 ||
+        /[\u0000-\u001f\u007f]/u.test(upload.token) || !["choosing", "staged", "uploading", "uncertain"].includes(upload.state) ||
+        !Array.isArray(upload.files) || upload.files.length > 20 || (upload.state === "choosing" ? upload.files.length !== 0 : upload.files.length === 0))
+        return null;
+    const names = new Set();
+    let total = 0;
+    for (const file of upload.files) {
+        if (!file || typeof file.name !== "string" || !file.name || file.name.length > 255 || /[\u0000-\u001f\u007f/\\]/u.test(file.name) ||
+            !Number.isSafeInteger(file.size) || file.size < 0 || file.size > 512 * 1024 * 1024)
+            return null;
+        const key = file.name.normalize("NFC").toLocaleLowerCase("en-US");
+        if (names.has(key))
+            return null;
+        names.add(key);
+        total += file.size;
+    }
+    return total <= 512 * 1024 * 1024 ? upload : null;
+}
+function sameProjectSourceFiles(a, b) {
+    return a.files.length === b.files.length && a.files.every((file, index) => file.name === b.files[index]?.name && file.size === b.files[index]?.size);
+}
+function canDispatchProjectSourceUpload(menu) {
+    return menu.projectSources === true && menu.sourceUpload?.state === "staged" && !menu.busy && !menu.uncertain && !menu.sourceUploadAttempted;
 }
 async function invokeAssistantProjectSources(menu, operation) {
     const bridge = window.equinoxShell, current = assistantPresentationSnapshot;
@@ -1221,13 +1246,24 @@ async function invokeAssistantProjectSources(menu, operation) {
         !assistantPresentationEligible() || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) ||
         assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) || projectOperationBlocked(menu.tabId) || current?.snapshot.route !== menu.route)
         return false;
-    if (operation === "open" && (menu.uncertain || menu.sourceMenu || !currentProjectSourceOwner(menu.id) || current?.snapshot.token !== menu.projectSnapshotToken))
+    if (operation === "open" && (menu.uncertain || menu.sourceMenu || menu.sourceUpload || !currentProjectSourceOwner(menu.id) || current?.snapshot.token !== menu.projectSnapshotToken))
         return false;
-    if (operation === "close" && (menu.uncertain || !menu.sourceMenu?.token))
+    if (operation === "close" && (menu.uncertain || menu.sourceUpload || !menu.sourceMenu?.token))
         return false;
-    const token = operation === "open" ? menu.projectSnapshotToken : operation === "close" ? menu.sourceMenu?.token : undefined;
+    if (operation === "choose-files" && (menu.uncertain || menu.sourceUpload || !menu.sourceMenu?.items.some(item => item.id === "upload-file" && !item.disabled)))
+        return false;
+    if ((operation === "upload-files" || operation === "cancel-files") && !canDispatchProjectSourceUpload(menu))
+        return false;
+    const priorUpload = menu.sourceUpload;
+    const token = operation === "open" ? menu.projectSnapshotToken : operation === "close" || operation === "choose-files" ? menu.sourceMenu?.token :
+        operation === "upload-files" || operation === "cancel-files" ? priorUpload?.token : undefined;
+    if (operation !== "recover" && !token)
+        return false;
     menu.busy = true;
     menu.notice = "";
+    menu.sourceOperation = operation;
+    if (operation === "upload-files")
+        menu.sourceUploadAttempted = true;
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
     renderSidebarRowMenu();
@@ -1236,12 +1272,13 @@ async function invokeAssistantProjectSources(menu, operation) {
     try {
         receipt = await bridge.assistantProjectSources({ tabId: menu.tabId, route: menu.route, id: menu.id, operation, ...(token ? { token } : {}) });
     }
-    catch { /* Never repeat a lost provider popup action. */ }
+    catch { /* A lost chooser or upload receipt cannot authorize a second action. */ }
     if (assistantSidebarRowMenu !== menu)
         return false;
     menu.busy = false;
-    const fresh = verifiedProjectSourceMenu(receipt?.menu);
-    if (receipt?.outcome === "confirmed" && fresh && (operation === "open" || operation === "recover")) {
+    delete menu.sourceOperation;
+    const fresh = verifiedProjectSourceMenu(receipt?.menu), upload = verifiedProjectSourceUpload(receipt?.upload, menu);
+    if (receipt?.outcome === "confirmed" && fresh && !receipt.upload && !menu.sourceUpload && !menu.sourceUploadAttempted && (operation === "open" || operation === "recover")) {
         menu.sourceMenu = fresh;
         menu.uncertain = false;
         menu.notice = "";
@@ -1249,7 +1286,52 @@ async function invokeAssistantProjectSources(menu, operation) {
         renderAssistantPresentation();
         return false;
     }
-    if (receipt?.outcome === "confirmed" && !receipt.menu && operation !== "open") {
+    if (upload && !receipt?.menu && (operation === "choose-files" || operation === "recover" || operation === "upload-files" || operation === "cancel-files")) {
+        // A stage is admitted only by a verified native chooser receipt or
+        // an exact read-only recovery. The provider is never sent a local path.
+        const same = !priorUpload || sameProjectSourceFiles(priorUpload, upload);
+        if (same && (receipt?.outcome === "confirmed" && upload.state === "staged" && (operation === "recover" || operation === "choose-files" && receipt.menuClosed === true) ||
+            receipt?.outcome === "refused" && upload.state === "staged" && !!priorUpload && (operation === "upload-files" || operation === "cancel-files"))) {
+            menu.sourceUpload = upload;
+            delete menu.sourceMenu;
+            if (receipt.outcome === "refused" && operation === "upload-files") {
+                // The main process expressly refused before any provider dispatch.
+                menu.sourceUploadAttempted = false;
+            }
+            menu.uncertain = !!menu.sourceUploadAttempted;
+            menu.notice = menu.uncertain ? "Files may have been uploaded; the result is unverified. No upload will be repeated." :
+                receipt.outcome === "refused" ? (operation === "cancel-files" ? "The selected files could not be cancelled." : "The upload was not started.") : "";
+            renderSidebarRowMenu(true);
+            renderAssistantPresentation();
+            return false;
+        }
+        if (same && (upload.state === "choosing" || upload.state === "uploading" || upload.state === "uncertain")) {
+            menu.sourceUpload = upload;
+            delete menu.sourceMenu;
+            if (upload.state === "uploading" || upload.state === "uncertain" && !(operation === "cancel-files" && receipt?.reason === "project-source-cleanup-pending"))
+                menu.sourceUploadAttempted = true;
+            menu.uncertain = true;
+            menu.notice = menu.sourceUploadAttempted ? "Files may have been uploaded; the result is unverified. No upload will be repeated." :
+                receipt?.reason === "project-source-cleanup-pending" ? "Selected file cleanup could not be verified. Close this tab if recovery remains unavailable." : "The file chooser is not yet verified. Recover the source controls before continuing.";
+            renderSidebarRowMenu(true);
+            renderAssistantPresentation();
+            return false;
+        }
+    }
+    if (!receipt?.menu && !receipt?.upload && receipt?.menuClosed === true &&
+        (receipt.outcome === "cancelled" && (operation === "choose-files" || operation === "cancel-files" || operation === "recover") ||
+            receipt.outcome === "refused" && (operation === "choose-files" || operation === "recover")) && !menu.sourceUploadAttempted) {
+        if (receipt.outcome === "refused")
+            assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "No project source files were selected." };
+        forgetSidebarRowMenu();
+        invalidateAssistantPresentation(true);
+        syncEmbeddedChatLayout();
+        return true;
+    }
+    if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.upload && !menu.sourceUploadAttempted &&
+        (operation === "close" && !menu.sourceUpload || operation === "recover" && menu.sourceUpload?.state !== "uploading")) {
+        // The exact owner reports no retained stage. This can settle a lost
+        // local cancellation, but can never establish that an attempted upload succeeded.
         forgetSidebarRowMenu();
         invalidateAssistantPresentation(true);
         syncEmbeddedChatLayout();
@@ -1268,7 +1350,7 @@ async function invokeAssistantProjectSources(menu, operation) {
         return false;
     }
     menu.uncertain = true;
-    menu.notice = "The source menu could not be verified. Recover the menu before continuing.";
+    menu.notice = menu.sourceUploadAttempted ? "Files may have been uploaded; the result is unverified. No upload will be repeated." : "The source menu could not be verified. Recover the menu before continuing.";
     renderSidebarRowMenu(true);
     renderAssistantPresentation();
     return false;
@@ -1278,12 +1360,12 @@ async function openAssistantProjectSources(id, anchor) {
     if (!current?.snapshot.route || !current.snapshot.token || !page || !projectSourceMenuAvailable(id))
         return;
     assistantSidebarRowRefusal = null;
-    assistantSidebarRowMenu = { tabId: current.tabId, route: current.snapshot.route, id, title: localizeUiText("Add source"), anchor, busy: false, uncertain: false, notice: "", projectSources: true, projectSnapshotToken: current.snapshot.token };
+    assistantSidebarRowMenu = { tabId: current.tabId, route: current.snapshot.route, id, title: localizeUiText("Add source"), anchor, busy: false, uncertain: false, notice: "", projectSources: true, projectSnapshotToken: current.snapshot.token, sourceProjectTitle: page.title };
     renderSidebarRowMenu();
     await invokeAssistantProjectSources(assistantSidebarRowMenu, "open");
 }
 function closeOrRecoverSidebarMenu(menu) {
-    return menu.projectSources ? invokeAssistantProjectSources(menu, menu.uncertain ? "recover" : "close") : menu.project ? invokeAssistantProjectMenu(menu, menu.uncertain ? "recover" : menu.projectEditor ? "rename-cancel" : "close") : invokeSidebarRowMenu(menu, menu.uncertain ? "recover" : "close");
+    return menu.projectSources ? menu.sourceUpload && !menu.uncertain ? Promise.resolve(false) : invokeAssistantProjectSources(menu, menu.uncertain ? "recover" : "close") : menu.project ? invokeAssistantProjectMenu(menu, menu.uncertain ? "recover" : menu.projectEditor ? "rename-cancel" : "close") : invokeSidebarRowMenu(menu, menu.uncertain ? "recover" : "close");
 }
 function verifiedSidebarRowMenu(value) {
     const allowed = ["pin", "unpin", "rename", "archive", "share", "copy-link", "lock", "move-project", "delete"];
@@ -1318,13 +1400,14 @@ function renderSidebarRowMenu(focus = false) {
         rename.hidden = true;
         return;
     }
-    $("assistant-native-sidebar-menu-title").textContent = menu.menu?.projectTargets !== undefined ? localizeUiText("Move to project") : menu.title;
+    $("assistant-native-sidebar-menu-title").textContent = menu.sourceUpload ? localizeUiText("Project source files") : menu.menu?.projectTargets !== undefined ? localizeUiText("Move to project") : menu.title;
     popup.setAttribute("aria-busy", String(menu.busy));
     const status = $("assistant-native-sidebar-menu-status");
     status.hidden = !menu.busy && !menu.notice;
-    setText("assistant-native-sidebar-menu-status", menu.busy ? "Loading options…" : menu.notice);
+    setText("assistant-native-sidebar-menu-status", menu.busy ? (menu.sourceOperation === "choose-files" ? "Choosing project files…" : menu.sourceOperation === "upload-files" ? "Uploading project files…" : menu.sourceOperation === "cancel-files" ? "Cancelling selected files…" : "Loading options…") : menu.notice);
     const operationLocked = menu.busy || !!assistantNativeAction || !!assistantMenuState || assistantProviderOpen || projectOperationBlocked(menu.tabId) || transcriptBlocksTab(menu.tabId);
     const close = $("assistant-native-sidebar-menu-close"), submenu = menu.menu?.projectTargets !== undefined;
+    close.hidden = !!menu.sourceUpload && !menu.uncertain;
     close.disabled = operationLocked;
     close.textContent = menu.uncertain ? "↻" : submenu ? "‹" : "×";
     close.title = localizeUiText(menu.uncertain ? "Recover menu" : submenu ? "Back to conversation actions" : "Close");
@@ -1368,23 +1451,80 @@ function renderSidebarRowMenu(focus = false) {
         }
     }
     if (menu.projectSources) {
-        for (const item of menu.sourceMenu?.items ?? []) {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.className = "assistant-native-menu-item";
-            button.disabled = true;
-            const label = document.createElement("span");
-            label.textContent = localizeUiText(item.label);
-            const unavailable = document.createElement("small");
-            unavailable.textContent = localizeUiText("Unavailable");
-            button.append(label, unavailable);
-            options.push(button);
+        if (menu.sourceUpload) {
+            const upload = menu.sourceUpload, head = document.createElement("p");
+            head.className = "assistant-native-inline-note";
+            head.textContent = menu.sourceProjectTitle ? localizeUiText("Destination project") + ": " + menu.sourceProjectTitle : localizeUiText("Destination: this project");
+            options.push(head);
+            if (upload.files.length) {
+                const files = document.createElement("div");
+                files.className = "assistant-native-project-upload-files";
+                files.setAttribute("aria-label", localizeUiText("Selected project files"));
+                for (const file of upload.files) {
+                    const row = document.createElement("div");
+                    row.className = "assistant-native-project-upload-file";
+                    const name = document.createElement("span");
+                    name.textContent = file.name;
+                    name.title = file.name;
+                    const size = document.createElement("small");
+                    size.textContent = file.size >= 1024 * 1024 ? (file.size / (1024 * 1024)).toFixed(1) + " MiB" : Math.ceil(file.size / 1024) + " KiB";
+                    row.append(assistantIcon("M6 3h8l4 4v14H6zM14 3v5h4"), name, size);
+                    files.append(row);
+                }
+                options.push(files);
+            }
+            const detail = document.createElement("p");
+            detail.className = "assistant-native-inline-note";
+            detail.textContent = localizeUiText(menu.sourceUploadAttempted || upload.state === "uploading" ?
+                "Files may have been uploaded; the result is unverified. Do not upload them again." :
+                upload.state === "uncertain" ? "Selected file cleanup could not be verified. Close this tab if recovery remains unavailable." : upload.state === "choosing" ? "The native file chooser has not finished." : "Files are staged locally and have not been uploaded. Upload sends these files to this project.");
+            options.push(detail);
+            if (upload.state === "staged" && !menu.sourceUploadAttempted) {
+                const controls = document.createElement("div");
+                controls.className = "assistant-native-project-upload-controls";
+                const cancel = document.createElement("button");
+                cancel.type = "button";
+                cancel.className = "button secondary compact";
+                cancel.textContent = localizeUiText("Cancel selected files");
+                const send = document.createElement("button");
+                send.type = "button";
+                send.className = "button primary compact";
+                send.textContent = localizeUiText("Upload to this project");
+                cancel.disabled = send.disabled = operationLocked || !canDispatchProjectSourceUpload(menu);
+                cancel.addEventListener("click", event => { if (event.isTrusted && !cancel.disabled && assistantSidebarRowMenu === menu)
+                    void invokeAssistantProjectSources(menu, "cancel-files"); });
+                send.addEventListener("click", event => { if (event.isTrusted && !send.disabled && assistantSidebarRowMenu === menu)
+                    void invokeAssistantProjectSources(menu, "upload-files"); });
+                controls.append(cancel, send);
+                options.push(controls);
+            }
         }
-        if (menu.sourceMenu) {
-            const note = document.createElement("p");
-            note.className = "assistant-native-inline-note";
-            note.textContent = localizeUiText("These source choices are visible, but adding sources is not yet available in Assistant.");
-            options.push(note);
+        else {
+            for (const item of menu.sourceMenu?.items ?? []) {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "assistant-native-menu-item";
+                const available = item.id === "upload-file" && !item.disabled;
+                button.disabled = operationLocked || menu.uncertain || !available;
+                const label = document.createElement("span");
+                label.textContent = localizeUiText(item.label);
+                button.append(label);
+                if (!available) {
+                    const unavailable = document.createElement("small");
+                    unavailable.textContent = localizeUiText("Unavailable");
+                    button.append(unavailable);
+                }
+                button.addEventListener("click", event => { if (event.isTrusted && !button.disabled && assistantSidebarRowMenu === menu && available)
+                    void invokeAssistantProjectSources(menu, "choose-files"); });
+                options.push(button);
+            }
+            if (menu.sourceMenu) {
+                const note = document.createElement("p");
+                note.className = "assistant-native-inline-note";
+                note.textContent = localizeUiText(menu.sourceMenu.items.some(item => item.id === "upload-file" && !item.disabled) ?
+                    "Choose files first, then explicitly upload them to this project." : "These source choices are visible, but adding sources is not yet available in Assistant.");
+                options.push(note);
+            }
         }
     }
     for (const item of menu.project || menu.projectSources ? [] : menu.menu?.items ?? []) {
@@ -2592,7 +2732,7 @@ function renderAssistantProjectHome(snapshot) {
     if (showSources) {
         const empty = page.sourceCatalogue?.state === "empty";
         setText("assistant-native-project-sources-title", empty ? "No sources in the displayed section" : "Sources unavailable in Assistant");
-        setText("assistant-native-project-sources-note", empty ? (page.sourceCatalogue?.menuAvailable ? "Source types can be viewed. Adding sources is not yet available in Assistant." : "Adding project sources is not yet available in Assistant.") : "This source catalogue cannot be verified for display. Existing sources are preserved.");
+        setText("assistant-native-project-sources-note", empty ? (page.sourceCatalogue?.menuAvailable ? "Open source choices to see currently supported actions." : "Adding project sources is not yet available in Assistant.") : "This source catalogue cannot be verified for display. Existing sources are preserved.");
         note.hidden = true;
         list.replaceChildren();
     }
@@ -4313,7 +4453,10 @@ async function pollAssistantPresentation() {
         const restoredSources = result.snapshot.projectSources;
         if (restoredSources && restoredSources.route === result.snapshot.route && typeof restoredSources.id === "string" && /^project:g-p-[a-f0-9]{32}$/u.test(restoredSources.id)) {
             assistantPresentationSnapshot = result;
-            assistantSidebarRowMenu = { tabId: result.tabId, route: restoredSources.route, id: restoredSources.id, title: localizeUiText("Add source"), anchor: $("assistant-native-project-add-source"), busy: false, uncertain: true, notice: "Recover the source menu before continuing.", projectSources: true };
+            const upload = verifiedProjectSourceUpload(restoredSources.upload, restoredSources);
+            const priorPage = verifiedProjectPage(assistantDisplaySnapshot?.tabId === result.tabId ? assistantDisplaySnapshot.snapshot : undefined);
+            assistantSidebarRowMenu = { tabId: result.tabId, route: restoredSources.route, id: restoredSources.id, title: localizeUiText("Add source"), anchor: $("assistant-native-project-add-source"), busy: false, uncertain: upload?.state !== "staged", notice: upload?.state === "staged" ? "" : upload?.state === "uploading" || upload?.state === "uncertain" ? "Files may have been uploaded; the result is unverified. No upload will be repeated." : "Recover the source menu before continuing.", projectSources: true,
+                ...(upload ? { sourceUpload: upload, sourceUploadAttempted: upload.state === "uploading" || upload.state === "uncertain" } : {}), ...(priorPage?.id === restoredSources.id ? { sourceProjectTitle: priorPage.title } : {}) };
             renderSidebarRowMenu(true);
             renderAssistantPresentation();
             return;
@@ -4760,13 +4903,14 @@ function bindAssistantPresentation() {
         }
     } });
     $("assistant-native-sidebar-menu").addEventListener("keydown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || event.isComposing || event.key !== "Escape" || !menu || menu.busy)
-        return; event.preventDefault(); event.stopPropagation(); if (menu.rename && !menu.uncertain && !menu.project) {
+        return; event.preventDefault(); event.stopPropagation(); if (menu.sourceUpload && !menu.uncertain)
+        return; if (menu.rename && !menu.uncertain && !menu.project) {
         menu.rename = false;
         renderSidebarRowMenu(true);
     }
     else
         void closeOrRecoverSidebarMenu(menu); });
-    document.addEventListener("pointerdown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || !menu || menu.busy || menu.uncertain || !(event.target instanceof Element) || event.target.closest("#assistant-native-sidebar-menu") || event.target.closest(".assistant-native-row-overflow") || event.target.closest("#assistant-native-project-home-overflow") || event.target.closest("#assistant-native-project-add-source"))
+    document.addEventListener("pointerdown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || !menu || menu.busy || menu.uncertain || menu.sourceUpload || !(event.target instanceof Element) || event.target.closest("#assistant-native-sidebar-menu") || event.target.closest(".assistant-native-row-overflow") || event.target.closest("#assistant-native-project-home-overflow") || event.target.closest("#assistant-native-project-add-source"))
         return; void closeOrRecoverSidebarMenu(menu); });
     window.addEventListener("resize", placeSidebarRowMenu);
     $("assistant-native-account-text-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.editor) {
@@ -5002,7 +5146,7 @@ function bindAssistantTabs() {
         }
         if (assistantSidebarRowMenu) {
             if (action === "close" && id === assistantSidebarRowMenu.tabId && assistantSidebarRowMenu.uncertain) {
-                if (!window.confirm(localizeUiText("Close this tab with an unverified conversation action?")))
+                if (!window.confirm(localizeUiText(assistantSidebarRowMenu.projectSources && (assistantSidebarRowMenu.sourceUpload || assistantSidebarRowMenu.sourceUploadAttempted) ? "Close this tab with unverified project source files? Files may already have been uploaded." : "Close this tab with an unverified conversation action?")))
                     return;
                 forgetSidebarRowMenu(false);
             }
