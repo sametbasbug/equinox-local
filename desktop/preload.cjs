@@ -79,6 +79,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
         assistantTabs: (value) => ipcRenderer.invoke("equinox-shell:assistant-tabs", value),
         assistantPresentation: (active = true) => ipcRenderer.invoke("equinox-shell:assistant-presentation", active),
         assistantPresentationAct: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-act", value),
+        assistantPresentationFeature: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-feature", value),
         assistantDraftPresence: (value) => ipcRenderer.invoke("equinox-shell:assistant-draft-presence", value),
         assistantPresentationReconcile: (value) => ipcRenderer.invoke("equinox-shell:assistant-presentation-reconcile", value),
         onAssistantTabs: (callback) => {
@@ -103,7 +104,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
         onAssistantConversationChanged: (callback) => {
             if (typeof callback !== "function")
                 return () => { };
-            const listener = () => callback();
+            const listener = (_event, value) => callback(value);
             ipcRenderer.on("equinox-shell:assistant-conversation-changed", listener);
             return () => ipcRenderer.removeListener("equinox-shell:assistant-conversation-changed", listener);
         },

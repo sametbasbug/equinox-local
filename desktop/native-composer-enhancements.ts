@@ -16,7 +16,6 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
   }
   let active=false,pathname="",language:"en"|"tr"="en",revision=0;
   let modelButton:HTMLButtonElement|null=null,trigger:HTMLButtonElement|null=null,pickerPair:HTMLElement|null=null;
-  let focusRing:HTMLElement|null=null;
   let modelFrame=0,scrollFrame=0,modelTimer=0,modelOpening=0;
   let catalogWasOpen=false;
   let scroller:HTMLElement|null=null,transcript:Element|null=null;
@@ -79,31 +78,16 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
     };
     reveal();
   }
-  function syncFocusRing(){
-    const body=permitted()?signedInForm()?.querySelector('[data-composer-body]'):null;
-    // Modern provider layouts paint and clip the surface on the parent,
-    // not the semantic body. Use that same surface for the foreground ring.
-    const surface=body?.parentElement?.matches('[data-composer-layout][data-composer-radius-variant]')
-      ? body.parentElement : body;
-    if(focusRing&&focusRing.parentElement===surface&&focusRing.isConnected)return;
-    focusRing?.remove();focusRing=null;
-    if(!surface)return;
-    focusRing=document.createElement("span");
-    focusRing.setAttribute("data-equinox-composer-focus-ring","");
-    focusRing.setAttribute("aria-hidden","true");
-    surface.append(focusRing);
-  }
   function syncModel(){
     modelFrame=0;lastModelRead=performance.now();
     if(!permitted()){
       // The provider can commit its URL before the host sees the navigation.
       // Preserve a still-connected pair until the new route is configured.
       if(!active||document.documentElement.hasAttribute("data-equinox-sign-in-required")){
-        removeModel();syncFocusRing();
+        removeModel();
       }
       return;
     }
-    syncFocusRing();
     // Radix can mark the composer inert/aria-hidden while its own popup is
     // open. Keep the anchor and its label until that exact popup closes.
     if(trigger?.isConnected&&modelButton?.isConnected&&trigger.getAttribute("aria-expanded")==="true"){
@@ -302,7 +286,7 @@ export function decorateNativeComposerEnhancements(update:Update|null,generation
       if(modelFrame)cancelAnimationFrame(modelFrame);
       if(scrollFrame)cancelAnimationFrame(scrollFrame);
       if(modelTimer)window.clearTimeout(modelTimer);
-      modelFrame=scrollFrame=modelTimer=0;removeModel();focusRing?.remove();focusRing=null;resize.disconnect();
+      modelFrame=scrollFrame=modelTimer=0;removeModel();resize.disconnect();
       scroller?.removeEventListener("scroll",onScroll);scroller=null;transcript=null;return;
     }
     observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,
