@@ -69,7 +69,7 @@ type AssistantReadyEvidence={token:string;route:string;lastUserId:string|null;wo
 type AssistantActionReview={token:string;kind:AssistantProviderAction["kind"];route:string;prior:AssistantReadyEvidence|null;
   outcome:AssistantProviderReceipt["outcome"];textHash?:string;targetRoute?:string};
 type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"tool-removed"|"refused"|"unresolved"};
-type AssistantSidebarProjectReview={id:string;title:string;route:string;operation:"expand"|"collapse"|"open"};
+type AssistantSidebarProjectReview={id:string;title:string;route:string;operation:"expand"|"collapse"|"open"|"select"};
 type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
 type AssistantTranscriptSession=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"editing"|"uncertain"};
 type AssistantTranscriptTerminal={token:string;route:string;receipt:AssistantTranscriptReceipt};
@@ -1183,14 +1183,15 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
   if(projectReview&&!readinessOnly&&snapshot.status==="ready"&&snapshot.route&&snapshot.sidebar){
     const project=snapshot.sidebar.groups.flatMap(group=>group.items).find(item=>item.kind==="project"&&item.id===projectReview.id);
     const group=snapshot.sidebar.groups.find(row=>"group:"+row.id===projectReview.id);
-    const proved=projectReview.operation==="open"?snapshot.sidebar.projectPage?.id===projectReview.id&&
+    const selectedProjectTab=snapshot.sidebar.projectPage?.tabs?.find(row=>row.id===projectReview.id&&row.selected&&row.label===projectReview.title);
+    const proved=projectReview.operation==="select"?snapshot.route===projectReview.route&&Boolean(selectedProjectTab):projectReview.operation==="open"?snapshot.sidebar.projectPage?.id===projectReview.id&&
       snapshot.sidebar.projectPage.title===projectReview.title&&/^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(snapshot.route):
       snapshot.route===projectReview.route&&(group?group.actionable!==false&&group.label===projectReview.title&&group.expanded===(projectReview.operation==="expand"):project?.kind==="project"&&project.actionable!==false&&project.title===projectReview.title&&project.expanded===(projectReview.operation==="expand"));
     if(proved){delete tab.sidebarProjectReview;tab.actionUncertain=false;}
   }
   if(!readinessOnly&&!tab.actionUncertain&&!tab.transcriptSession&&!tab.attachmentSession?.hasState()&&snapshot.status==="ready"&&snapshot.token&&snapshot.route){
     tab.readyEvidence={token:snapshot.token,route:snapshot.route,lastUserId:snapshot.messages.findLast(message=>message.role==="user")?.id??null,working:snapshot.working,
-      conversationIds:snapshot.conversations.map(row=>row.id),...(snapshot.sidebar?{projects:snapshot.sidebar.groups.flatMap(group=>[...group.items.flatMap(item=>item.kind==="project"&&item.actionable!==false?[{id:item.id,title:item.title,...(item.expanded!==undefined?{expanded:item.expanded}:{})}]:[]),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?[{id:"group:"+group.id,title:group.label,expanded:group.expanded}]:[])])}:{}),...(snapshot.toolRemovable===true&&snapshot.toolMode?{toolMode:snapshot.toolMode,toolRemovable:true}:{})};
+      conversationIds:snapshot.conversations.map(row=>row.id),...(snapshot.sidebar?{projects:[...snapshot.sidebar.groups.flatMap(group=>[...group.items.flatMap(item=>item.kind==="project"&&item.actionable!==false?[{id:item.id,title:item.title,...(item.expanded!==undefined?{expanded:item.expanded}:{})}]:[]),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?[{id:"group:"+group.id,title:group.label,expanded:group.expanded}]:[])]),...(snapshot.sidebar.projectPage?.tabs?.map(tab=>({id:tab.id,title:tab.label,expanded:tab.selected}))??[])]}:{}),...(snapshot.toolRemovable===true&&snapshot.toolMode?{toolMode:snapshot.toolMode,toolRemovable:true}:{})};
   }else if(!readinessOnly)delete tab.readyEvidence;
   return {tabId:id,snapshot:tab.actionUncertain?{...presentation,status:"provider",reason:"action_uncertain",canSend:false,canStop:false,token:null}:tab.transcriptSession?{...presentation,transcriptAction:{...tab.transcriptSession},canSend:false,canStop:false,token:null}:presentation};
 });
@@ -1256,8 +1257,9 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project",async(event,value:unkno
     !tab.worker&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.transcriptSession&&assistantBounds===null&&!view.isProviderPresented());
   if(!compatible()||!id||!tab||!view||typeof route!=="string"||restorableAssistantUrl(route)!==route||
     restorableAssistantUrl(view.contents.getURL())!==route||typeof token!=="string"||!token||token.length>256||
-    typeof projectId!=="string"||!/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent))$/u.test(projectId)||projectId.startsWith("group:")&&operation==="open"||
-    (operation!=="expand"&&operation!=="collapse"&&operation!=="open")||tab.providerDraftPresent||operation==="open"&&tab.nativeDraftPresent||
+    typeof projectId!=="string"||!/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent)|project-tab:(?:chats|sources))$/u.test(projectId)||projectId.startsWith("group:")&&operation==="open"||
+    projectId.startsWith("project-tab:")!==(operation==="select")||
+    (operation!=="expand"&&operation!=="collapse"&&operation!=="open"&&operation!=="select")||tab.providerDraftPresent||operation==="open"&&tab.nativeDraftPresent||
     assistantHumanActionId!==null||accountSettingsView?.textEditor||accountSettingsView?.privacyConfirmation||accountSettingsView?.shortcutEditor)return refuse("sidebar-project-stale");
   const prior=tab.readyEvidence,project=prior?.projects?.find(row=>row.id===projectId);
   if(prior?.token!==token||prior.route!==route||prior.working||!project||typeof project.expanded!=="boolean")return refuse("sidebar-project-stale");

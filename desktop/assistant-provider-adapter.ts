@@ -7,7 +7,9 @@ export type AssistantProviderBlock={kind:"paragraph"|"heading"|"code"|"quote"|"l
 export type AssistantSidebarChat={id:string;title:string;kind:"chat";active:boolean;projectId?:string};
 export type AssistantSidebarProject={id:string;title:string;kind:"project";active:boolean;projectId:string;children?:AssistantSidebarChat[];expanded?:boolean;actionable?:boolean};
 export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean;actionable?:boolean};
-export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;projectPage?:{id:string;title:string}};
+type ProjectTabId="project-tab:chats"|"project-tab:sources";
+type ProjectTab={id:ProjectTabId;label:string;selected:boolean};
+export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;projectPage?:{id:string;title:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}}};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
   route: string | null;
@@ -69,7 +71,8 @@ type NativeAttachmentWorld={document:string;route:string;identity:string;form:HT
 type NativeAttachmentProbe={status:"admitted"|"confirmed"|"waiting"|"refused"|"dispatched"|"inserted";identity?:string;userIdentity?:string|null};
 type NativeSidebarGroupOwner={heading:Element;content:Element;button:HTMLButtonElement;item:AssistantSidebarGroup};
 type NativeSidebarProjectOwner={outer:Element;row:Element;button:HTMLButtonElement;overflow:HTMLButtonElement|null;item:AssistantSidebarProject};
-type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"open-menu"|"choose-home"|"close-menu"|"verify-close";expanded?:boolean};
+type NativeProjectTabOwner={projectId:string;main:Element;button:HTMLButtonElement;panelId:string;item:ProjectTab};
+type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"choose-home"|"close-menu"|"verify-close";expanded?:boolean};
 type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string};
 type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;homeDispatched?:boolean;closed?:boolean};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput;nativeAttachment?:NativeAttachmentInput;sidebarProject?:NativeSidebarProjectInput;attachmentDelivery?:{files:readonly AssistantAttachmentFile[];text:string} };
@@ -760,7 +763,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string}};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>};__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
   if(world.__equinoxAssistantAliasAdmission&&!world.__equinoxAssistantAliasAdmission.route&&Date.now()>=world.__equinoxAssistantAliasAdmission.expiresAt)delete world.__equinoxAssistantAliasAdmission;
@@ -1029,39 +1032,75 @@ function providerOperation(input:ProbeInput):ProbeResult {
       approvals.some(node=>!sidebar.contains(node)&&(node.matches('[data-testid*="approval"],iframe')||approvalLabel.test(label(node)))))return null;
     return sidebar;
   };
+  const projectTabs=(main:Element,projectId:string)=>{
+    const owners=new Map<string,NativeProjectTabOwner>(),tabs=boundedShown(main,'[role="tab"]',8);
+    const panels=boundedShown(main,'[role="tabpanel"]',8);
+    if(tabs?.length!==2||panels?.length!==1)return null;
+    const cleanLabel=(node:Element)=>textOf(node).replace(/\s+/gu," ").trim();
+    const uniqueId=(id:string)=>Boolean(id&&document.querySelectorAll('#'+CSS.escape(id)).length===1);
+    for(const tab of tabs){
+      if(!(tab instanceof HTMLButtonElement)||tab.getAttribute("type")!=="button"||!safeSidebarButton(tab))return null;
+      const name=cleanLabel(tab),explicit=tab.getAttribute("aria-label"),title=tab.getAttribute("title");
+      if(explicit&&explicit.trim()!==name||title&&title.trim()!==name||tab.hasAttribute("aria-labelledby"))return null;
+      const id:ProjectTabId|null=/^(?:Chats|Sohbetler)$/iu.test(name)?"project-tab:chats":/^(?:Sources|Kaynaklar)$/iu.test(name)?"project-tab:sources":null;
+      const selected=tab.getAttribute("aria-selected"),panelId=tab.getAttribute("aria-controls")?.trim()??"";
+      if(!id||owners.has(id)||!["true","false"].includes(selected??"")||!uniqueId(tab.id)||!panelId||/\s/u.test(panelId))return null;
+      owners.set(id,{projectId,main,button:tab,panelId,item:{id,label:name,selected:selected==="true"}});
+    }
+    const selected=[...owners.values()].filter(owner=>owner.item.selected);
+    const panel=panels[0]!;
+    if(selected.length!==1||selected[0]!.panelId!==panel.id||!uniqueId(panel.id)||panel.getAttribute("aria-labelledby")!==selected[0]!.button.id||
+      [...owners.values()].some(owner=>!owner.item.selected&&(owner.panelId===panel.id||document.querySelectorAll('#'+CSS.escape(owner.panelId)).length!==0)))return null;
+    return{owners,panel,selected:selected[0]!};
+  };
+  const projectPageContext=()=>{
+    const sidebar=sidebarContext();
+    if(!sidebar||!projectRouteOf(originRoute))return null;
+    const navigation=sidebarProjection(sidebar),project=navigation.sidebar.projectPage;
+    const main=boundedShown(document,'main[data-app-shell-main-surface="browser"]',8);
+    const headings=main?.length===1?shown(main[0]!,'h1'):[];
+    if(!project||main?.length!==1||headings.length!==1||textOf(headings[0]!).trim()!==project.title)return null;
+    const parent=navigation.projectOwners.get(project.id);
+    if(!parent)return null;
+    return{navigation,project,parent,main:main[0]!,tabs:projectTabs(main[0]!,project.id)};
+  };
   const projectPageProjection=():ProbeResult=>{
     const sidebar=document.querySelector("#app-shell-sidebar");
     if(!sidebar||document.readyState==="loading"||document.querySelector('form[data-logged-out]'))return{observation:base("loading","provider-hydrating",originRoute)};
-    const navigation=sidebarProjection(sidebar),project=navigation.sidebar.projectPage;
-    const main=boundedShown(document,'main[data-app-shell-main-surface="browser"]',8);
-    const headings=main?.length===1?shown(main[0]!,'h1'):[],verified=Boolean(project&&headings.length===1&&textOf(headings[0]!).trim()===project.title&&sidebarContext()===sidebar);
-    if(verified&&project&&main){
-      const parent=navigation.projectOwners.get(project.id);
-      // Read only actual project-scoped chat links under the exact project
-      // home main surface. Source cards/non-chat routes never become chats.
-      const tabs=shown(main[0]!,'[role="tab"]');
-      const chats=tabs.filter(tab=>/^(?:Chats|Sohbetler)$/iu.test(label(tab))&&tab.getAttribute("aria-selected")==="true");
-      if(parent&&chats.length===1){
-        const panelId=chats[0]!.getAttribute("aria-controls");
-        const panel=panelId?document.getElementById(panelId):null;
-        const scope=panel&&main[0]!.contains(panel)&&visible(panel)?panel:main[0]!;
-        const links=boundedShown(scope,'a[href]',120);
-        if(links)for(const node of links){
-          if(!(node instanceof HTMLAnchorElement)||node.target&&node.target!=="_self"||node.hasAttribute("download"))continue;
-          const target=routeOf(node.href);
-          if(!target||projectIdOf(target)!==parent.item.projectId)continue;
-          const title=textOf(node).replace(/\s+/gu," ").trim();
-          if(!title||title.length>200||/[\u0000-\u001f\u007f]/u.test(title))continue;
-          const id=new URL(target).pathname,child:AssistantSidebarChat={id,title,kind:"chat",active:false,projectId:parent.item.projectId};
-          const children=parent.item.children??(parent.item.children=[]);
-          if(!children.some(value=>value.id===id))children.push(child);
-          if(!navigation.links.has(id)){navigation.links.set(id,node);navigation.conversations.push(child);}
-        }else navigation.sidebar.partial=true;
-      }
+    const context=projectPageContext();
+    const navigation=context?.navigation??sidebarProjection(sidebar),project=navigation.sidebar.projectPage;
+    const verified=Boolean(context);
+    if(context&&project){
+      const {tabs,parent}=context;
+      if(tabs){
+        project.tabs=[...tabs.owners.values()].map(owner=>owner.item);
+        if(tabs.selected.item.id==="project-tab:chats"){
+          const links=boundedShown(tabs.panel,'a[href]',120);
+          if(links)for(const node of links){
+            if(!(node instanceof HTMLAnchorElement)||node.target&&node.target!=="_self"||node.hasAttribute("download"))continue;
+            const target=routeOf(node.href);
+            if(!target||projectIdOf(target)!==parent.item.projectId)continue;
+            const title=textOf(node).replace(/\s+/gu," ").trim();
+            if(!title||title.length>200||/[\u0000-\u001f\u007f]/u.test(title))continue;
+            const id=new URL(target).pathname,child:AssistantSidebarChat={id,title,kind:"chat",active:false,projectId:parent.item.projectId};
+            const children=parent.item.children??(parent.item.children=[]);
+            if(!children.some(value=>value.id===id))children.push(child);
+            if(!navigation.links.has(id)){navigation.links.set(id,node);navigation.conversations.push(child);}
+          }else navigation.sidebar.partial=true;
+        }else{
+          // Only report an empty visible catalogue when the exact selected
+          // panel contains no other visible text or interactive content.
+          // Do not claim source files/links are absent from other panels.
+          const controls=boundedShown(tabs.panel,'button,a[href],input,textarea,[role="button"],[role="link"],[role="listitem"],[role="menuitem"],[contenteditable="true"],iframe',120);
+          const add=controls?.filter(node=>node instanceof HTMLButtonElement&&node.getAttribute("type")==="button"&&node.getAttribute("aria-haspopup")==="menu"&&/^(?:Add source|Kaynak ekle)$/iu.test(textOf(node).trim()));
+          const empty=Boolean(controls?.length===1&&add?.length===1&&textOf(tabs.panel).replace(/\s+/gu," ").trim()===textOf(add[0]!).replace(/\s+/gu," ").trim());
+          project.sourceCatalogue={state:empty?"empty":"unavailable",addAvailable:false};
+        }
+      }else navigation.sidebar.partial=true;
     }
     const observation:Observation={...base(verified?"ready":"provider","project-catalog",originRoute),title:project?.title??"Project",
       conversations:navigation.conversations,sidebar:navigation.sidebar,identity:verified?JSON.stringify([docNonce,originRoute,"project-catalog",project!.id]):null};
-    if(!input.action&&!input.readinessOnly)world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners};
+    if(!input.action&&!input.readinessOnly)world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:navigation.projectOwners,groups:navigation.groupOwners,...(context?.tabs?{tabs:context.tabs.owners}:{})};
     if(input.readinessOnly)return{observation,documentNonce:docNonce,...(verified?{navigationProof:{route:originRoute,document:docNonce}}:{})};
     if(input.action){
       const action=input.action;
@@ -1079,6 +1118,21 @@ function providerOperation(input:ProbeInput):ProbeResult {
       ({observation:base("provider","sidebar-project",originRoute),sidebarProject:{status,...(title?{title}:{})},documentNonce:docNonce});
     if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt)return result("refused");
     const prior=world.__equinoxAssistantSidebarProjection,action=world.__equinoxAssistantSidebarAction;
+    if(/^project-tab:(?:chats|sources)$/u.test(request.id)){
+      const context=projectPageContext(),fresh=context?.tabs?.owners.get(request.id);
+      if(request.operation==="verify-tab"){
+        const pending=world.__equinoxAssistantProjectTabAction;
+        if(!pending||pending.id!==request.id||pending.route!==originRoute||pending.document!==docNonce)return result("refused");
+        return fresh&&fresh.projectId===pending.projectId&&fresh.item.label===pending.title&&fresh.item.selected?result("confirmed",fresh.item.label):result("waiting");
+      }
+      const original=prior?.tabs?.get(request.id);
+      if(request.operation!=="select-tab"||!prior||prior.route!==originRoute||prior.document!==docNonce||!context||!original||!fresh||
+        original.projectId!==fresh.projectId||original.main!==fresh.main||original.button!==fresh.button||original.panelId!==fresh.panelId||
+        original.item.label!==fresh.item.label||original.item.selected!==fresh.item.selected||!safeSidebarButton(fresh.button))return result("refused");
+      if(fresh.item.selected)return result("confirmed",fresh.item.label);
+      world.__equinoxAssistantProjectTabAction={id:request.id,route:originRoute,document:docNonce,projectId:fresh.projectId,title:fresh.item.label};
+      fresh.button.click();return result("dispatched",fresh.item.label);
+    }
     if(/^group:(?:pinned|projects|recent)$/u.test(request.id)){
       const sidebar=sidebarContext();
       if(!sidebar||typeof request.expanded!=="boolean")return result("refused");
@@ -2917,7 +2971,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     // mutation. A missing old document/runner is an uncertain/refused action.
     const nativeMutation=Boolean(input.nativeMenu&&["trigger","retry-trigger","reveal","select","close","query","remove"].includes(input.nativeMenu.operation)||
       input.nativeAttachment&&["remove","insert","click"].includes(input.nativeAttachment.operation)||
-      input.sidebarProject&&["toggle","open-menu","choose-home","close-menu"].includes(input.sidebarProject.operation));
+      input.sidebarProject&&["toggle","select-tab","open-menu","choose-home","close-menu"].includes(input.sidebarProject.operation));
     if((input.action||nativeMutation)&&!installed)return null;
     if(!await ensureRunner(deadline)||!stableDocument()||Date.now()>=deadline||generation!==runnerGeneration)return null;
     const invoke="(()=>{const runner=globalThis["+JSON.stringify(runnerKey)+"],owner="+JSON.stringify(owner)+
@@ -2972,7 +3026,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const ready=projection.status==="ready"&&identity&&projection.route&&typeof raw.documentNonce==="string";
     const token=ready?(admitted?.identity===identity?admitted.token:randomUUID()):null;
     const value:AssistantProviderSnapshot={...projection,token};
-    admitted=ready&&token?{token,identity,route:projection.route!,documentNonce:raw.documentNonce!,lastUser,canSend:value.canSend,canStop:value.canStop,...(value.toolRemovable&&value.toolMode?{toolMode:value.toolMode,toolRemovable:true}:{}),conversationIds:new Set(value.conversations.map(c=>c.id)),projectIds:new Set(value.sidebar?.groups.flatMap(group=>[...group.items.filter(item=>item.kind==="project"&&item.actionable!==false).map(item=>item.id),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?["group:"+group.id]:[])])??[])}:null;
+    admitted=ready&&token?{token,identity,route:projection.route!,documentNonce:raw.documentNonce!,lastUser,canSend:value.canSend,canStop:value.canStop,...(value.toolRemovable&&value.toolMode?{toolMode:value.toolMode,toolRemovable:true}:{}),conversationIds:new Set(value.conversations.map(c=>c.id)),projectIds:new Set([...(value.sidebar?.groups.flatMap(group=>[...group.items.filter(item=>item.kind==="project"&&item.actionable!==false).map(item=>item.id),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?["group:"+group.id]:[])])??[]),...(value.sidebar?.projectPage?.tabs?.map(tab=>tab.id)??[])])}:null;
     if(value.status==="ready")cached={epoch,at:Date.now(),value};
     return value;
   }
@@ -3088,14 +3142,14 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return{outcome:"uncertain",reason:request.kind==="send"?"send-unconfirmed":request.kind==="stop"?"stop-unconfirmed":request.kind==="remove-tool"?"tool-remove-unconfirmed":"navigation-unconfirmed"};
     }finally{busy=false;admitted=null;cached=null;}
   }
-  async function sidebarProject(route:string,token:string,id:string,operation:"expand"|"collapse"|"open",stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
+  async function sidebarProject(route:string,token:string,id:string,operation:"expand"|"collapse"|"open"|"select",stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
     const refused=(reason:string):AssistantProviderReceipt=>({outcome:"refused",reason});
     const uncertain=(reason:string):AssistantProviderReceipt=>({outcome:"uncertain",reason});
     const previous=admitted,start=epoch;
     const selected=()=>alive()&&stillSelected();
     const sameDocument=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
-    if(!previous||previous.token!==token||previous.route!==route||!previous.projectIds.has(id)||!/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent))$/u.test(id)||id.startsWith("group:")&&operation==="open"||
-      !["expand","collapse","open"].includes(operation)||busy||nativeSession||attachmentAdmission||ownedAttachment||!sameDocument())return refused("sidebar-project-stale");
+    if(!previous||previous.token!==token||previous.route!==route||!previous.projectIds.has(id)||!/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent)|project-tab:(?:chats|sources))$/u.test(id)||id.startsWith("group:")&&operation==="open"||
+      id.startsWith("project-tab:")!==(operation==="select")||!["expand","collapse","open","select"].includes(operation)||busy||nativeSession||attachmentAdmission||ownedAttachment||!sameDocument())return refused("sidebar-project-stale");
     busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
     const deadline=Date.now()+6500,expanded=operation==="expand";
     const probe=async(step:NativeSidebarProjectInput["operation"])=>{
@@ -3106,13 +3160,13 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return receipt.sidebarProject??null;
     };
     try{
-      const first=await probe(operation==="open"?"open-menu":"toggle");
+      const first=await probe(operation==="open"?"open-menu":operation==="select"?"select-tab":"toggle");
       if(first?.status==="refused")return refused("sidebar-project-unavailable");
       if(first?.status==="confirmed"&&operation!=="open")return{outcome:"confirmed"};
       if(first?.status!=="dispatched"||!first.title)return uncertain("sidebar-project-unconfirmed");
       if(operation!=="open"){
         while(sameDocument()&&Date.now()<deadline){
-          const next=await probe("verify-toggle");
+          const next=await probe(operation==="select"?"verify-tab":"verify-toggle");
           if(next?.status==="confirmed"&&next.title===first.title)return{outcome:"confirmed"};
           if(next?.status==="refused")break;
           await delay(90);
