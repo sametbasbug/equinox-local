@@ -79,7 +79,7 @@ type NativeProjectTabOwner={projectId:string;main:Element;button:HTMLButtonEleme
 type NativeSidebarHistoryOwner={scroller:HTMLDivElement;section:Element;heading:Element;content:Element;ids:string[];state:"available"|"at-end"|"limit";top:number;max:number};
 type NativeSidebarHistoryInput={operation:"scroll"|"verify";document:string};
 type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused"};
-type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"read-menu"|"choose-home"|"choose-rename"|"choose-pin"|"choose-unpin"|"read-rename"|"rename-save"|"rename-cancel"|"verify-rename"|"verify-transfer"|"close-menu"|"verify-close";expanded?:boolean;menuOnly?:boolean;text?:string};
+type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"read-menu"|"read-menu-owner"|"choose-home"|"choose-rename"|"choose-pin"|"choose-unpin"|"read-rename"|"rename-save"|"rename-cancel"|"verify-rename"|"verify-transfer"|"close-menu"|"verify-close";expanded?:boolean;menuOnly?:boolean;text?:string};
 type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string;items?:AssistantProjectMenuItem[]};
 type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;menuItems?:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>;homeDispatched?:boolean;closed?:boolean;transfer?:"pinned"|"projects";rename?:{dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;save?:HTMLButtonElement;cancel?:HTMLButtonElement;expected?:string;dispatched?:boolean;cancelled?:boolean}};
 type ProjectComposerOwner={document:string;route:string;projectId:string;title:string;main:Element;row:Element;form:HTMLFormElement;composer:HTMLElement};
@@ -1450,10 +1450,10 @@ function providerOperation(input:ProbeInput):ProbeResult {
     }
     if(request.operation==="toggle"||request.operation==="open-menu"){
       const sidebar=sidebarContext();
-      if(!sidebar||!prior||prior.route!==originRoute||prior.document!==docNonce)return result("refused");
+      if(!sidebar||!prior||prior.route!==originRoute||prior.document!==docNonce)return result("refused",undefined,"sidebar-project-disclosure-context");
       const original=prior.owners.get(request.id),fresh=sidebarProjection(sidebar).projectOwners.get(request.id);
       if(!original||!fresh||original.outer!==fresh.outer||original.row!==fresh.row||original.button!==fresh.button||
-        original.item.title!==fresh.item.title||original.item.expanded!==fresh.item.expanded||original.group!==fresh.group)return result("refused");
+        original.item.title!==fresh.item.title||original.item.expanded!==fresh.item.expanded||original.group!==fresh.group)return result("refused",undefined,"sidebar-project-disclosure-owner");
       if(request.operation==="toggle"){
         if(typeof request.expanded!=="boolean"||!safeSidebarButton(fresh.button))return result("refused");
         if(fresh.item.expanded===request.expanded)return result("confirmed",fresh.item.title);
@@ -1463,7 +1463,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const overflow=fresh.overflow;
       // A menu disclosure must be the same exact project-owned local
       // control, not an arbitrary nearby button or an external action.
-      if(!request.menuOnly&&fresh.item.active||request.menuOnly&&(!fresh.item.projectMenuOwner||!original.item.projectMenuOwner||shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').length>0)||!overflow||overflow!==original.overflow||!safeSidebarButton(overflow,true)||overflow.getAttribute("aria-expanded")!=="false"||overflow.getAttribute("data-state")!=="closed"||!overflow.id||document.querySelectorAll('#'+CSS.escape(overflow.id)).length!==1||!(overflow.getAttribute("aria-label")??"").includes(fresh.item.title))return result("refused");
+      if(!request.menuOnly&&fresh.item.active||request.menuOnly&&(!fresh.item.projectMenuOwner||!original.item.projectMenuOwner||shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').length>0)||!overflow||overflow!==original.overflow||!safeSidebarButton(overflow,true)||overflow.getAttribute("aria-expanded")!=="false"||overflow.getAttribute("data-state")!=="closed"||!overflow.id||document.querySelectorAll('#'+CSS.escape(overflow.id)).length!==1||!(overflow.getAttribute("aria-label")??"").includes(fresh.item.title))return result("refused",undefined,"sidebar-project-disclosure-trigger");
       world.__equinoxAssistantSidebarAction={id:request.id,route:originRoute,document:docNonce,owner:fresh};
       if(overflow.hasAttribute("data-state"))overflow.dispatchEvent(new PointerEvent("pointerdown",{pointerId:1,pointerType:"mouse",isPrimary:true,button:0,buttons:1,bubbles:true,cancelable:true}));
       else overflow.click();
@@ -1569,8 +1569,20 @@ function providerOperation(input:ProbeInput):ProbeResult {
       overflow.matches('button[aria-haspopup="menu"][aria-expanded="true"][data-state="open"]')&&
       menu.matches('[role="menu"][data-radix-menu-content][data-state="open"]')&&
       document.querySelectorAll('#'+CSS.escape(menu.id)).length===1&&document.querySelectorAll('#'+CSS.escape(overflow.id)).length===1);
-    if(!linked||action.menu&&action.menu!==menu)return result("refused",undefined,"sidebar-project-menu-link");
+    if(!linked||action.menu&&action.menu!==menu){
+      if(request.menuOnly&&(request.operation==="read-menu"||request.operation==="read-menu-owner")&&!action.menu&&
+        (!controls||!menu.id||controls===menu.id)&&(!labelledBy||!overflow.id||labelledBy===overflow.id))
+        return result("waiting",undefined,"sidebar-project-menu-link-waiting");
+      return result("refused",undefined,"sidebar-project-menu-link");
+    }
     action.menu=menu;
+    // Positive owner-only observation enables explicit Close even if the
+    // provider catalogue cannot yet be interpreted. Never invent choices
+    // or dispatch an action from a mere reciprocal menu association.
+    if(request.operation==="read-menu-owner"){
+      if(action.homeDispatched||action.closed||action.rename||action.transfer)return result("refused",undefined,"sidebar-project-menu-stale");
+      return result("confirmed",action.owner.item.title,undefined,[]);
+    }
     if(request.operation==="close-menu"){
       if(action.homeDispatched||action.closed)return result("refused",undefined,"sidebar-project-menu-owner");
       action.closed=true;
@@ -1595,6 +1607,19 @@ function providerOperation(input:ProbeInput):ProbeResult {
       }
       return true;
     };
+    // Read-only acquisition may occur while Radix still paints the
+    // reciprocal menu. In a detached provider view, even text fallback
+    // can be empty until opacity settles. Delay catalogue interpretation
+    // only for the exact, geometrically visible transient paint condition.
+    if(request.menuOnly&&request.operation==="read-menu"&&items.some(node=>{
+      if(controlShown(node)||!visible(node))return false;
+      const bounds=node.getBoundingClientRect();let transparent=false,clipping=false;
+      for(let part:Element|null=node,depth=0;part&&depth<12;part=part.parentElement,depth++){
+        const css=getComputedStyle(part);if(Number(css.opacity)===0)transparent=true;
+        if(css.clip!=="auto"||/^(?:inset\(50%|circle\(0(?:px|%|\s|\)))/u.test(css.clipPath)||css.visibility!=="visible"||css.display==="none")clipping=true;
+      }
+      return bounds.width>=2&&bounds.height>=2&&transparent&&!clipping;
+    }))return result("waiting",undefined,"sidebar-project-menu-item-paint");
     const home=items.filter(node=>node.closest('[role="menu"]')===menu&&node.hasAttribute("data-radix-collection-item")&&exactMenuLabel(node,/^(?:Project home|Proje ana sayfası)$/iu));
     const settings=items.filter(node=>node.closest('[role="menu"]')===menu&&node.hasAttribute("data-radix-collection-item")&&exactMenuLabel(node,/^(?:Project settings|Proje ayarları)$/iu));
     const item=home.length===1?home[0]:undefined;
@@ -1649,8 +1674,20 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const catalogue:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>=[];
       if(action.homeDispatched||action.closed)return result("refused",undefined,"sidebar-project-menu-stale");
       for(const node of items){
-        if(!(node instanceof HTMLElement)||node.closest('[role="menu"]')!==menu||!node.hasAttribute("data-radix-collection-item")||!controlShown(node)||
-          node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[contenteditable="true"]'))return result("refused",undefined,"sidebar-project-menu-items");
+        if(!(node instanceof HTMLElement)||node.closest('[role="menu"]')!==menu||!node.hasAttribute("data-radix-collection-item")||
+          node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[contenteditable="true"]'))return result("refused",undefined,"sidebar-project-menu-item-structure");
+        // Radix's opening animation may initially leave a genuine visible
+        // item at opacity zero. Require positive painted content before
+        // returning choices, but let that bounded transient condition settle.
+        if(!controlShown(node)){
+          const bounds=node.getBoundingClientRect();let transparent=false,clipping=false;
+          for(let part:Element|null=node,depth=0;part&&depth<12;part=part.parentElement,depth++){
+            const css=getComputedStyle(part);if(Number(css.opacity)===0)transparent=true;
+            if(css.clip!=="auto"||/^(?:inset\(50%|circle\(0(?:px|%|\s|\)))/u.test(css.clipPath)||css.visibility!=="visible"||css.display==="none")clipping=true;
+          }
+          if(visible(node)&&bounds.width>=2&&bounds.height>=2&&transparent&&!clipping)return result("waiting",undefined,"sidebar-project-menu-item-paint");
+          return result("refused",undefined,"sidebar-project-menu-item-unpainted");
+        }
         const candidates=recognized.filter(item=>exactMenuLabel(node,item.pattern));
         if(candidates.length!==1)return result("refused",undefined,"sidebar-project-menu-label");
         const id=candidates[0]!.id;
@@ -3771,6 +3808,12 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       if((await probe("verify-close"))?.status!=="confirmed")return false;
       projectMenuSession=null;return true;
     };
+    const ownerOnly=async(reason:string):Promise<AssistantProjectMenuReceipt|null>=>{
+      const observed=await probe("read-menu-owner");
+      if(observed?.status!=="confirmed"||!observed.title||session!.title&&session!.title!==observed.title||observed.items?.length!==0)return null;
+      session!.title=observed.title;session!.items=[];session!.token=randomUUID();session!.phase="open";
+      return{outcome:"confirmed",reason,menu:{token:session!.token,items:[]}};
+    };
     const close=async()=>{
       session!.phase="closing";
       if(await observedClosed())return true;
@@ -3811,11 +3854,19 @@ export function createAssistantProviderAdapter(contents:WebContents) {
           }
           return uncertain("project-rename-dialog-unconfirmed");
         }
-        const read=await probe("read-menu");
-        if(read?.status==="confirmed"&&read.title&&(!session!.title||session!.title===read.title)&&read.items?.length===6){
-          session!.title=read.title;session!.items=read.items;session!.token=randomUUID();session!.phase="open";
-          return{outcome:"confirmed",menu:{token:session!.token,items:read.items}};
+        let recoveryReason="project-menu-catalogue-unconfirmed";
+        const recoveryUntil=Math.min(deadline,Date.now()+1800);
+        while(same()&&Date.now()<recoveryUntil){
+          const read=await probe("read-menu");
+          if(read?.status==="confirmed"&&read.title&&(!session!.title||session!.title===read.title)&&read.items?.length===6){
+            session!.title=read.title;session!.items=read.items;session!.token=randomUUID();session!.phase="open";
+            return{outcome:"confirmed",menu:{token:session!.token,items:read.items}};
+          }
+          if(read?.reason)recoveryReason=read.reason;
+          if(read?.status==="refused")break;
+          await delay(90);
         }
+        const owned=await ownerOnly(recoveryReason);if(owned)return owned;
         if(await observedClosed())return finish();
         return uncertain("project-menu-state-unconfirmed");
       }
@@ -3863,6 +3914,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
           }
           if(read?.reason)reason=read.reason;if(read?.status==="refused")break;await delay(90);
         }
+        const owned=await ownerOnly(reason);if(owned)return owned;
         if(await observedClosed())return refused(reason,true);
         session!.phase="uncertain";return uncertain(reason);
       }

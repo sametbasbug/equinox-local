@@ -697,7 +697,7 @@ function assistantMenuReasonCode(reason:unknown){
   // These diagnostics come from our fixed local adapter, not the provider.
   // Admit only its bounded static namespaces and the known main codes.
   return typeof reason==="string"&&reason.length<=100&&/^[a-z0-9_:-]+$/u.test(reason)&&
-    (assistantMenuReasonCodes.has(reason)||/^(?:settings-|native-menu-|native-history-)[a-z0-9_:-]+$/u.test(reason))?reason:"unknown-menu-receipt";
+    (assistantMenuReasonCodes.has(reason)||/^(?:settings-|native-menu-|native-history-|pet-|voice-|project-menu-|sidebar-project-|project-rename-|project-pin-)[a-z0-9_:-]+$/u.test(reason))?reason:"unknown-menu-receipt";
 }
 function exactAssistantMenuRecovery(){
   const value=assistantPresentationSnapshot??assistantDisplaySnapshot,tabId=assistantSelectedTab;
@@ -1133,7 +1133,7 @@ async function invokeAssistantProjectMenu(menu:AssistantSidebarRowState,operatio
   const editor=verifiedProjectEditor(receipt?.editor,knownTitle);
   const rotated=(candidate:string)=>candidate!==menu.projectMenu?.token&&candidate!==menu.projectEditor?.token&&candidate!==menu.projectSnapshotToken;
   if(receipt?.outcome==="confirmed"&&fresh&&!receipt.editor&&(operation==="open"||operation==="recover"&&!menu.projectReview&&!menu.projectEditor&&rotated(fresh.token))){
-    menu.projectMenu=fresh;menu.uncertain=false;menu.projectReviewPolling=false;menu.notice="";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
+    menu.projectMenu=fresh;menu.uncertain=false;menu.projectReviewPolling=false;menu.notice=fresh.items.length?"":"No verified project actions are currently available. ("+assistantMenuReasonCode(receipt.reason)+")";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
   }
   if(receipt?.outcome==="confirmed"&&editor&&!receipt.menu&&(operation==="act"&&action==="rename"||operation==="recover"&&!menu.projectReview&&rotated(editor.token))){
     const preserved=menu.projectEditor?sidebarRenameInput().value:editor.value;
@@ -1156,7 +1156,7 @@ async function invokeAssistantProjectMenu(menu:AssistantSidebarRowState,operatio
     }
     if(operation==="act"||operation==="rename-save")delete menu.projectReview;menu.notice="The project action was not accepted.";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
   }
-  menu.uncertain=true;menu.projectReviewPolling=!!menu.projectReview;menu.notice="The project action could not be verified. Recover the menu before continuing. No action will be repeated.";
+  menu.uncertain=true;menu.projectReviewPolling=!!menu.projectReview;menu.notice="The project action could not be verified. Recover the menu before continuing. No action will be repeated. ("+assistantMenuReasonCode(receipt?.reason)+")";
   renderSidebarRowMenu(true);renderAssistantPresentation();if(menu.projectReviewPolling)scheduleAssistantPresentation(0);return false;
 }
 async function openAssistantProjectMenu(id:string,anchor:HTMLElement){
