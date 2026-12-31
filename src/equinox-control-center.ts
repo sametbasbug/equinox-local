@@ -16,7 +16,7 @@ type UiState = Record<string, UiRemoteData>;
 type AssistantProviderRun = {text:string;format:"plain"|"strong"|"emphasis"|"code"|"link"};
 type AssistantProviderActivity = {id:string;turnId:string;scopeId:string;state:string;operation:string;command:string;stdout:string;stderr:string;result:string;error:string;exit:number|null;duration:number|null;truncated:boolean;order:number;placement:"before"|"after"};
 type AssistantNativeMenuKind = "model"|"effort"|"files"|"account"|"history";
-type AssistantNativeMenuItem = {id:string;label:string;detail?:string;selected?:boolean;disabled?:boolean;kind?:"choice"|"submenu"|"dialog";control?:"switch"|"text"|"privacy-switch"};
+type AssistantNativeMenuItem = {id:string;label:string;detail?:string;selected?:boolean;disabled?:boolean;kind?:"choice"|"submenu"|"dialog";control?:"switch"|"text"|"privacy-switch"|"shortcut"};
 type AssistantNativeMenu = {token:string;title:string;items:AssistantNativeMenuItem[];partial?:boolean};
 type AssistantNativeMenuReceipt = AssistantProviderReceipt & {menu?:AssistantNativeMenu};
 type InstructionFieldId="instructions"|"nickname"|"occupation"|"about";
@@ -29,6 +29,10 @@ type AssistantAccountTextReceipt=AssistantProviderReceipt&{editor?:{token:string
 type AssistantAccountPrivacyRequest={tabId:string;route:string;operation:"prepare"|"confirm"|"cancel";token:string;id?:string};
 type AssistantAccountPrivacyConfirmation={token:string;label:"Improve the model for everyone";from:boolean;to:boolean};
 type AssistantAccountPrivacyReceipt=AssistantProviderReceipt&{confirmation?:AssistantAccountPrivacyConfirmation;menu?:AssistantNativeMenu};
+type KeyboardChord={key:string;code:string;altKey:boolean;ctrlKey:boolean;metaKey:boolean;shiftKey:boolean};
+type AssistantAccountShortcutRequest={tabId:string;route:string;operation:"open"|"apply"|"cancel";token:string;id?:string;chord?:KeyboardChord};
+type AssistantAccountShortcutReceipt=AssistantProviderReceipt&{editor?:{token:string;label:string;current?:string};menu?:AssistantNativeMenu};
+type AssistantAccountShortcutState={token:string;label:string;current?:string;chord?:KeyboardChord;failed?:boolean};
 type AssistantAccountTextState={token:string;maxLength:number;original:string;fields?:Record<InstructionFieldId,{original:string;maxLength:number}>;failed?:boolean};
 type AssistantAttachmentFile={name:string;size:number};
 type AssistantAttachmentState={token:string;route:string;state:"pending"|"ready"|"uncertain"|"sent"|"removed";files:AssistantAttachmentFile[]};
@@ -39,18 +43,21 @@ type AssistantNativeMenuRequest = {tabId:string;route:string;kind:AssistantNativ
 type AssistantProviderBlock = {kind:"paragraph"|"heading"|"code"|"quote"|"list"|"table"|"opaque";omissionReason?:string;text?:string;level?:number;ordered?:boolean;items?:string[];rows?:string[][];language?:string;runs?:AssistantProviderRun[]};
 type AssistantSidebarItem={id:string;title:string;kind:"chat"|"project";active:boolean;projectId?:string;actionable?:boolean;children?:AssistantSidebarItem[];expanded?:boolean};
 type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:AssistantSidebarItem[];expanded?:boolean;actionable?:boolean};
-type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;projectPage?:{id:string;title:string}};
+type AssistantProjectTab={id:"project-tab:chats"|"project-tab:sources";label:string;selected:boolean};
+type AssistantProjectPage={id:string;title:string;tabs?:AssistantProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}};
+type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;projectPage?:AssistantProjectPage};
 type AssistantSidebarRowAction="pin"|"unpin"|"rename"|"archive"|"share"|"copy-link"|"lock"|"move-project"|"delete";
-type AssistantSidebarRowMenu={token:string;items:Array<{id:AssistantSidebarRowAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean}>};
-type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebarRowMenu;pending?:boolean};
-type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover";id:string;token?:string;action?:AssistantSidebarRowAction;text?:string};
+type AssistantSidebarProjectTarget={id:string;label:string;disabled:boolean};
+type AssistantSidebarRowMenu={token:string;items:Array<{id:AssistantSidebarRowAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean}>;projectTargets?:AssistantSidebarProjectTarget[]};
+type AssistantSidebarRowReceipt=AssistantProviderReceipt&{menu?:AssistantSidebarRowMenu;pending?:boolean;menuClosed?:boolean};
+type AssistantSidebarRowRequest={tabId:string;route:string;operation:"open"|"act"|"close"|"recover"|"move-project";id:string;token?:string;action?:AssistantSidebarRowAction;text?:string;projectId?:string};
 type AssistantTranscriptTarget={route:string;messageId:string;role:"user"|"assistant";turnId?:string|undefined};
-type AssistantTranscriptMeta=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"editing"|"uncertain"};
-type AssistantTranscriptMenu={token:string;title:string;items:Array<{id:string;label:string;kind:"edit"|"more"|"unavailable"|"information";disabled:boolean}>};
+type AssistantTranscriptMeta=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"editing"|"uncertain"};
+type AssistantTranscriptMenu={token:string;title:string;kind?:"message"|"response"|"more"|"feedback"|"fork";items:Array<{id:string;label:string;kind:"edit"|"more"|"feedback"|"fork"|"copy"|"unavailable"|"information";disabled:boolean}>};
 type AssistantTranscriptEditor={token:string;text:string;maxLength:number;canSubmit:boolean};
-type AssistantTranscriptRequest={tabId:string;route:string}&({operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}|{operation:"begin-edit"|"open-more"|"cancel-edit"|"close"|"recover";token:string}|{operation:"submit-edit";token:string;text:string});
-type AssistantTranscriptReceipt=AssistantProviderReceipt&{menu?:AssistantTranscriptMenu;editor?:AssistantTranscriptEditor;deliveredMessageId?:string};
-type AssistantSidebarProjectRequest={tabId:string;route:string;token:string;id:string;operation:"expand"|"collapse"|"open"};
+type AssistantTranscriptRequest={tabId:string;route:string}&({operation:"menu";messageId:string;role:"user"|"assistant";turnId?:string}|{operation:"begin-edit"|"open-more"|"open-feedback"|"open-fork"|"copy"|"cancel-edit"|"close"|"recover";token:string}|{operation:"submit-edit";token:string;text:string});
+type AssistantTranscriptReceipt=AssistantProviderReceipt&{menu?:AssistantTranscriptMenu;editor?:AssistantTranscriptEditor;deliveredMessageId?:string;copied?:boolean};
+type AssistantSidebarProjectRequest={tabId:string;route:string;token:string;id:string;operation:"expand"|"collapse"|"open"|"select"};
 type AssistantProviderSnapshot = {
   status:"ready"|"provider"|"loading";route:string|null;token:string|null;title:string;
   working:boolean;canSend:boolean;canStop:boolean;returnReady?:boolean;attachment?:AssistantAttachmentState;transcriptAction?:AssistantTranscriptMeta;
@@ -69,7 +76,7 @@ type AssistantDraftSelection = {
 };
 declare global {
   interface Window {
-    equinoxShell?: {assistantTranscriptActions?:(value:AssistantTranscriptRequest)=>Promise<AssistantTranscriptReceipt>;assistantNativeMenu?:(value:AssistantNativeMenuRequest)=>Promise<AssistantNativeMenuReceipt>;assistantSidebarProject?:(value:AssistantSidebarProjectRequest)=>Promise<AssistantProviderReceipt>;assistantSidebarAction?:(value:AssistantSidebarRowRequest)=>Promise<AssistantSidebarRowReceipt>;assistantAttachment?:(value:AssistantAttachmentRequest)=>Promise<AssistantAttachmentReceipt>;assistantAccountText?:(value:AssistantAccountTextRequest)=>Promise<AssistantAccountTextReceipt>;assistantAccountPrivacy?:(value:AssistantAccountPrivacyRequest)=>Promise<AssistantAccountPrivacyReceipt>;assistantSignIn?:(value:{tabId:string})=>Promise<boolean>;assistantPresentationReconcile:(value:{tabId:string;route:string;decision:"verify";actionToken?:string})=>Promise<AssistantReviewReceipt>;assistantDraftPresence:(value:{tabId:string;hasDraft:boolean})=>Promise<void>;assistantPresentation:(active?:boolean,readinessOnly?:boolean)=>Promise<{tabId:string;snapshot:AssistantProviderSnapshot;sidebarAction?:{route:string;id:string;pending:boolean}}|null>;assistantPresentationAct:(value:{tabId:string;action:AssistantProviderAction})=>Promise<AssistantProviderReceipt>;assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<AssistantContextInsertion|false>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<AssistantContextInsertion|false>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null,expectedTabId?:string|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:(value?:{tabId:string;route:string|null})=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
+    equinoxShell?: {assistantTranscriptActions?:(value:AssistantTranscriptRequest)=>Promise<AssistantTranscriptReceipt>;assistantNativeMenu?:(value:AssistantNativeMenuRequest)=>Promise<AssistantNativeMenuReceipt>;assistantSidebarProject?:(value:AssistantSidebarProjectRequest)=>Promise<AssistantProviderReceipt>;assistantSidebarAction?:(value:AssistantSidebarRowRequest)=>Promise<AssistantSidebarRowReceipt>;assistantAttachment?:(value:AssistantAttachmentRequest)=>Promise<AssistantAttachmentReceipt>;assistantAccountText?:(value:AssistantAccountTextRequest)=>Promise<AssistantAccountTextReceipt>;assistantAccountShortcut?:(value:AssistantAccountShortcutRequest)=>Promise<AssistantAccountShortcutReceipt>;assistantAccountPrivacy?:(value:AssistantAccountPrivacyRequest)=>Promise<AssistantAccountPrivacyReceipt>;assistantSignIn?:(value:{tabId:string})=>Promise<boolean>;assistantPresentationReconcile:(value:{tabId:string;route:string;decision:"verify";actionToken?:string})=>Promise<AssistantReviewReceipt>;assistantDraftPresence:(value:{tabId:string;hasDraft:boolean})=>Promise<void>;assistantPresentation:(active?:boolean,readinessOnly?:boolean)=>Promise<{tabId:string;snapshot:AssistantProviderSnapshot;sidebarAction?:{route:string;id:string;pending:boolean}}|null>;assistantPresentationAct:(value:{tabId:string;action:AssistantProviderAction})=>Promise<AssistantProviderReceipt>;assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<AssistantContextInsertion|false>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<AssistantContextInsertion|false>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null,expectedTabId?:string|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:(value?:{tabId:string;route:string|null})=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
   }
 }
 const $ = (id:string) => document.getElementById(id) as UiDomControl;
@@ -639,7 +646,7 @@ function syncEmbeddedChatLayout() {
 }
 // First-party presentation state is local to the selected Assistant and
 // exact provider route. No transcript or draft is written to disk.
-type AssistantNativeAction = {tabId:string;key:string|null;kind:AssistantProviderAction["kind"]|"attachment-pick"|"attachment-remove"|"attachment-send"|"attachment-acknowledge"|"project-open"|"project-disclosure";actionToken?:string;text?:string};
+type AssistantNativeAction = {tabId:string;key:string|null;kind:AssistantProviderAction["kind"]|"attachment-pick"|"attachment-remove"|"attachment-send"|"attachment-acknowledge"|"project-open"|"project-disclosure"|"project-tab";actionToken?:string;text?:string};
 type AssistantUncertainAction = Omit<AssistantNativeAction,"kind">&{kind:AssistantNativeAction["kind"]|"unknown"};
 let assistantPresentationActive=false,assistantPresentationDisposed=false;
 let assistantPresentationEpoch=0,assistantPresentationBusy=false;
@@ -653,7 +660,7 @@ const assistantMenuAnchors:Readonly<Record<AssistantNativeMenuKind,string>>={
   model:"assistant-native-model",effort:"assistant-native-effort",files:"assistant-native-attachments",account:"assistant-native-account",history:"assistant-native-history"
 };
 type AssistantNativeMenuTarget={tabId:string;route:string;kind:AssistantNativeMenuKind};
-type AssistantNativeMenuState=AssistantNativeMenuTarget&{menu?:AssistantNativeMenu;busy:boolean;notice:string;reasonCode?:string;failed?:boolean;query?:string;queried?:boolean;editor?:AssistantAccountTextState;privacy?:AssistantAccountPrivacyConfirmation;accountTextRecovery?:boolean;accountRecoveryNotice?:string};
+type AssistantNativeMenuState=AssistantNativeMenuTarget&{menu?:AssistantNativeMenu;busy:boolean;notice:string;reasonCode?:string;failed?:boolean;query?:string;queried?:boolean;editor?:AssistantAccountTextState;privacy?:AssistantAccountPrivacyConfirmation;shortcut?:AssistantAccountShortcutState;accountTextRecovery?:boolean;accountRecoveryNotice?:string};
 const assistantMenuRecoveryTargets=new Map<string,AssistantNativeMenuTarget>();
 let assistantLastMenuDiagnostic:(AssistantNativeMenuTarget&{code:string})|null=null;
 const assistantMenuReasonCodes=new Set([
@@ -932,7 +939,7 @@ function assistantSidebarGroups(snapshot:AssistantProviderSnapshot|undefined):As
   }
   return groups;
 }
-type AssistantProjectPending={tabId:string;route:string;id:string;title:string;operation:AssistantSidebarProjectRequest["operation"]};
+type AssistantProjectPending={tabId:string;route:string;id:string;title:string;operation:AssistantSidebarProjectRequest["operation"];projectId?:string};
 const assistantProjectPending=new Map<string,AssistantProjectPending>();
 function currentSidebarProject(id:string,snapshot=assistantPresentationSnapshot?.snapshot){
   if(!snapshot?.sidebar||typeof id!=="string"||!/^project:g-p-[a-f0-9]{32}$/u.test(id))return null;
@@ -944,16 +951,30 @@ function currentSidebarGroup(id:string,snapshot=assistantPresentationSnapshot?.s
   const groups=snapshot.sidebar.groups.filter(group=>group.id===id.slice(6));
   return groups.length===1&&groups[0]!.kind===id.slice(6)&&groups[0]!.actionable!==false&&typeof groups[0]!.expanded==="boolean"?groups[0]!:null;
 }
+function verifiedProjectPage(snapshot:AssistantProviderSnapshot|undefined){
+  const page=snapshot?.sidebar?.projectPage,route=/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(snapshot?.route??"");
+  return assistantReadySnapshot(snapshot)&&page&&route&&page.id==="project:"+route[1]&&typeof page.title==="string"&&page.title.length>0&&page.title.length<=200?page:null;
+}
+function verifiedProjectTabs(page:AssistantProjectPage|null){
+  const tabs=page?.tabs;
+  return Array.isArray(tabs)&&tabs.length===2&&tabs.every(tab=>tab&&
+    (tab.id==="project-tab:chats"&&/^(?:Chats|Sohbetler)$/iu.test(tab.label)||tab.id==="project-tab:sources"&&/^(?:Sources|Kaynaklar)$/iu.test(tab.label))&&
+    typeof tab.selected==="boolean")&&new Set(tabs.map(tab=>tab.id)).size===2&&tabs.filter(tab=>tab.selected).length===1?tabs:[];
+}
+function currentProjectTab(id:string,snapshot=assistantPresentationSnapshot?.snapshot){
+  return verifiedProjectTabs(verifiedProjectPage(snapshot)).find(tab=>tab.id===id)??null;
+}
 function projectOperationBlocked(tabId:string|null){return !!tabId&&assistantProjectPending.has(tabId);}
 function reconcileSidebarProject(result:{tabId:string;snapshot:AssistantProviderSnapshot}){
   const pending=assistantProjectPending.get(result.tabId),snapshot=result.snapshot;
   // Only main's subsequent positive ready snapshot can release ambiguous
   // project navigation. Never infer success from unchanged/counter-state.
   if(!pending||!assistantReadySnapshot(snapshot))return;
-  const row=currentSidebarProject(pending.id,snapshot),group=currentSidebarGroup(pending.id,snapshot);
+  const row=currentSidebarProject(pending.id,snapshot),group=currentSidebarGroup(pending.id,snapshot),page=verifiedProjectPage(snapshot),tab=currentProjectTab(pending.id,snapshot);
   const projectRoute=/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(snapshot.route??"");
   const observed=pending.operation==="open"?snapshot.sidebar?.projectPage?.id===pending.id&&snapshot.sidebar.projectPage.title===pending.title&&
     projectRoute?.[1]===pending.id.slice("project:".length):
+    pending.operation==="select"?snapshot.route===pending.route&&page?.id===pending.projectId&&tab?.label===pending.title&&tab.selected===true:
     snapshot.route===pending.route&&(group?group.label===pending.title&&group.expanded===(pending.operation==="expand"):row?.title===pending.title&&row.expanded===(pending.operation==="expand"));
   if(observed){assistantProjectPending.delete(result.tabId);if(assistantSelectedTab===result.tabId)assistantNativeNotice="";}
 }
@@ -961,11 +982,11 @@ async function invokeAssistantSidebarProject(id:string,operation:AssistantSideba
   const bridge=window.equinoxShell,current=assistantPresentationSnapshot,snapshot=current?.snapshot;
   if(!bridge?.assistantSidebarProject||!current||current.tabId!==assistantSelectedTab||!assistantReadySnapshot(snapshot)||!snapshot?.route||!snapshot.token||!assistantPresentationEligible()||
     assistantNativeAction||assistantMenuState||assistantProviderOpen||assistantReconcileBusy||assistantUncertain.has(current.tabId)||attachmentBlocksTab(current.tabId)||projectOperationBlocked(current.tabId)||operation==="open"&&hasAssistantTabDraft(current.tabId)||assistantAuxiliaryBlocksTab(current.tabId))return;
-  const row=currentSidebarProject(id,snapshot),group=currentSidebarGroup(id,snapshot);
+  const row=currentSidebarProject(id,snapshot),group=currentSidebarGroup(id,snapshot),page=verifiedProjectPage(snapshot),tab=currentProjectTab(id,snapshot);
   const target=group??row;
-  if(!target||operation==="open"&&(!row||row.active)||operation!=="open"&&(typeof target.expanded!=="boolean"||target.expanded===(operation==="expand")))return;
-  saveAssistantDraft();const pending:AssistantProjectPending={tabId:current.tabId,route:snapshot.route,id,title:group?.label??row!.title,operation};
-  assistantNativeAction={tabId:current.tabId,key:currentAssistantDraftKey(),kind:operation==="open"?"project-open":"project-disclosure"};
+  if(operation==="select"?(!tab||tab.selected||!page):(!target||operation==="open"&&(!row||row.active)||operation!=="open"&&(typeof target.expanded!=="boolean"||target.expanded===(operation==="expand"))))return;
+  saveAssistantDraft();const pending:AssistantProjectPending={tabId:current.tabId,route:snapshot.route,id,title:tab?.label??group?.label??row!.title,operation,...(operation==="select"&&page?{projectId:page.id}:{})};
+  assistantNativeAction={tabId:current.tabId,key:currentAssistantDraftKey(),kind:operation==="open"?"project-open":operation==="select"?"project-tab":"project-disclosure"};
   assistantNativeNotice="";++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderAssistantPresentation();
   let receipt:AssistantProviderReceipt|null=null;
   try{receipt=await bridge.assistantSidebarProject({tabId:pending.tabId,route:pending.route,token:snapshot.token,id,operation});}
@@ -980,9 +1001,9 @@ async function invokeAssistantSidebarProject(id:string,operation:AssistantSideba
     invalidateAssistantPresentation(operation!=="open");syncEmbeddedChatLayout();
   }
 }
-type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;rename?:boolean};
+type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;rename?:boolean;copyAttempted?:boolean};
 let assistantSidebarRowMenu:AssistantSidebarRowState|null=null;
-let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string}|null=null;
+let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string;notice?:string}|null=null;
 // Debug output is strictly structural and bounded. Never include provider
 // labels, route identifiers, or arbitrary receipt error text.
 function sidebarSafeDiagnostic(value:unknown){
@@ -993,7 +1014,7 @@ function sidebarSafeActionReason(value:unknown){
     "sidebar-unavailable","sidebar-selection-changed","sidebar-row-unavailable","sidebar-token-unavailable","sidebar-action-unavailable","composer_busy",
     "sidebar-action-changed","sidebar-action-pending","sidebar-action-unadmitted","sidebar-menu-shape","sidebar-popup-conflict","sidebar-rename-changed","sidebar-rename-input",
     "sidebar-route","sidebar-row-changed","sidebar-row-identity","sidebar-session","sidebar-trigger-state","sidebar-busy","sidebar-close-unadmitted","sidebar-recovery-unadmitted",
-    "sidebar-menu-unavailable","sidebar-action-refused"
+    "sidebar-menu-unavailable","sidebar-action-refused","sidebar-copy-failed","sidebar-copy-not-performed"
   ]).has(value)?value:"";
 }
 function sidebarSafeProjectionReason(value:unknown){
@@ -1019,10 +1040,13 @@ function verifiedSidebarRowMenu(value:AssistantSidebarRowMenu|undefined):Assista
   const allowed=["pin","unpin","rename","archive","share","copy-link","lock","move-project","delete"];
   return value&&typeof value.token==="string"&&value.token.length>0&&value.token.length<=256&&Array.isArray(value.items)&&value.items.length<=20&&
     value.items.every(item=>item&&allowed.includes(item.id)&&typeof item.label==="string"&&item.label.length>0&&item.label.length<=100&&typeof item.disabled==="boolean")&&
-    new Set(value.items.map(item=>item.id)).size===value.items.length?value:null;
+    new Set(value.items.map(item=>item.id)).size===value.items.length&&
+    (value.projectTargets===undefined||value.items.length===0&&Array.isArray(value.projectTargets)&&value.projectTargets.length<=96&&
+      value.projectTargets.every(target=>target&&typeof target.id==="string"&&(/^project:g-p-[a-f0-9]{32}$/u.test(target.id)||target.disabled===true&&/^unavailable:\d{1,2}$/u.test(target.id))&&typeof target.label==="string"&&target.label.length>0&&target.label.length<=200&&typeof target.disabled==="boolean")&&
+      new Set(value.projectTargets.map(target=>target.id)).size===value.projectTargets.length)?value:null;
 }
 function sidebarRowActionEnabled(item:AssistantSidebarRowMenu["items"][number]){
-  return !item.disabled&&(item.id==="pin"||item.id==="unpin"||item.id==="rename")&&!item.confirmation;
+  return !item.disabled&&(item.id==="pin"||item.id==="unpin"||item.id==="rename"||item.id==="move-project"||item.id==="copy-link")&&!item.confirmation;
 }
 function sidebarRenameInput(){return $("assistant-native-sidebar-rename-value") as unknown as HTMLInputElement;}
 function placeSidebarRowMenu(){
@@ -1035,10 +1059,11 @@ function placeSidebarRowMenu(){
 function renderSidebarRowMenu(focus=false){
   const menu=assistantSidebarRowMenu,popup=$("assistant-native-sidebar-menu"),rows=$("assistant-native-sidebar-menu-items"),rename=$("assistant-native-sidebar-rename");
   popup.hidden=!menu;if(!menu){rows.replaceChildren();sidebarRenameInput().value="";rename.hidden=true;return;}
-  $("assistant-native-sidebar-menu-title").textContent=menu.title;popup.setAttribute("aria-busy",String(menu.busy));
+  $("assistant-native-sidebar-menu-title").textContent=menu.menu?.projectTargets!==undefined?localizeUiText("Move to project"):menu.title;popup.setAttribute("aria-busy",String(menu.busy));
   const status=$("assistant-native-sidebar-menu-status");status.hidden=!menu.busy&&!menu.notice;setText("assistant-native-sidebar-menu-status",menu.busy?"Loading options…":menu.notice);
   const operationLocked=menu.busy||!!assistantNativeAction||!!assistantMenuState||assistantProviderOpen||projectOperationBlocked(menu.tabId)||transcriptBlocksTab(menu.tabId);
-  $("assistant-native-sidebar-menu-close").disabled=operationLocked;
+  const close=$("assistant-native-sidebar-menu-close"),submenu=menu.menu?.projectTargets!==undefined;
+  close.disabled=operationLocked;close.textContent=menu.uncertain?"↻":submenu?"‹":"×";close.title=localizeUiText(menu.uncertain?"Recover menu":submenu?"Back to conversation actions":"Close");close.setAttribute("aria-label",close.title);
   $("assistant-native-sidebar-menu-recover").hidden=!menu.uncertain;
   $("assistant-native-sidebar-menu-recover").disabled=operationLocked;
   rename.hidden=!menu.rename;rows.hidden=!!menu.rename;
@@ -1048,13 +1073,25 @@ function renderSidebarRowMenu(focus=false){
   const options:HTMLElement[]=[];
   for(const item of menu.menu?.items??[]){
     const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";
-    button.disabled=operationLocked||menu.uncertain||!sidebarRowActionEnabled(item);
-    const label=document.createElement("span");label.textContent=localizeUiText(item.label);button.append(label);
+    button.disabled=operationLocked||menu.uncertain||!sidebarRowActionEnabled(item)||item.id==="copy-link"&&!!menu.copyAttempted;
+    const label=document.createElement("span");label.textContent=localizeUiText(item.id==="copy-link"?"Copy conversation link":item.label);button.append(label);
+    if(item.id==="copy-link")button.title=localizeUiText("Copies the conversation link, not a public share link.");
     if(!sidebarRowActionEnabled(item)){const unavailable=document.createElement("small");unavailable.textContent=localizeUiText("Unavailable");button.append(unavailable);}
     button.addEventListener("click",event=>{if(!event.isTrusted||button.disabled||assistantSidebarRowMenu!==menu)return;
       if(item.id==="rename"){menu.rename=true;sidebarRenameInput().value=menu.title;renderSidebarRowMenu(true);}
       else void invokeSidebarRowMenu(menu,"act",item.id);
     });options.push(button);
+  }
+  if(menu.menu?.projectTargets!==undefined){
+    const intro=document.createElement("p");intro.className="assistant-native-inline-note";intro.textContent=localizeUiText("Choose the destination for this conversation.");options.push(intro);
+    if(!menu.menu.projectTargets.length){const empty=document.createElement("p");empty.className="assistant-native-inline-note";empty.textContent=localizeUiText("No verified project destinations are currently available.");options.push(empty);}
+    for(const target of menu.menu.projectTargets){
+      const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";button.disabled=operationLocked||menu.uncertain||target.disabled;
+      const label=document.createElement("span");label.textContent=target.label;button.append(assistantIcon("M3 6h7l2 2h9v12H3z"),label);
+      if(target.disabled){const unavailable=document.createElement("small");unavailable.textContent=localizeUiText("Unavailable");button.append(unavailable);}
+      button.addEventListener("click",event=>{if(event.isTrusted&&!button.disabled&&assistantSidebarRowMenu===menu)void invokeSidebarRowMenu(menu,"move-project",undefined,undefined,target.id);});
+      options.push(button);
+    }
   }
   rows.replaceChildren(...options);placeSidebarRowMenu();
   if(focus)requestAnimationFrame(()=>{if(assistantSidebarRowMenu!==menu)return;
@@ -1066,7 +1103,7 @@ function forgetSidebarRowMenu(restoreFocus=true){
   const menu=assistantSidebarRowMenu;assistantSidebarRowMenu=null;renderSidebarRowMenu();renderAssistantPresentation();
   if(restoreFocus&&menu?.anchor.isConnected)menu.anchor.focus();scheduleAssistantPresentation(0);
 }
-async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:AssistantSidebarRowRequest["operation"],action?:AssistantSidebarRowAction,text?:string){
+async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:AssistantSidebarRowRequest["operation"],action?:AssistantSidebarRowAction,text?:string,projectId?:string){
   const bridge=window.equinoxShell;
   if(!bridge?.assistantSidebarAction||assistantSidebarRowMenu!==menu||menu.busy||menu.tabId!==assistantSelectedTab||!assistantPresentationEligible()||
     assistantNativeAction||assistantMenuState||assistantProviderOpen||assistantReconcileBusy||transcriptBlocksTab(menu.tabId)||assistantUncertain.has(menu.tabId)||attachmentBlocksTab(menu.tabId)||
@@ -1074,22 +1111,34 @@ async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:Assi
   if(operation==="open"&&(menu.uncertain||menu.menu))return false;
   if(operation==="act"){
     const item=menu.menu?.items.find(row=>row.id===action);
-    if(menu.uncertain||!item||!sidebarRowActionEnabled(item)||action==="rename"&&(!menu.rename||typeof text!=="string"||!text.trim()||text.length>200||text===menu.title||/[\u0000-\u001f\u007f]/u.test(text)))return false;
+    if(menu.uncertain||!item||!sidebarRowActionEnabled(item)||action==="copy-link"&&menu.copyAttempted||action==="rename"&&(!menu.rename||typeof text!=="string"||!text.trim()||text.length>200||text===menu.title||/[\u0000-\u001f\u007f]/u.test(text)))return false;
   }
-  if((operation==="act"||operation==="close")&&!menu.menu?.token)return false;
+  if(operation==="move-project"&&(menu.uncertain||typeof projectId!=="string"||!/^project:g-p-[a-f0-9]{32}$/u.test(projectId)||!menu.menu?.projectTargets?.some(target=>target.id===projectId&&!target.disabled)))return false;
+  if(operation!=="move-project"&&projectId!==undefined)return false;
+  if((operation==="act"||operation==="close"||operation==="move-project")&&!menu.menu?.token)return false;
   if(operation==="close"&&menu.uncertain)return false;
-  menu.busy=true;menu.notice="";++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderSidebarRowMenu();renderAssistantPresentation();
+  menu.busy=true;menu.notice="";if(operation==="act"&&action==="copy-link")menu.copyAttempted=true;++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderSidebarRowMenu();renderAssistantPresentation();
   let receipt:AssistantSidebarRowReceipt|null=null;
   try{receipt=await bridge.assistantSidebarAction({tabId:menu.tabId,route:menu.route,id:menu.id,operation,
-    ...(operation==="act"||operation==="close"?{token:menu.menu!.token}:{}),...(action?{action}:{}),...(text!==undefined?{text}:{})});}
+    ...(operation==="act"||operation==="close"||operation==="move-project"?{token:menu.menu!.token}:{}),...(action?{action}:{}),...(text!==undefined?{text}:{}),...(projectId!==undefined?{projectId}:{})});}
   catch{/* No retry of an ambiguous provider action. */}
   if(assistantSidebarRowMenu!==menu)return false;
   menu.busy=false;
   const fresh=verifiedSidebarRowMenu(receipt?.menu);
-  if(receipt?.outcome==="confirmed"&&fresh&&(operation==="open"||operation==="recover")){
-    menu.menu=fresh;menu.uncertain=false;menu.notice="";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
+  const restoredParent=menu.menu?.projectTargets!==undefined&&fresh?.projectTargets===undefined&&!!fresh&&fresh.token!==menu.menu.token;
+  if(receipt?.outcome==="confirmed"&&fresh&&(operation==="open"&&fresh.projectTargets===undefined||
+    operation==="recover"&&(menu.menu?.projectTargets===undefined||fresh.projectTargets!==undefined||restoredParent)||
+    operation==="act"&&action==="move-project"&&fresh.projectTargets!==undefined||operation==="close"&&restoredParent)){
+    menu.menu=fresh;menu.rename=false;menu.uncertain=false;menu.notice=menu.copyAttempted?"Copy could not be verified. No action was repeated.":"";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
   }
-  if(receipt?.outcome==="confirmed"&&!receipt.menu&&operation!=="open"){
+  if(receipt?.menuClosed===true&&!receipt.menu&&(receipt.outcome==="confirmed"&&operation==="act"&&action==="copy-link"||
+    receipt.outcome==="refused"&&(receipt.reason==="sidebar-copy-failed"||receipt.reason==="sidebar-copy-not-performed"))){
+    assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:receipt.outcome==="confirmed"?"Conversation link copied.":"The conversation link was not copied.",...(receipt.outcome==="refused"?{reason:receipt.reason!}:{})};
+    forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
+  }
+  if(receipt?.outcome==="confirmed"&&!receipt.menu&&operation!=="open"&&!(operation==="act"&&(action==="copy-link"||action==="move-project"))){
+    // A read-only recovery proves closure, not that a clipboard write occurred.
+    if(menu.copyAttempted)assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"Copy could not be verified. No action was repeated."};
     forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
   }
   if(receipt?.outcome==="refused"&&!receipt.pending){
@@ -1098,6 +1147,7 @@ async function invokeSidebarRowMenu(menu:AssistantSidebarRowState,operation:Assi
       assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,...(reason?{reason}:{})};
       forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
     }
+    if(operation==="act"&&action==="copy-link")menu.copyAttempted=false;
     menu.notice="The conversation action was not accepted.";renderSidebarRowMenu(true);renderAssistantPresentation();return false;
   }
   menu.uncertain=true;menu.notice="The conversation action could not be verified. Recover the menu before continuing. No action will be repeated.";
@@ -1217,7 +1267,7 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
     }
   }
   for(const [key,node] of old)if(!key||!wanted.has(key))node.remove();
-  const note=refusal?"Conversation actions could not be opened. Try again after the sidebar refreshes.":projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?(current?.status==="provider"?"The conversation list is currently unavailable in Assistant.":"Loading conversations…"):search&&!shownRows?"No matching displayed chats.":(snapshot.sidebar?.partial||diagnostic)?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"";
+  const note=refusal?refusal.notice??"Conversation actions could not be opened. Try again after the sidebar refreshes.":projectOperationBlocked(assistantSelectedTab)?"Sidebar navigation could not be verified. Close this tab and reopen it to continue.":!snapshot?(current?.status==="provider"?"The conversation list is currently unavailable in Assistant.":"Loading conversations…"):search&&!shownRows?"No matching displayed chats.":(snapshot.sidebar?.partial||diagnostic)?"Only the sidebar content currently available from ChatGPT is displayed.":!position?"No chats available in this view.":"";
   $("assistant-native-history-note").hidden=!note;setText("assistant-native-history-note",note);
   const diagnosticParts=[diagnostic,refusal?.reason,!snapshot&&current?.status==="provider"?sidebarSafeProjectionReason(current.eligibilityReason)||sidebarSafeProjectionReason(current.reason):""].filter(Boolean);
   const details=$("assistant-native-sidebar-diagnostic");
@@ -1367,7 +1417,7 @@ function renderAssistantActivity(host:HTMLElement,items:AssistantProviderActivit
   }
   host.replaceChildren(...rows);return true;
 }
-type AssistantTranscriptState=AssistantTranscriptTarget&{tabId:string;token?:string;menu?:AssistantTranscriptMenu|undefined;editor?:AssistantTranscriptEditor|undefined;text?:string|undefined;busy:boolean;uncertain:boolean;notice:string;submitted?:boolean;needsMeta?:boolean};
+type AssistantTranscriptState=AssistantTranscriptTarget&{tabId:string;token?:string;menu?:AssistantTranscriptMenu|undefined;editor?:AssistantTranscriptEditor|undefined;text?:string|undefined;busy:boolean;uncertain:boolean;notice:string;submitted?:boolean;needsMeta?:boolean;copyAttempted?:boolean};
 let assistantTranscriptAction:AssistantTranscriptState|null=null;
 function transcriptBlocksTab(tabId:string|null){return !!tabId&&assistantTranscriptAction?.tabId===tabId;}
 function transcriptBoundId(value:unknown):value is string{return typeof value==="string"&&value.length>0&&value.length<=256&&!/[\u0000-\u001f\u007f]/u.test(value);}
@@ -1385,8 +1435,11 @@ function transcriptActionAvailable(item:AssistantProviderSnapshot["messages"][nu
     !assistantExternalDraftTabs.has(assistantSelectedTab??"")&&!hasAssistantTabDraft(assistantSelectedTab??"");
 }
 function verifiedTranscriptMenu(menu:AssistantTranscriptMenu|undefined){
-  return menu&&transcriptBoundId(menu.token)&&typeof menu.title==="string"&&menu.title.length<=160&&Array.isArray(menu.items)&&menu.items.length<=30&&
-    menu.items.every(row=>row&&transcriptBoundId(row.id)&&typeof row.label==="string"&&row.label.length>0&&row.label.length<=160&&["edit","more","unavailable","information"].includes(row.kind)&&typeof row.disabled==="boolean")&&new Set(menu.items.map(row=>row.id)).size===menu.items.length?menu:null;
+  return menu&&transcriptBoundId(menu.token)&&(menu.kind===undefined||["message","response","more","feedback","fork"].includes(menu.kind))&&typeof menu.title==="string"&&menu.title.length<=160&&Array.isArray(menu.items)&&menu.items.length<=30&&
+    menu.items.every(row=>row&&transcriptBoundId(row.id)&&typeof row.label==="string"&&row.label.length>0&&row.label.length<=160&&["edit","more","feedback","fork","copy","unavailable","information"].includes(row.kind)&&typeof row.disabled==="boolean")&&new Set(menu.items.map(row=>row.id)).size===menu.items.length?menu:null;
+}
+function transcriptMenuMatchesRole(menu:AssistantTranscriptMenu,role:"user"|"assistant"){
+  return menu.kind===undefined||role==="user"&&menu.kind==="message"||role==="assistant"&&["response","more","feedback","fork"].includes(menu.kind);
 }
 function verifiedTranscriptEditor(editor:AssistantTranscriptEditor|undefined){
   return editor&&transcriptBoundId(editor.token)&&typeof editor.text==="string"&&Number.isInteger(editor.maxLength)&&editor.maxLength>0&&editor.maxLength<=12000&&editor.text.length<=editor.maxLength&&typeof editor.canSubmit==="boolean"?editor:null;
@@ -1395,7 +1448,7 @@ function forgetAssistantTranscriptAction(){if(assistantTranscriptAction){assista
 function restoreAssistantTranscriptAction(result:{tabId:string;snapshot:AssistantProviderSnapshot}){
   const observed=result.snapshot.transcriptAction;
   if(observed&&observed.route===result.snapshot.route&&transcriptRoute(observed.route)&&transcriptBoundId(observed.messageId)&&transcriptBoundId(observed.token)&&
-    (observed.role==="user"||observed.role==="assistant")&&(observed.turnId===undefined||transcriptBoundId(observed.turnId))&&["menu","more","editing","uncertain"].includes(observed.phase)){
+    (observed.role==="user"||observed.role==="assistant")&&(observed.turnId===undefined||transcriptBoundId(observed.turnId))&&["menu","more","feedback","fork","editing","uncertain"].includes(observed.phase)){
     const previous=assistantTranscriptAction;
     if(previous&&previous.tabId===result.tabId&&previous.route===observed.route&&previous.messageId===observed.messageId&&previous.role===observed.role&&previous.turnId===observed.turnId){
       previous.token=observed.token;previous.needsMeta=false;previous.uncertain=true;previous.notice="Recover the message controls before continuing.";
@@ -1415,36 +1468,49 @@ async function invokeAssistantTranscript(state:AssistantTranscriptState,operatio
   if(!bridge?.assistantTranscriptActions||assistantTranscriptAction!==state||state.tabId!==assistantSelectedTab||!assistantPresentationEligible()||state.busy||
     assistantNativeAction||assistantMenuState||assistantSidebarRowMenu||assistantProviderOpen||projectOperationBlocked(state.tabId)||attachmentBlocksTab(state.tabId)||
     assistantUncertain.has(state.tabId)||assistantReconcileBusy||state.uncertain&&operation!=="recover"||operation!=="menu"&&!state.token)return;
-  if(operation==="begin-edit"&&(state.submitted||state.role!=="user"||!state.menu?.items.some(row=>row.kind==="edit"&&!row.disabled)))return;
-  if(operation==="open-more"&&(state.role!=="assistant"||!state.menu?.items.some(row=>row.kind==="more"&&!row.disabled)))return;
+  if(operation==="begin-edit"&&(state.submitted||state.role!=="user"||(state.menu?.kind!==undefined&&state.menu.kind!=="message")||!state.menu?.items.some(row=>row.kind==="edit"&&!row.disabled)))return;
+  const rootMenu=state.menu?.kind===undefined||state.menu.kind==="message"||state.menu.kind==="response";
+  if(operation==="open-more"&&(state.role!=="assistant"||!rootMenu||!state.menu?.items.some(row=>row.kind==="more"&&!row.disabled)))return;
+  if(operation==="open-feedback"&&(state.role!=="assistant"||!rootMenu||!state.menu?.items.some(row=>row.kind==="feedback"&&!row.disabled)))return;
+  if(operation==="open-fork"&&(state.role!=="assistant"||state.menu?.kind!=="more"||!state.menu.items.some(row=>row.kind==="fork"&&!row.disabled)))return;
+  if(operation==="copy"&&(!rootMenu||state.copyAttempted||!state.menu?.items.some(row=>row.kind==="copy"&&!row.disabled)))return;
   if(operation==="submit-edit"&&!assistantTranscriptCanSubmit(state))return;
   if(operation==="cancel-edit"&&!state.editor)return;
   if(operation==="close"&&!state.menu)return;
   const base={tabId:state.tabId,route:state.route};
   const request:AssistantTranscriptRequest=operation==="menu"?{...base,operation,messageId:state.messageId,role:state.role,...(state.turnId?{turnId:state.turnId}:{})}:
     operation==="submit-edit"?{...base,operation,token:state.token!,text:state.text!}:{...base,operation,token:state.token!};
-  state.busy=true;state.notice="";if(operation==="submit-edit")state.submitted=true;
+  state.busy=true;state.notice="";if(operation==="submit-edit")state.submitted=true;if(operation==="copy")state.copyAttempted=true;
   ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderAssistantPresentation();
   let receipt:AssistantTranscriptReceipt|null=null;
   try{receipt=await bridge.assistantTranscriptActions(request);}catch{/* Lost receipt cannot establish a provider action. */}
   if(assistantTranscriptAction!==state)return;
   state.busy=false;
   const menu=verifiedTranscriptMenu(receipt?.menu),editor=verifiedTranscriptEditor(receipt?.editor);
-  if(receipt?.outcome==="confirmed"&&menu&&!editor&&(operation==="menu"||operation==="open-more"||operation==="recover")){
+  if(receipt?.outcome==="confirmed"&&menu&&!editor&&transcriptMenuMatchesRole(menu,state.role)&&(operation==="menu"&&(menu.kind===undefined||menu.kind==="message"||menu.kind==="response")||operation==="open-more"&&(menu.kind===undefined||menu.kind==="more")||operation==="open-feedback"&&menu.kind==="feedback"||operation==="open-fork"&&menu.kind==="fork"||operation==="close"&&menu.kind==="more"||operation==="recover")){
     state.menu=menu;state.token=menu.token;state.editor=undefined;if(!state.submitted)state.text=undefined;state.uncertain=false;state.needsMeta=false;
     // Never repeat a previously submitted edit even if a menu was recovered.
     if(state.submitted)state.notice="Previous edit could not be verified. No action was repeated.";
+    if(state.copyAttempted)state.notice="Copy could not be verified. No action was repeated.";
   }else if(receipt?.outcome==="confirmed"&&editor&&!menu&&state.role==="user"&&(operation==="begin-edit"||operation==="recover")){
     state.menu=undefined;state.token=editor.token;state.editor=editor;state.text=state.text??editor.text;state.uncertain=false;state.needsMeta=false;
     if(state.submitted)state.notice="Previous edit could not be verified. No action was repeated.";
+  }else if(receipt?.outcome==="confirmed"&&!receipt.menu&&!receipt.editor&&receipt.copied===true&&(operation==="copy"||operation==="recover")){
+    forgetAssistantTranscriptAction();assistantNativeNotice="Message copied.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="confirmed"&&!receipt.menu&&!receipt.editor&&
     ((operation==="submit-edit"||operation==="recover"&&state.submitted)&&transcriptBoundId(receipt.deliveredMessageId)&&receipt.deliveredMessageId!==state.messageId||
     (operation==="close"||operation==="cancel-edit"||operation==="recover"&&!state.submitted))){
-    forgetAssistantTranscriptAction();invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
+    forgetAssistantTranscriptAction();if(state.copyAttempted)assistantNativeNotice="Copy could not be verified. No action was repeated.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="refused"&&receipt.reason!=="transcript-selection-changed"&&!receipt.menu&&!receipt.editor&&operation==="menu"){
-    forgetAssistantTranscriptAction();assistantNativeNotice="Message actions are unavailable for this message.";invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
+    forgetAssistantTranscriptAction();
+    // Only fixed bounded gate identifiers can reach the user-visible
+    // diagnostic. Never include transcript text, ids, selectors or raw DOM.
+    const code=receipt.reason&&/^(?:transcript|prompt|assistant|message|provider|copy|edit|more)-[a-z0-9-]{1,100}$/u.test(receipt.reason)?receipt.reason:null;
+    assistantNativeNotice=code?localizeUiText("Message actions are unavailable for this message.")+" ("+code+")":"Message actions are unavailable for this message.";
+    invalidateAssistantPresentation(true);syncEmbeddedChatLayout();return;
   }else if(receipt?.outcome==="refused"&&receipt.reason!=="transcript-selection-changed"&&!receipt.menu&&!receipt.editor&&operation!=="recover"){
     if(operation==="submit-edit")state.submitted=false;
+    if(operation==="copy")state.copyAttempted=false;
     state.notice="The message action was not accepted.";
   }else{
     state.uncertain=true;state.needsMeta=true;state.notice="The message action could not be verified. Your edit is preserved and no action was repeated.";
@@ -1466,7 +1532,7 @@ function renderAssistantTranscriptPanel(host:HTMLElement,state:AssistantTranscri
     if(!event.isTrusted||event.isComposing||event.key!=="Escape"||state.busy||state.uncertain)return;
     event.preventDefault();event.stopPropagation();void invokeAssistantTranscript(state,state.editor?"cancel-edit":"close");
   });
-  const title=document.createElement("h3");title.textContent=state.editor?localizeUiText("Edit message"):state.menu?.title??localizeUiText("Message actions");panel.append(title);
+  const title=document.createElement("h3");title.textContent=localizeUiText(state.editor?"Edit message":state.menu?.title??"Message actions");panel.append(title);
   if(state.notice){const note=document.createElement("p");note.className="assistant-native-inline-note";note.setAttribute("role","status");note.textContent=localizeUiText(state.notice);panel.append(note);}
   if(state.busy){const note=document.createElement("p");note.textContent=localizeUiText("Checking message controls…");note.setAttribute("role","status");panel.append(note);}
   function button(label:string,operation:AssistantTranscriptRequest["operation"],disabled=false,primary=false){
@@ -1483,11 +1549,14 @@ function renderAssistantTranscriptPanel(host:HTMLElement,state:AssistantTranscri
   }else if(state.menu){
     if(state.submitted&&state.text!==undefined){const preserved=document.createElement("textarea");preserved.readOnly=true;preserved.value=state.text;preserved.setAttribute("aria-label",localizeUiText("Edited message"));panel.append(preserved);}
     for(const item of state.menu.items){
-      const allowed=item.kind==="more"&&state.role==="assistant"||item.kind==="edit"&&state.role==="user"&&!state.submitted;
-      if(allowed){panel.append(button(item.label,item.kind==="edit"?"begin-edit":"open-more",item.disabled||state.uncertain));}
+      const root=state.menu.kind===undefined||state.menu.kind==="message"||state.menu.kind==="response";
+      const operation=root&&item.kind==="edit"&&state.role==="user"&&!state.submitted?"begin-edit":
+        root&&item.kind==="more"&&state.role==="assistant"?"open-more":root&&item.kind==="feedback"&&state.role==="assistant"?"open-feedback":
+        state.menu.kind==="more"&&item.kind==="fork"&&state.role==="assistant"?"open-fork":root&&item.kind==="copy"&&!state.copyAttempted?"copy":null;
+      if(operation){panel.append(button(item.label,operation,item.disabled||state.uncertain));}
       else{const row=document.createElement("p");row.className="assistant-native-transcript-information";row.textContent=item.label;row.setAttribute("aria-disabled","true");panel.append(row);}
     }
-    panel.append(button("Close","close",state.uncertain));
+    panel.append(button(state.menu.kind==="fork"?"Back":"Close","close",state.uncertain));
   }
   if(state.uncertain){
     if(state.token)panel.append(button("Recover message controls","recover"));
@@ -1530,6 +1599,63 @@ function createAssistantMessageRow(role:"user"|"assistant"){
   const controls=document.createElement("div");controls.className="assistant-native-transcript-host";controls.hidden=true;
   body.append(meta,before,copy,after,genuine,controls);row.append(avatar,body);
   return row;
+}
+function renderAssistantProjectHome(snapshot:AssistantProviderSnapshot|undefined){
+  const host=$("assistant-native-project-home"),page=verifiedProjectPage(snapshot);
+  host.hidden=!page;if(!page)return false;
+  $("assistant-native-project-home-title").textContent=page.title;
+  const tabs=verifiedProjectTabs(page),tabHost=$("assistant-native-project-tabs"),panel=$("assistant-native-project-panel");
+  const selected=tabs.find(tab=>tab.selected),current=assistantPresentationSnapshot?.tabId===assistantSelectedTab?assistantPresentationSnapshot?.snapshot:undefined;
+  const actualPage=verifiedProjectPage(current),routeMatches=actualPage?.id===page.id&&current?.route===snapshot?.route;
+  const locked=!routeMatches||!assistantPresentationEligible()||!window.equinoxShell?.assistantSidebarProject||
+    !!assistantNativeAction||!!assistantMenuState||assistantProviderOpen||assistantReconcileBusy||assistantUncertain.has(assistantSelectedTab??"")||
+    attachmentBlocksTab(assistantSelectedTab)||projectOperationBlocked(assistantSelectedTab)||sidebarRowBlocksTab(assistantSelectedTab);
+  tabHost.hidden=tabs.length===0;
+  for(const tabId of ["project-tab:chats","project-tab:sources"] as const){
+    const control=$(tabId==="project-tab:chats"?"assistant-project-tab-chats":"assistant-project-tab-sources") as unknown as HTMLButtonElement;
+    const tab=tabs.find(item=>item.id===tabId),actual=currentProjectTab(tabId,current);
+    control.hidden=!tab;control.textContent=tab?localizeUiText(tab.label):"";
+    control.setAttribute("aria-selected",String(tab?.selected===true));
+    control.tabIndex=tab?.selected?0:-1;
+    control.disabled=!tab||locked||!actual||actual.label!==tab.label||actual.selected!==tab.selected;
+  }
+  if(selected)panel.setAttribute("aria-labelledby",selected.id==="project-tab:chats"?"assistant-project-tab-chats":"assistant-project-tab-sources");
+  else panel.removeAttribute("aria-labelledby");
+  panel.setAttribute("role",selected?"tabpanel":"region");
+  const list=$("assistant-native-project-list"),note=$("assistant-native-project-note"),source=$("assistant-native-project-sources");
+  const showSources=selected?.id==="project-tab:sources";
+  source.hidden=!showSources;list.hidden=showSources;
+  if(showSources){
+    const empty=page.sourceCatalogue?.state==="empty";
+    setText("assistant-native-project-sources-title",empty?"No sources in the displayed section":"Sources unavailable in Assistant");
+    setText("assistant-native-project-sources-note",empty?"Adding project sources is not yet available in Assistant.":"This source catalogue cannot be verified for display. Existing sources are preserved.");
+    note.hidden=true;list.replaceChildren();
+  }else{
+    const projectId=page.id.slice("project:".length),parents=snapshot!.sidebar!.groups.flatMap(group=>group.items).filter(item=>item.kind==="project"&&item.id===page.id&&item.projectId===projectId&&item.actionable!==false);
+    const children=parents.length===1?parents[0]!.children??[]:[];
+    const known=new Set(snapshot!.conversations.map(row=>row.id)),unique=new Map<string,AssistantSidebarItem>();
+    for(const child of children){
+      if(child.kind==="chat"&&child.projectId===projectId&&child.actionable!==false&&typeof child.title==="string"&&child.title.length>0&&child.title.length<=200&&
+        /^\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/c\/[A-Za-z0-9_-]{8,160}$/u.exec(child.id)?.[1]===projectId&&known.has(child.id)&&!unique.has(child.id))unique.set(child.id,child);
+    }
+    const prior=new Map([...list.children].map(node=>[(node as HTMLElement).dataset.projectChatId,node as HTMLButtonElement]));
+    let pos=0;
+    for(const child of unique.values()){
+      let row=prior.get(child.id);
+      if(!row){
+        row=document.createElement("button");row.type="button";row.className="assistant-native-project-conversation";row.dataset.projectChatId=child.id;
+        row.append(assistantIcon("M4 5h16v12H9l-5 4z"),document.createElement("span"),assistantIcon("m9 5 6 7-6 7"));
+        row.addEventListener("click",event=>{const id=row!.dataset.projectChatId;if(event.isTrusted&&id&&!row!.disabled)void actAssistantPresentation("open",id);});
+      }
+      row.querySelector("span")!.textContent=child.title;row.title=child.title;
+      row.disabled=locked||!!currentAssistantDraft().trim()||!currentSidebarChat(child.id);
+      if(list.children[pos]!==row)list.insertBefore(row,list.children[pos]??null);pos++;prior.delete(child.id);
+    }
+    for(const row of prior.values())row.remove();
+    note.hidden=false;
+    note.textContent=localizeUiText(!tabs.length?"Project section controls could not be verified.":unique.size?"Choose a displayed conversation in this project. Starting a project chat is not yet available in Assistant.":"No verified conversations are currently displayed in this project.");
+  }
+  return true;
 }
 function renderAssistantMessages(snapshot:AssistantProviderSnapshot|undefined){
   const host=$("assistant-native-messages"),feed=$("assistant-native-feed");
@@ -1596,10 +1722,12 @@ function renderAssistantMessages(snapshot:AssistantProviderSnapshot|undefined){
     const key="transcript-controls";const panel=old.get(key)??document.createElement("div");panel.className="assistant-native-transcript-host";panel.dataset.messageId=key;renderAssistantTranscriptPanel(panel,transcript);mount(panel,key);
   }
   for(const [key,node] of old)if(!key||!want.has(key)){node.remove();changed=true;}
-  $("assistant-native-empty").hidden=messages.length>0||transcriptBlocksTab(assistantSelectedTab);
+  const nativeProject=renderAssistantProjectHome(snapshot);
+  $("assistant-native-empty").hidden=messages.length>0||nativeProject||transcriptBlocksTab(assistantSelectedTab);
   $("assistant-native-partial-note").hidden=!assistantDisplayOnlySnapshot(snapshot);
-  const home=messages.length===0&&!transcriptBlocksTab(assistantSelectedTab);
+  const home=messages.length===0&&!nativeProject&&!transcriptBlocksTab(assistantSelectedTab);
   const main=$("assistant-native-layout").querySelector(".assistant-native-main");
+  main?.classList.toggle("is-project-home",nativeProject);
   if(main&&main.classList.contains("is-home")!==home){
     main.classList.toggle("is-home",home);
     resizeAssistantInput();
@@ -1788,7 +1916,7 @@ function renderAssistantPresentation(){
   nativeMain.hidden=assistantProviderOpen;
   $("assistant-provider-panel").hidden=!assistantProviderOpen;
   $("assistant-native-title").textContent=display?.title||snapshot?.title||localizeUiText("New chat");
-  const progress=assistantNativeAction?(assistantNativeAction.kind==="send"?"Sending message…":assistantNativeAction.kind==="stop"?"Stopping response…":assistantNativeAction.kind==="remove-tool"?"Removing selected tool…":assistantNativeAction.kind==="attachment-pick"?"Preparing files for ChatGPT…":assistantNativeAction.kind==="attachment-remove"?"Removing attached file…":assistantNativeAction.kind==="attachment-send"?"Sending message and files…":assistantNativeAction.kind==="attachment-acknowledge"?"Finishing attachment review…":assistantNativeAction.kind==="project-open"?"Opening project…":assistantNativeAction.kind==="project-disclosure"?"Updating project chats…":"Opening conversation…"):
+  const progress=assistantNativeAction?(assistantNativeAction.kind==="send"?"Sending message…":assistantNativeAction.kind==="stop"?"Stopping response…":assistantNativeAction.kind==="remove-tool"?"Removing selected tool…":assistantNativeAction.kind==="attachment-pick"?"Preparing files for ChatGPT…":assistantNativeAction.kind==="attachment-remove"?"Removing attached file…":assistantNativeAction.kind==="attachment-send"?"Sending message and files…":assistantNativeAction.kind==="attachment-acknowledge"?"Finishing attachment review…":assistantNativeAction.kind==="project-open"?"Opening project…":assistantNativeAction.kind==="project-disclosure"?"Updating project chats…":assistantNativeAction.kind==="project-tab"?"Switching project section…":"Opening conversation…"):
     snapshot?.working?"Agent is responding…":assistantAwaitingRefresh;
   const unsupported=snapshot?.status==="provider"&&!assistantProviderOpen;
   const signedOut=snapshot?.reason==="sign-in";
@@ -1928,7 +2056,9 @@ function assistantInstructionDraftValid(editor:AssistantAccountTextState){
   return instructionFieldIds.every(id=>values[id].length<=fields[id].maxLength&&!values[id].includes("\0"))&&instructionFieldIds.some(id=>values[id]!==fields[id].original);
 }
 function clearAssistantAccountText(menu?:AssistantNativeMenuState|null){
-  if(menu){delete menu.editor;delete menu.privacy;}
+  if(menu){delete menu.editor;delete menu.privacy;delete menu.shortcut;}
+  $("assistant-native-account-shortcut-editor").hidden=true;
+  ($("assistant-native-account-shortcut-capture") as unknown as HTMLInputElement).value="";
   $("assistant-native-account-privacy-confirmation").hidden=true;
   for(const id of instructionFieldIds){const input=assistantTextInput(id);input.value="";input.removeAttribute("maxlength");}
   $("assistant-native-account-text-profile").hidden=true;
@@ -1971,19 +2101,23 @@ async function recoverAssistantAccountText(menu:AssistantNativeMenuState,restore
 }
 async function invokeAssistantAccountText(menu:AssistantNativeMenuState,operation:AssistantAccountTextRequest["operation"],restoreFocus=true){
   const bridge=window.equinoxShell;
-  if(!bridge?.assistantAccountText||!sameAssistantMenu(menu)||menu.kind!=="account"||menu.busy||menu.accountTextRecovery||menu.privacy)return false;
+  if(!bridge?.assistantAccountText||!sameAssistantMenu(menu)||menu.kind!=="account"||menu.busy||menu.accountTextRecovery||menu.privacy||menu.shortcut)return false;
   const editor=menu.editor,token=operation==="open"?menu.menu?.token:editor?.token;
   if(!token||operation==="open"&&(editor||!menu.menu?.items.some(isCustomInstructionsItem)))return false;
   if(operation!=="open"&&(!editor||editor.failed))return false;
   const text=operation==="save"?(editor?.fields?assistantInstructionValues():assistantTextInput().value):undefined;
   if(operation==="save"&&(editor?.fields?!assistantInstructionDraftValid(editor):typeof text!=="string"||!text.trim()||text===editor!.original||text.length>editor!.maxLength||text.includes("\0")))return false;
   menu.busy=true;menu.notice="";delete menu.reasonCode;
-  renderAssistantMenu();renderAssistantPresentation();
   ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
-  let receipt:AssistantAccountTextReceipt={outcome:"uncertain"};
-  try{receipt=await bridge.assistantAccountText({tabId:menu.tabId,route:menu.route,operation,token,
+  // Bind the trusted gesture to its exact owner before rendering/focusing
+  // controls or synchronizing a draft can enqueue other bridge operations.
+  let pending:Promise<AssistantAccountTextReceipt>|undefined;
+  try{pending=bridge.assistantAccountText({tabId:menu.tabId,route:menu.route,operation,token,
     ...(operation==="open"?{id:"custom-instructions"}:{}),...(text!==undefined?{text}:{})});}
   catch{/* Never retry a lost save receipt. */}
+  renderAssistantMenu();renderAssistantPresentation();
+  let receipt:AssistantAccountTextReceipt={outcome:"uncertain"};
+  try{if(pending)receipt=await pending;}catch{/* Never retry a lost save receipt. */}
   if(!sameAssistantMenu(menu))return false;
   menu.busy=false;
   if(!receipt||typeof receipt!=="object")receipt={outcome:"uncertain"};
@@ -2018,12 +2152,58 @@ async function invokeAssistantAccountText(menu:AssistantNativeMenuState,operatio
   // Opening may have happened even if its reply was lost. Release only
   // this exact hidden settings owner, and retain the recovery panel until
   // a confirmed receipt establishes that it is no longer active.
-  const diagnostic=typeof receipt.reason==="string"&&/^(?:instruction-(?:gate-[a-z0-9-]{1,80}|editor-stale|editor-unverified)|account-text-(?:user-activation-required|selection-changed|token-changed|unverified))$/u.test(receipt.reason)?receipt.reason:"";
+  const diagnostic=typeof receipt.reason==="string"&&/^(?:instruction-(?:gate-[a-z0-9-]{1,80}|editor-stale|editor-unverified)|account-text-(?:user-activation-required|selection-changed(?:-(?:entry|lock|receipt)-[a-z-]{1,40})?|token-changed|unverified))$/u.test(receipt.reason)?receipt.reason:"";
   const notice=diagnostic?`Custom instructions could not be opened. (${diagnostic})`:"Custom instructions could not be opened.";
   menu.notice=notice;
   const released=await recoverAssistantAccountText(menu,restoreFocus);
   if(released){assistantNativeNotice=notice;showToast(assistantNativeNotice);renderAssistantPresentation();}
   return released;
+}
+function isAccountShortcutItem(item:AssistantNativeMenuItem){
+  return /^keyboard-catalog:\d+$/u.test(item.id)&&item.kind==="dialog"&&item.control==="shortcut"&&!item.disabled;
+}
+function shortcutDisplay(chord:KeyboardChord){return [...(chord.metaKey?["Meta"]:[]),...(chord.ctrlKey?["Ctrl"]:[]),...(chord.altKey?["Alt"]:[]),...(chord.shiftKey?["Shift"]:[]),chord.key===" "?"Space":chord.key].join(" + ");}
+function capturedShortcut(event:KeyboardEvent):KeyboardChord|null{
+  if(!event.isTrusted||event.isComposing||event.repeat)return null;
+  const {key,code,altKey,ctrlKey,metaKey,shiftKey}=event;
+  if(!(/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(key)||key===" "||/^(?:ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-9]|2[0-4]))$/u.test(key))||
+    !/^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|Space|F(?:[1-9]|1[0-9]|2[0-4])|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|NumpadAdd|NumpadSubtract|NumpadMultiply|NumpadDivide|NumpadDecimal|NumpadEnter)$/u.test(code))return null;
+  return{key,code,altKey,ctrlKey,metaKey,shiftKey};
+}
+function renderAssistantShortcut(menu:AssistantNativeMenuState){
+  const editor=menu.shortcut;if(!editor)return;
+  $("assistant-native-account-shortcut-label").textContent=editor.label;
+  $("assistant-native-account-shortcut-current").textContent=editor.current??localizeUiText("Not assigned");
+  const input=$("assistant-native-account-shortcut-capture") as unknown as HTMLInputElement;
+  input.value=editor.chord?shortcutDisplay(editor.chord):"";input.disabled=menu.busy||!!editor.failed;
+  $("assistant-native-account-shortcut-apply").disabled=menu.busy||!!editor.failed||!editor.chord;
+  $("assistant-native-account-shortcut-apply").hidden=!!editor.failed;
+  $("assistant-native-account-shortcut-cancel").disabled=menu.busy;
+  setText("assistant-native-account-shortcut-cancel",editor.failed?"Close":"Cancel");
+}
+async function invokeAssistantShortcut(menu:AssistantNativeMenuState,operation:AssistantAccountShortcutRequest["operation"],option?:AssistantNativeMenuItem,restoreFocus=true){
+  const bridge=window.equinoxShell,editor=menu.shortcut,token=operation==="open"?menu.menu?.token:editor?.token;
+  if(!bridge?.assistantAccountShortcut||!sameAssistantMenu(menu)||menu.kind!=="account"||menu.busy||menu.editor||menu.privacy||menu.accountTextRecovery||!token||
+    (operation==="open"?!option||!isAccountShortcutItem(option)||!menu.menu?.items.some(item=>item.id===option.id&&isAccountShortcutItem(item)):!editor||editor.failed||operation==="apply"&&!editor.chord))return false;
+  menu.busy=true;menu.notice="";delete menu.reasonCode;renderAssistantMenu();renderAssistantPresentation();++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
+  let receipt:AssistantAccountShortcutReceipt={outcome:"uncertain"};
+  try{receipt=await bridge.assistantAccountShortcut({tabId:menu.tabId,route:menu.route,operation,token,...(operation==="open"?{id:option!.id}:{}),...(operation==="apply"?{chord:editor!.chord!}:{})});}catch{/* Never replay a captured shortcut. */}
+  if(!sameAssistantMenu(menu))return false;
+  menu.busy=false;const observed=receipt?.editor;
+  if(receipt?.outcome==="confirmed"&&operation==="open"&&observed&&typeof observed.token==="string"&&observed.token!==token&&observed.token.length>0&&observed.token.length<=256&&observed.label===option!.label&&
+    (observed.current===undefined||typeof observed.current==="string"&&observed.current.length<=256)){
+    menu.shortcut={token:observed.token,label:observed.label,...(observed.current?{current:observed.current}:{})};delete menu.menu;
+    renderAssistantMenu(true);renderAssistantPresentation();return false;
+  }
+  if(receipt?.outcome==="confirmed"&&operation!=="open"&&!observed){
+    const fresh=freshAccountTextMenu(receipt.menu,token);
+    clearAssistantAccountText(menu);
+    if(operation==="apply")showToast("Keyboard shortcut updated.");
+    if(fresh){menu.menu=fresh;menu.notice="";renderAssistantMenu(true);renderAssistantPresentation();return false;}
+    forgetAssistantMenu(restoreFocus,true);invalidateAssistantPresentation(true);return true;
+  }
+  if(editor){editor.failed=true;editor.token="";menu.notice="The keyboard shortcut change could not be verified. No key was sent again.";renderAssistantMenu(true);renderAssistantPresentation();return false;}
+  menu.notice="The keyboard shortcut editor could not be opened.";return recoverAssistantAccountText(menu,restoreFocus);
 }
 function modelImprovementItem(item:AssistantNativeMenuItem){
   return item.id==="model-improvement"&&item.label==="Improve the model for everyone"&&item.kind==="choice"&&item.control==="privacy-switch"&&typeof item.selected==="boolean"&&!item.disabled;
@@ -2125,7 +2305,15 @@ function renderAssistantMenu(focus=false,focusHistorySearch=false){
   const textEditor=$("assistant-native-account-text-editor");
   textEditor.hidden=!menu.editor;
   const privacyPanel=$("assistant-native-account-privacy-confirmation");privacyPanel.hidden=!menu.privacy;
-  items.hidden=!!menu.editor||!!menu.privacy;
+  const shortcutPanel=$("assistant-native-account-shortcut-editor");shortcutPanel.hidden=!menu.shortcut;
+  items.hidden=!!menu.editor||!!menu.privacy||!!menu.shortcut;
+  if(menu.shortcut){
+    categories.replaceChildren();categories.hidden=true;items.replaceChildren();
+    $("assistant-native-account-empty").hidden=true;$("assistant-native-account-partial").hidden=true;
+    renderAssistantShortcut(menu);positionAssistantMenu();
+    if(menu.busy)popup.focus();else if(focus)requestAnimationFrame(()=>{if(sameAssistantMenu(menu)&&menu.shortcut)$(menu.shortcut.failed?"assistant-native-account-shortcut-cancel":"assistant-native-account-shortcut-capture").focus();});
+    return;
+  }
   if(menu.privacy){
     categories.replaceChildren();categories.hidden=true;items.replaceChildren();
     $("assistant-native-account-empty").hidden=true;$("assistant-native-account-partial").hidden=true;
@@ -2158,20 +2346,22 @@ function renderAssistantMenu(focus=false,focusHistorySearch=false){
       button.tabIndex=-1;
     }
     const accountText=account&&isCustomInstructionsItem(option)&&!!window.equinoxShell?.assistantAccountText;
+    const accountShortcut=account&&isAccountShortcutItem(option)&&!!window.equinoxShell?.assistantAccountShortcut;
     const attachmentOption=isAssistantAttachmentOption(menu!,option);
-    button.disabled=menu!.busy||option.disabled===true||option.kind==="dialog"&&!accountText&&!attachmentOption||option.control==="privacy-switch"&&!privacySwitch;
+    button.disabled=menu!.busy||option.disabled===true||option.kind==="dialog"&&!accountText&&!attachmentOption&&!accountShortcut||option.control==="privacy-switch"&&!privacySwitch;
     const content=document.createElement("span");content.className="assistant-native-menu-content";
     const label=document.createElement("strong");label.textContent=localizeUiText(attachmentOption?"Add files to ChatGPT":option.label);content.append(label);
     if(attachmentOption){const detail=document.createElement("small");detail.textContent=localizeUiText("Choose local files to upload to ChatGPT.");content.append(detail);}
     else if(!accountText&&(option.detail||option.kind==="dialog")){const detail=document.createElement("small");detail.textContent=option.detail?localizeUiText(option.detail):localizeUiText("Not available in Assistant yet.");content.append(detail);}
     const mark=document.createElement("span");mark.className="assistant-native-menu-mark";mark.setAttribute("aria-hidden","true");
-    mark.textContent=accountSwitch?"":option.selected?"✓":option.kind==="submenu"||accountText?"›":"";
+    mark.textContent=accountSwitch?"":option.selected?"✓":option.kind==="submenu"||accountText||accountShortcut?"›":"";
     if(accountSwitch){mark.classList.add("assistant-native-switch-track");const knob=document.createElement("span");knob.className="assistant-native-switch-thumb";mark.append(knob);}
     button.append(content,mark);button.addEventListener("click",event=>{
       if(attachmentOption){if(event.isTrusted)void invokeAssistantAttachment("pick",undefined,menu!,option.id);return;}
       if(privacySwitch){if(event.isTrusted)void invokeAssistantAccountPrivacy(menu!,"prepare");return;}
       if(accountText){if(event.isTrusted)void invokeAssistantAccountText(menu!,"open");return;}
-      void invokeAssistantMenu(menu!,"select",option.id);
+      if(accountShortcut){if(event.isTrusted)void invokeAssistantShortcut(menu!,"open",option);return;}
+      if(!account||event.isTrusted)void invokeAssistantMenu(menu!,"select",option.id);
     });
     return button;
   }
@@ -2214,7 +2404,7 @@ function forgetAssistantMenu(restoreFocus=false,verifiedClosed=false){
 }
 async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:AssistantNativeMenuRequest["operation"],id?:string,restoreFocus=true,query?:string){
   const bridge=window.equinoxShell;
-  if(!bridge?.assistantNativeMenu||!sameAssistantMenu(menu)||menu.busy||menu.editor||menu.privacy)return false;
+  if(!bridge?.assistantNativeMenu||!sameAssistantMenu(menu)||menu.busy||menu.editor||menu.privacy||menu.shortcut)return false;
   const token=menu.menu?.token;
   if(operation!=="open"&&operation!=="recover"&&!token)return false;
   if(operation==="recover"&&menu.kind==="account")return false;
@@ -2226,12 +2416,14 @@ async function invokeAssistantMenu(menu:AssistantNativeMenuState,operation:Assis
   if(menu.kind==="account"&&operation==="select"&&menu.menu?.title===assistantSendKeyField&&typeof id==="string"&&/^option:\d+$/u.test(id))assistantSendKeyPreference=null;
   menu.busy=true;menu.notice="";
   delete menu.reasonCode;
-  renderAssistantMenu();renderAssistantPresentation();
-  // Pause transcript polling while the exact hidden provider menu is owned.
+  // Initiate the request while the real human gesture still owns it, before
+  // local rerender/focus can invalidate transient activation or owner state.
   ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
   let result:AssistantNativeMenuReceipt={outcome:"uncertain"};
-  try{result=await bridge.assistantNativeMenu({tabId:menu.tabId,route:menu.route,kind:menu.kind,operation,...(token&&operation!=="open"?{token}:{}),...(id?{id}:{}),...(operation==="query"&&query!==undefined?{query}:{})});}
-  catch{/* A lost response is not permission to repeat the action. */}
+  try{
+    const pending=bridge.assistantNativeMenu({tabId:menu.tabId,route:menu.route,kind:menu.kind,operation,...(token&&operation!=="open"?{token}:{}),...(id?{id}:{}),...(operation==="query"&&query!==undefined?{query}:{})});
+    renderAssistantMenu();renderAssistantPresentation();result=await pending;
+  }catch{/* A lost response is not permission to repeat the action. */}
   if(!sameAssistantMenu(menu))return false;
   menu.busy=false;
   if(result.outcome==="confirmed"&&!result.menu){
@@ -2289,6 +2481,11 @@ async function dismissAssistantMenu(restoreFocus=true){
     if(closed)return true;
     if(menu.privacy||menu.accountTextRecovery)return false;
     return dismissAssistantMenu(restoreFocus);
+  }
+  if(menu.shortcut){
+    if(menu.shortcut.failed)return recoverAssistantAccountText(menu,restoreFocus);
+    const closed=await invokeAssistantShortcut(menu,"cancel",undefined,restoreFocus);
+    if(closed)return true;if(menu.shortcut)return false;return dismissAssistantMenu(restoreFocus);
   }
   if(menu.editor){
     if(menu.editor.failed)return recoverAssistantAccountText(menu,restoreFocus);
@@ -2698,6 +2895,16 @@ function bindAssistantPresentation(){
   $("assistant-native-remove-tool").addEventListener("click",()=>void actAssistantPresentation("remove-tool"));
   $("assistant-native-attachment-check").addEventListener("click",()=>invalidateAssistantPresentation(true));
   $("assistant-native-attachment-ack").addEventListener("click",event=>{if(event.isTrusted)void invokeAssistantAttachment("acknowledge");});
+  for(const [id,tabId] of [["assistant-project-tab-chats","project-tab:chats"],["assistant-project-tab-sources","project-tab:sources"]] as const){
+    $(id).addEventListener("click",event=>{if(event.isTrusted)void invokeAssistantSidebarProject(tabId,"select");});
+    $(id).addEventListener("keydown",event=>{
+      if(!event.isTrusted||event.isComposing)return;
+      if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
+      const other=$(event.key==="Home"?"assistant-project-tab-chats":event.key==="End"?"assistant-project-tab-sources":id==="assistant-project-tab-chats"?"assistant-project-tab-sources":"assistant-project-tab-chats") as unknown as HTMLButtonElement;
+      if(other.disabled||other.hidden)return;
+      event.preventDefault();other.focus();
+    });
+  }
   $("assistant-native-search").addEventListener("input",()=>renderAssistantSidebar(assistantDisplaySnapshot?.snapshot??assistantPresentationSnapshot?.snapshot));
   $("assistant-native-new").addEventListener("click",()=>$("assistant-tab-new").click());
   $("assistant-native-sign-in").addEventListener("click",async()=>{
@@ -2716,6 +2923,13 @@ function bindAssistantPresentation(){
   for(const [kind,id] of Object.entries(assistantMenuAnchors))$(id).addEventListener("click",()=>void openAssistantMenu(kind as AssistantNativeMenuKind));
   $("assistant-native-menu-close").addEventListener("click",()=>void dismissAssistantMenu());
   for(const id of instructionFieldIds)assistantTextInput(id).addEventListener("input",()=>{const menu=assistantMenuState;if(menu?.editor)updateAssistantAccountTextControls(menu);});
+  $("assistant-native-account-shortcut-capture").addEventListener("keydown",event=>{
+    const menu=assistantMenuState;if(!menu?.shortcut||menu.busy||menu.shortcut.failed||!event.isTrusted)return;
+    event.preventDefault();event.stopPropagation();const chord=capturedShortcut(event);
+    if(chord){menu.shortcut.chord=chord;renderAssistantShortcut(menu);$("assistant-native-account-shortcut-apply").focus();}
+  });
+  $("assistant-native-account-shortcut-apply").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.shortcut)void invokeAssistantShortcut(menu,"apply");});
+  $("assistant-native-account-shortcut-cancel").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.shortcut){if(menu.shortcut.failed)void dismissAssistantMenu();else void invokeAssistantShortcut(menu,"cancel");}});
   $("assistant-native-account-text-save").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.editor)void invokeAssistantAccountText(menu,"save");});
   $("assistant-native-account-privacy-confirm").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.privacy)void invokeAssistantAccountPrivacy(menu,"confirm");});
   $("assistant-native-account-privacy-cancel").addEventListener("click",event=>{const menu=assistantMenuState;if(event.isTrusted&&menu?.privacy)void invokeAssistantAccountPrivacy(menu,"cancel");});
@@ -2759,12 +2973,12 @@ function bindAssistantPresentation(){
     const account=assistantMenuState?.kind==="account";
     if(event.target===$("assistant-native-history-query")&&event.key!=="ArrowDown")return;
     if(account&&event.key==="Tab"){
-      const controls=[...$("assistant-native-menu").querySelectorAll<HTMLElement>("button:not(:disabled),textarea:not(:disabled)")].filter(control=>!control.closest("[hidden]"));
+      const controls=[...$("assistant-native-menu").querySelectorAll<HTMLElement>("button:not(:disabled),textarea:not(:disabled),input:not(:disabled)")].filter(control=>!control.closest("[hidden]"));
       const index=controls.findIndex(control=>control===document.activeElement);
       const next=event.shiftKey?controls[index<0?controls.length-1:(index-1+controls.length)%controls.length]:controls[(index+1)%controls.length];
       event.preventDefault();(next??$("assistant-native-menu")).focus();return;
     }
-    if(assistantMenuState?.editor||assistantMenuState?.privacy)return;
+    if(assistantMenuState?.editor||assistantMenuState?.privacy||assistantMenuState?.shortcut)return;
     const rows=[...(account?$("assistant-native-menu"):$("assistant-native-menu-items")).querySelectorAll<HTMLButtonElement>(account?".assistant-native-menu-item:not(:disabled)":"button:not(:disabled)")];
     if(!rows.length)return;
     const index=rows.findIndex(row=>row===document.activeElement);

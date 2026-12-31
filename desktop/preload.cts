@@ -1,6 +1,8 @@
 import electron = require("electron");
 const { contextBridge, ipcRenderer } = electron;
 type InstructionValues={instructions:string;nickname:string;occupation:string;about:string};
+type KeyboardChord={key:string;code:string;altKey:boolean;ctrlKey:boolean;metaKey:boolean;shiftKey:boolean};
+type AccountShortcutRequest={tabId:string;route:string;operation:"open"|"apply"|"cancel";token:string;id?:string;chord?:KeyboardChord};
 type AccountTextRequest={tabId:string;route:string;operation:"open"|"save"|"cancel";token:string;id?:string;text?:string|InstructionValues};
 const COMPANION_IDS = ["nyx", "hemera", "asteria", "selene"] as const;
 const isCompanionId = (value: unknown): value is typeof COMPANION_IDS[number] =>
@@ -74,7 +76,14 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
     assistantTabs:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-tabs",value),
     assistantPresentation:(active=true,readinessOnly=false)=>ipcRenderer.invoke("equinox-shell:assistant-presentation",active,readinessOnly),
     assistantPresentationAct:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-presentation-act",value),
-    assistantNativeMenu:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-native-menu",value),
+    assistantNativeMenu:(value:unknown)=>{
+      const request=value&&typeof value==="object"?value as {kind?:unknown;operation?:unknown}:null;
+      // Native account choices include file pickers, preference writes and
+      // separate explicit commits. Never let a synthetic shell event admit them.
+      if(request?.kind==="account"&&request.operation==="select"&&!navigator.userActivation?.isActive)
+        return Promise.resolve({outcome:"refused",reason:"account-menu-user-activation-required"});
+      return ipcRenderer.invoke("equinox-shell:assistant-native-menu",value);
+    },
     assistantSidebarAction:(value:unknown)=>{
       const operation=value&&typeof value==="object"?(value as {operation?:unknown}).operation:undefined;
       if(operation!=="recover"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"sidebar-user-gesture"});
@@ -92,6 +101,8 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
       if(operation!=="acknowledge"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"attachment-user-gesture"});
       return ipcRenderer.invoke("equinox-shell:assistant-attachment",value);
     },
+    assistantAccountShortcut:(value:AccountShortcutRequest)=>navigator.userActivation?.isActive?
+      ipcRenderer.invoke("equinox-shell:assistant-account-shortcut",value):Promise.resolve({outcome:"refused",reason:"account-shortcut-user-activation-required"}),
     assistantAccountText:(value:AccountTextRequest)=>navigator.userActivation?.isActive?
       ipcRenderer.invoke("equinox-shell:assistant-account-text",value):Promise.resolve({outcome:"refused",reason:"account-text-user-activation-required"}),
     assistantAccountPrivacy:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-account-privacy",value),
