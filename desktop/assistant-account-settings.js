@@ -28,8 +28,23 @@ function pageSettings(input) {
     ];
     const normalize = (s) => s.replace(/\s+/gu, " ").trim();
     const bounded = (s, limit = 100) => { const raw = normalize(s); return raw && raw.length <= limit && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069@]/u.test(raw) && !/(?:https?:\/\/|\b\d{7,}\b)/iu.test(raw) ? raw : ""; };
-    const visible = (n) => { if (!n.isConnected || n.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]'))
-        return false; const b = n.getBoundingClientRect(), s = getComputedStyle(n); return b.width > 0 && b.height > 0 && s.visibility === "visible" && s.display !== "none"; };
+    // Radix-style menu/select triggers legitimately expose data-state=closed
+    // while their own button remains available. A closed popup or arbitrary
+    // collapsed content still must not enter the visible settings projection.
+    // Only an exact collapsed trigger's own state is exempt, never a parent
+    // closed panel, and CSS/hidden/inert/aria-hidden checks still apply.
+    const closedPopupTrigger = (n) => n.matches('button,[role="button"],[role="combobox"]') && n.getAttribute("data-state") === "closed" &&
+        n.getAttribute("aria-expanded") === "false" && (n.getAttribute("role") === "combobox" || ["menu", "listbox", "dialog", "true"].includes(n.getAttribute("aria-haspopup") || "") || Boolean(n.getAttribute("aria-controls")));
+    const visible = (n) => {
+        if (!n.isConnected || n.closest('[hidden],[inert],[aria-hidden="true"]'))
+            return false;
+        for (let closed = n.closest('[data-state="closed"]'); closed; closed = closed.parentElement?.closest('[data-state="closed"]') ?? null) {
+            if (!closedPopupTrigger(closed))
+                return false;
+        }
+        const b = n.getBoundingClientRect(), s = getComputedStyle(n);
+        return b.width > 0 && b.height > 0 && s.visibility === "visible" && s.display !== "none";
+    };
     const shown = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(visible);
     const display = (n) => bounded(n.innerText || "");
     const label = (n) => bounded(n.getAttribute("aria-label") || ((n.getAttribute("aria-labelledby") || "").split(/\s+/u).filter(Boolean).map(id => { const label = document.getElementById(id); return label && visible(label) ? display(label) : ""; }).join(" ")) || n.getAttribute("title") || display(n));
@@ -279,12 +294,13 @@ function pageSettings(input) {
     else {
         title = display(heading);
         rows.push({ item: { id: "back", label: "Back to settings", kind: "submenu" }, node: null, action: "back" });
-        let total = 0, popups = 0, generic = 0, known = 0, switches = 0, selects = 0;
+        let total = 0, popups = 0, generic = 0, known = 0, switches = 0, selects = 0, closedTriggers = 0;
         if (region) {
             const observed = controlsIn(region);
             const outer = observed?.outer ?? [];
             total = Math.min(outer.length, 999);
             popups = Math.min(outer.filter(n => n.matches(popupSelector)).length, 999);
+            closedTriggers = Math.min(outer.filter(closedPopupTrigger).length, 999);
             generic = Math.min(outer.filter(n => !n.matches(controlSelector)).length, 999);
             switches = Math.min(outer.filter(n => n.matches('input[type="checkbox"],[role="switch"],[role="checkbox"]')).length, 999);
             selects = Math.min(outer.filter(n => n instanceof HTMLSelectElement).length, 999);
@@ -348,7 +364,7 @@ function pageSettings(input) {
         }
         if (rows.length === 1) {
             partial = true;
-            rows.push({ node: null, action: "unavailable", item: { id: "unavailable", label: "No supported controls in this section", detail: `settings-controls: region=${region ? 1 : 0}; scopes=${scopeCount}; depth=${scopeDepth}; shared=${scopeShared ? 1 : 0}; raw=${scopeRaw}; labels=${scopeLabels}; controls=${total}; popup=${popups}; generic=${generic}; switch=${switches}; select=${selects}; known=${known}`, kind: "dialog", disabled: true } });
+            rows.push({ node: null, action: "unavailable", item: { id: "unavailable", label: "No supported controls in this section", detail: `settings-controls: region=${region ? 1 : 0}; scopes=${scopeCount}; depth=${scopeDepth}; shared=${scopeShared ? 1 : 0}; raw=${scopeRaw}; labels=${scopeLabels}; controls=${total}; popup=${popups}; closed=${closedTriggers}; generic=${generic}; switch=${switches}; select=${selects}; known=${known}`, kind: "dialog", disabled: true } });
         }
     }
     if (rows.length === 0 || rows.length > 100 || new Set(rows.map(r => r.item.id)).size !== rows.length)
