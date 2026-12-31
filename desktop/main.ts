@@ -766,7 +766,7 @@ function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:
   },remaining=>{
     if(selectedAssistantTab===id&&!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:native-turn-budget",remaining);
   },runtimeRole==="source",activityHistory,(nextUrl)=>{
-    if(selectedAssistantTab===id){cancelAssistantDraftContext();if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed",{tabId:id,route:typeof nextUrl==="string"?restorableAssistantUrl(nextUrl):null});}
+    if(selectedAssistantTab===id){closeAccountSettingsView();cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed",{tabId:id,route:typeof nextUrl==="string"?restorableAssistantUrl(nextUrl):null});}
   },{worker,reviewer,hasNativeDraft:()=>{const current=assistantTabs.get(id);return Boolean(current&&(current.nativeDraftPresent||current.actionUncertain));},...(saved?{initialUrl:saved.url,savedIdentity:{instanceId:saved.instanceId,tabId:saved.tabId}}:
     binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),
     onTabLocation:url=>{
@@ -1174,23 +1174,25 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
   const input=value as Record<string,unknown>;
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch;
   const tab=id?assistantTabs.get(id):null;
-  const {kind,route,operation,token,id:optionId}=input;
+  const {kind,route,operation,token,id:optionId,query}=input;
   const bounded=(v:unknown,limit:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=limit&&!/[\u0000-\u001f\u007f]/u.test(v);
-  const shape=operation==="open"?Object.keys(input).length===4&&token===undefined&&optionId===undefined:
-    operation==="close"?Object.keys(input).length===5&&bounded(token,256)&&optionId===undefined:
-    operation==="select"?Object.keys(input).length===6&&bounded(token,256)&&bounded(optionId,256):false;
-  const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
-    assistantBounds===null&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&
-    !view?.isProviderPresented()&&typeof route==="string"&&restorableAssistantUrl(view!.contents.getURL())===route);
+  const shape=operation==="open"?Object.keys(input).length===4&&token===undefined&&optionId===undefined&&query===undefined:
+    operation==="close"?Object.keys(input).length===5&&bounded(token,256)&&optionId===undefined&&query===undefined:
+    operation==="select"?Object.keys(input).length===6&&bounded(token,256)&&bounded(optionId,256)&&query===undefined:
+    operation==="query"?kind==="history"&&Object.keys(input).length===6&&bounded(token,256)&&optionId===undefined&&typeof query==="string"&&query.length<=160&&!/[\u0000-\u001f\u007f]/u.test(query):false;
+  const sameOwner=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
+    assistantBounds===null&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch&&id&&assistantTabs.get(id)===tab&&!view?.isProviderPresented());
+  const compatible=()=>sameOwner()&&typeof route==="string"&&restorableAssistantUrl(view!.contents.getURL())===route;
   if(!shape||input.tabId!==id||!tab||tab.worker||!view||tab.actionUncertain||
     typeof route!=="string"||restorableAssistantUrl(route)!==route||
     (kind!=="model"&&kind!=="effort"&&kind!=="files"&&kind!=="history"&&kind!=="account")||
-    (operation!=="open"&&operation!=="select"&&operation!=="close")||!compatible()||assistantHumanActionId!==null)
+    (operation!=="open"&&operation!=="select"&&operation!=="close"&&operation!=="query")||kind==="history"&&operation==="select"&&tab.nativeDraftPresent||!compatible()||assistantHumanActionId!==null)
     return refuse("selection_changed");
   assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible())return refuse("selection_changed");
     if(kind==="account"){
+      if(operation==="query")return refuse("account-settings-unavailable");
       const settings=operation==="open"?await openAccountSettingsView(id!,view):accountSettingsView;
       if(!settings||settings.tabId!==id||!compatible()||accountSettingsView!==settings)return refuse("account-settings-unavailable");
       const current=()=>compatible()&&accountSettingsView===settings&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL());
@@ -1200,7 +1202,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
       return receipt;
     }
     if(operation==="open")closeAccountSettingsView();
-    return view.assistantProvider.nativeMenu(kind,route,operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,compatible)
+    return view.assistantProvider.nativeMenu(kind,route,operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,sameOwner,typeof query==="string"?query:undefined)
       .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"provider_unavailable"}));
   },refuse("composer_busy"));}
   finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
