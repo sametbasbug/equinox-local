@@ -1752,11 +1752,11 @@ function reconcileAssistantHistory(result:{tabId:string;snapshot:AssistantProvid
 }
 let assistantWorkspaceDialog:{dialog:HTMLDialogElement;tabId:string;route:string}|null=null;
 type AssistantWorkspaceRequest={tabId:string;route:string;token:string;kind:"scheduled"|"plugins"};
-type AssistantWorkspaceCatalogue={kind:AssistantWorkspaceRequest["kind"];title:string;items:Array<{title:string;detail?:string;status?:string}>;partial:boolean};
+type AssistantWorkspaceCatalogue={kind:AssistantWorkspaceRequest["kind"];title:string;items:Array<{title:string;detail?:string;status?:string;group?:string}>;partial:boolean};
 type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;catalogue?:AssistantWorkspaceCatalogue};
 function verifiedWorkspaceCatalogue(value:AssistantWorkspaceCatalogue|undefined,kind:AssistantWorkspaceRequest["kind"]){
   const text=(v:unknown,max:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=max&&!/[\u0000-\u001f\u007f]/u.test(v);
-  return value&&value.kind===kind&&text(value.title,100)&&typeof value.partial==="boolean"&&Array.isArray(value.items)&&value.items.length<=100&&value.items.every(item=>item&&text(item.title,200)&&(item.detail===undefined||text(item.detail,500))&&(item.status===undefined||text(item.status,100)))?value:null;
+  return value&&value.kind===kind&&text(value.title,100)&&typeof value.partial==="boolean"&&Array.isArray(value.items)&&value.items.length<=(kind==="plugins"?160:100)&&value.items.every(item=>item&&text(item.title,200)&&(item.detail===undefined||text(item.detail,500))&&(item.status===undefined||text(item.status,100))&&(item.group===undefined||text(item.group,100)))?value:null;
 }
 function canReadAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"]){
   const current=assistantPresentationSnapshot,snapshot=current?.snapshot;
@@ -1770,7 +1770,7 @@ async function openAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"],anc
   const current=assistantPresentationSnapshot!,snapshot=current.snapshot,bridge=window.equinoxShell!;
   const dialog=document.createElement("dialog");dialog.className="assistant-workspace-catalogue";dialog.setAttribute("aria-labelledby","assistant-workspace-catalogue-title");
   const header=document.createElement("header"),title=document.createElement("h2"),close=document.createElement("button");
-  title.id="assistant-workspace-catalogue-title";title.textContent=localizeUiText(kind==="scheduled"?"Scheduled":"Plugins");
+  title.id="assistant-workspace-catalogue-title";title.textContent=anchor.querySelector("span")?.textContent||localizeUiText(kind==="scheduled"?"Scheduled":"Plugins");
   close.type="button";close.className="assistant-native-icon";close.textContent="×";close.setAttribute("aria-label",localizeUiText("Close"));header.append(title,close);
   const note=document.createElement("p");note.className="assistant-workspace-catalogue-note";note.setAttribute("role","status");note.textContent=localizeUiText("Reading provider catalogue…");
   const body=document.createElement("div");body.className="assistant-workspace-catalogue-list";dialog.append(header,note,body);document.body.append(dialog);
@@ -1784,11 +1784,19 @@ async function openAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"],anc
   if(latest?.tabId!==current.tabId||latest.snapshot.route!==snapshot.route){dialog.close();return;}
   const catalogue=receipt?.outcome==="confirmed"?verifiedWorkspaceCatalogue(receipt.catalogue,kind):null;
   if(!catalogue){note.textContent=localizeUiText("The provider catalogue could not be verified. No changes were made.");return;}
-  title.textContent=catalogue.title;note.textContent=localizeUiText(catalogue.partial?"Only verified visible entries are shown. Changes are unavailable in Assistant.":"Read-only provider catalogue. Changes are unavailable in Assistant.");
-  if(!catalogue.items.length){const empty=document.createElement("p");empty.textContent=localizeUiText(catalogue.partial?"No entries could be verified.":"No entries in the observed catalogue.");body.append(empty);}
-  for(const item of catalogue.items){const row=document.createElement("article"),label=document.createElement("strong");label.textContent=item.title;row.append(label);
-    if(item.detail){const detail=document.createElement("span");detail.textContent=item.detail;row.append(detail);}
-    if(item.status){const status=document.createElement("small");status.textContent=item.status;row.append(status);}body.append(row);}
+  title.textContent=kind==="plugins"?localizeUiText(catalogue.title):catalogue.title;note.textContent=localizeUiText(catalogue.partial?"Only verified visible entries are shown. Changes are unavailable in Assistant.":"Read-only provider catalogue. Changes are unavailable in Assistant.");
+  const search=document.createElement("input");search.type="search";search.placeholder=localizeUiText("Filter displayed entries");search.setAttribute("aria-label",search.placeholder);search.className="assistant-workspace-catalogue-search";dialog.insertBefore(search,body);
+  function renderCatalogue(){
+    body.replaceChildren();const query=search.value.trim().toLocaleLowerCase(state.language==="tr"?"tr-TR":"en-US");
+    const items=catalogue!.items.filter(item=>!query||[item.title,item.detail,item.status,item.group].some(value=>value?.toLocaleLowerCase(state.language==="tr"?"tr-TR":"en-US").includes(query)));
+    if(!items.length){const empty=document.createElement("p");empty.textContent=localizeUiText(query?"No matching displayed entries.":catalogue!.partial?"No entries could be verified.":"No entries in the observed catalogue.");body.append(empty);return;}
+    let lastGroup="";
+    for(const item of items){if(item.group&&item.group!==lastGroup){const heading=document.createElement("h3");heading.textContent=item.group;body.append(heading);lastGroup=item.group;}
+      const row=document.createElement("article"),label=document.createElement("strong");label.textContent=item.title;row.append(label);
+      if(item.detail){const detail=document.createElement("span");detail.textContent=kind==="scheduled"?localizeUiText("Next run")+": "+item.detail:item.detail;row.append(detail);}
+      if(item.status){const status=document.createElement("small");status.textContent=kind==="scheduled"?localizeUiText("Schedule")+": "+item.status:item.status;row.append(status);}body.append(row);}
+  }
+  search.addEventListener("input",renderCatalogue);renderCatalogue();
 }
 const assistantWorkspaceKinds:Readonly<Record<AssistantWorkspaceItem["id"],AssistantWorkspaceItem["kind"]>>={
   scheduled:"navigation",space:"navigation",plugins:"navigation",images:"navigation",more:"menu",temporary:"toggle",
@@ -1845,14 +1853,14 @@ function renderAssistantSidebar(snapshot:AssistantProviderSnapshot|undefined){
       row=document.createElement("button");row.type="button";row.dataset.listKey=key;row.className="assistant-native-workspace-entry";
       const label=document.createElement("span"),status=document.createElement("small");
       row.append(assistantIcon(assistantWorkspaceIcons[item.id]),label,status);
-      row.addEventListener("click",event=>{if(!event.isTrusted||row!.disabled)return;if(row!.dataset.workspaceId==="new-project")void openAssistantProjectCreate(row!);else if(row!.dataset.workspaceId==="scheduled")void openAssistantWorkspace("scheduled",row!);});
+      row.addEventListener("click",event=>{if(!event.isTrusted||row!.disabled)return;if(row!.dataset.workspaceId==="new-project")void openAssistantProjectCreate(row!);else if(row!.dataset.workspaceId==="scheduled"||row!.dataset.workspaceId==="plugins")void openAssistantWorkspace(row!.dataset.workspaceId,row!);});
     }
     row.classList.toggle("is-project-create",inProject);row.dataset.workspaceId=item.id;
     row.querySelector("span")!.textContent=localizeUiText(item.label);
-    const scheduled=item.id==="scheduled"&&!!window.equinoxShell?.assistantWorkspace;
+    const scheduled=(item.id==="scheduled"||item.id==="plugins")&&!!window.equinoxShell?.assistantWorkspace;
     const supported=scheduled||item.id==="new-project"&&snapshot?.sidebar?.projectCreateAvailable===true&&!!window.equinoxShell?.assistantProjectCreate;
     const status=row.querySelector("small")!;status.hidden=supported;status.textContent=localizeUiText("Unavailable");
-    const createReady=scheduled?canReadAssistantWorkspace("scheduled"):supported&&canOpenAssistantProjectCreate();
+    const createReady=scheduled?canReadAssistantWorkspace(item.id as AssistantWorkspaceRequest["kind"]):supported&&canOpenAssistantProjectCreate();
     row.title=localizeUiText(item.label)+(supported?(createReady?"":" · "+localizeUiText(hasAssistantTabDraft(assistantSelectedTab??"")?"Finish your draft before creating a project.":"Finish the active Assistant interaction first.")):" · "+localizeUiText("Unavailable in Assistant"));
     row.setAttribute("aria-label",row.title);row.disabled=!createReady;
     if(supported){row.setAttribute("aria-haspopup","dialog");if(scheduled)row.removeAttribute("aria-expanded");else row.setAttribute("aria-expanded",String(assistantSidebarRowMenu?.projectCreate===true));}

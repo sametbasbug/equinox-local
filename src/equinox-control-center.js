@@ -2159,7 +2159,7 @@ function reconcileAssistantHistory(result) {
 let assistantWorkspaceDialog = null;
 function verifiedWorkspaceCatalogue(value, kind) {
     const text = (v, max) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/u.test(v);
-    return value && value.kind === kind && text(value.title, 100) && typeof value.partial === "boolean" && Array.isArray(value.items) && value.items.length <= 100 && value.items.every(item => item && text(item.title, 200) && (item.detail === undefined || text(item.detail, 500)) && (item.status === undefined || text(item.status, 100))) ? value : null;
+    return value && value.kind === kind && text(value.title, 100) && typeof value.partial === "boolean" && Array.isArray(value.items) && value.items.length <= (kind === "plugins" ? 160 : 100) && value.items.every(item => item && text(item.title, 200) && (item.detail === undefined || text(item.detail, 500)) && (item.status === undefined || text(item.status, 100)) && (item.group === undefined || text(item.group, 100))) ? value : null;
 }
 function canReadAssistantWorkspace(kind) {
     const current = assistantPresentationSnapshot, snapshot = current?.snapshot;
@@ -2177,7 +2177,7 @@ async function openAssistantWorkspace(kind, anchor) {
     dialog.setAttribute("aria-labelledby", "assistant-workspace-catalogue-title");
     const header = document.createElement("header"), title = document.createElement("h2"), close = document.createElement("button");
     title.id = "assistant-workspace-catalogue-title";
-    title.textContent = localizeUiText(kind === "scheduled" ? "Scheduled" : "Plugins");
+    title.textContent = anchor.querySelector("span")?.textContent || localizeUiText(kind === "scheduled" ? "Scheduled" : "Plugins");
     close.type = "button";
     close.className = "assistant-native-icon";
     close.textContent = "×";
@@ -2221,29 +2221,50 @@ async function openAssistantWorkspace(kind, anchor) {
         note.textContent = localizeUiText("The provider catalogue could not be verified. No changes were made.");
         return;
     }
-    title.textContent = catalogue.title;
+    title.textContent = kind === "plugins" ? localizeUiText(catalogue.title) : catalogue.title;
     note.textContent = localizeUiText(catalogue.partial ? "Only verified visible entries are shown. Changes are unavailable in Assistant." : "Read-only provider catalogue. Changes are unavailable in Assistant.");
-    if (!catalogue.items.length) {
-        const empty = document.createElement("p");
-        empty.textContent = localizeUiText(catalogue.partial ? "No entries could be verified." : "No entries in the observed catalogue.");
-        body.append(empty);
-    }
-    for (const item of catalogue.items) {
-        const row = document.createElement("article"), label = document.createElement("strong");
-        label.textContent = item.title;
-        row.append(label);
-        if (item.detail) {
-            const detail = document.createElement("span");
-            detail.textContent = item.detail;
-            row.append(detail);
+    const search = document.createElement("input");
+    search.type = "search";
+    search.placeholder = localizeUiText("Filter displayed entries");
+    search.setAttribute("aria-label", search.placeholder);
+    search.className = "assistant-workspace-catalogue-search";
+    dialog.insertBefore(search, body);
+    function renderCatalogue() {
+        body.replaceChildren();
+        const query = search.value.trim().toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US");
+        const items = catalogue.items.filter(item => !query || [item.title, item.detail, item.status, item.group].some(value => value?.toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US").includes(query)));
+        if (!items.length) {
+            const empty = document.createElement("p");
+            empty.textContent = localizeUiText(query ? "No matching displayed entries." : catalogue.partial ? "No entries could be verified." : "No entries in the observed catalogue.");
+            body.append(empty);
+            return;
         }
-        if (item.status) {
-            const status = document.createElement("small");
-            status.textContent = item.status;
-            row.append(status);
+        let lastGroup = "";
+        for (const item of items) {
+            if (item.group && item.group !== lastGroup) {
+                const heading = document.createElement("h3");
+                heading.textContent = item.group;
+                body.append(heading);
+                lastGroup = item.group;
+            }
+            const row = document.createElement("article"), label = document.createElement("strong");
+            label.textContent = item.title;
+            row.append(label);
+            if (item.detail) {
+                const detail = document.createElement("span");
+                detail.textContent = kind === "scheduled" ? localizeUiText("Next run") + ": " + item.detail : item.detail;
+                row.append(detail);
+            }
+            if (item.status) {
+                const status = document.createElement("small");
+                status.textContent = kind === "scheduled" ? localizeUiText("Schedule") + ": " + item.status : item.status;
+                row.append(status);
+            }
+            body.append(row);
         }
-        body.append(row);
     }
+    search.addEventListener("input", renderCatalogue);
+    renderCatalogue();
 }
 const assistantWorkspaceKinds = {
     scheduled: "navigation", space: "navigation", plugins: "navigation", images: "navigation", more: "menu", temporary: "toggle",
@@ -2315,18 +2336,18 @@ function renderAssistantSidebar(snapshot) {
             row.addEventListener("click", event => { if (!event.isTrusted || row.disabled)
                 return; if (row.dataset.workspaceId === "new-project")
                 void openAssistantProjectCreate(row);
-            else if (row.dataset.workspaceId === "scheduled")
-                void openAssistantWorkspace("scheduled", row); });
+            else if (row.dataset.workspaceId === "scheduled" || row.dataset.workspaceId === "plugins")
+                void openAssistantWorkspace(row.dataset.workspaceId, row); });
         }
         row.classList.toggle("is-project-create", inProject);
         row.dataset.workspaceId = item.id;
         row.querySelector("span").textContent = localizeUiText(item.label);
-        const scheduled = item.id === "scheduled" && !!window.equinoxShell?.assistantWorkspace;
+        const scheduled = (item.id === "scheduled" || item.id === "plugins") && !!window.equinoxShell?.assistantWorkspace;
         const supported = scheduled || item.id === "new-project" && snapshot?.sidebar?.projectCreateAvailable === true && !!window.equinoxShell?.assistantProjectCreate;
         const status = row.querySelector("small");
         status.hidden = supported;
         status.textContent = localizeUiText("Unavailable");
-        const createReady = scheduled ? canReadAssistantWorkspace("scheduled") : supported && canOpenAssistantProjectCreate();
+        const createReady = scheduled ? canReadAssistantWorkspace(item.id) : supported && canOpenAssistantProjectCreate();
         row.title = localizeUiText(item.label) + (supported ? (createReady ? "" : " · " + localizeUiText(hasAssistantTabDraft(assistantSelectedTab ?? "") ? "Finish your draft before creating a project." : "Finish the active Assistant interaction first.")) : " · " + localizeUiText("Unavailable in Assistant"));
         row.setAttribute("aria-label", row.title);
         row.disabled = !createReady;

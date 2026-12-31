@@ -1915,3 +1915,6 @@ body:not(.chat-workspace-active) .service-list {
 
 .assistant-native-workspace-entry:not(:disabled) { color:var(--text);cursor:pointer; }
 .assistant-native-workspace-entry:not(:disabled):hover { background:var(--workspace-hover); }
+
+.assistant-workspace-catalogue-search { width:100%;padding:9px 12px;margin:0 0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);color:var(--text);font:inherit; }
+.assistant-workspace-catalogue-list h3 { font-size:13px;color:var(--muted);font-weight:650;margin:12px 0 2px; }
