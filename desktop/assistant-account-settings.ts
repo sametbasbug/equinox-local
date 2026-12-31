@@ -523,15 +523,45 @@ function pageSettings(input:PageInput):PageResult {
         if(!entry.contains(label)||!visible(label)||!agree(display(label)))return null;
       }
     }
-    // A uniquely owned ordinary row may show a separate visible field
-    // label next to a menu whose own text is solely its current value.
-    const otherControls=shown(entry,'button,[role="button"],[role="switch"],input,select,[role="combobox"]').filter(n=>n!==node&&!node.contains(n)&&!n.contains(node));
-    if(!otherControls.length){
-      const separate=shown(entry,'label,[data-setting-label],h2,h3,p,span,div').filter(n=>!n.contains(node)&&!node.contains(n));
-      for(const n of separate){
-        const value=display(n);
-        if(isField(value))positive=true;
-        else if(fields.some(field=>equal(value,field+" "+current))&&current)positive=true;
+    // For the language menu, the current value may be the trigger's
+    // entire visible text. Require one actual primary label in the
+    // structurally adjacent row branch, never any descendant whose text
+    // happens to match. Switches need direct or explicitly associated
+    // evidence; an unrelated row description cannot authorize a switch.
+    if(!positive&&id==="voice-language"){
+      const controls=shown(entry,'button,[role="button"],[role="switch"],input,select,[role="combobox"]').filter(n=>n!==node&&!node.contains(n)&&!n.contains(node));
+      if(controls.length)return null;
+      let branch:HTMLElement=node;
+      for(let depth=0;branch!==entry&&depth<7;depth++){
+        const parent=branch.parentElement;
+        if(!parent||!entry.contains(parent))return null;
+        const siblings=Array.from(parent.children).filter(n=>n!==branch&&visible(n)&&Boolean(display(n)));
+        if(!siblings.length){branch=parent;continue;}
+        // A single sibling branch must own the label, with a direct
+        // primary text slot first. Descendant matches after a competing
+        // primary label or a description never establish ownership.
+        if(siblings.length!==1)return null;
+        const labelBranch=siblings[0]!;
+        let primary:Element=labelBranch;
+        for(let slot=0;slot<5;slot++){
+          if(isField(display(primary)))break;
+          if(Array.from(primary.childNodes).some(n=>n.nodeType===Node.TEXT_NODE&&normalize(n.textContent||"")))break;
+          const children=Array.from(primary.children).filter(n=>visible(n)&&Boolean(display(n)));
+          if(!children.length)break;
+          primary=children[0]!;
+        }
+        if(!isField(display(primary)))return null;
+        // Competing explicit labels or short activation labels in the
+        // same structural branch contradict the primary slot. Descriptive
+        // prose is not projected and never grants authority.
+        const competing=shown(labelBranch,'label,[data-setting-label],h2,h3,p,span,div').filter(n=>n!==primary&&!n.contains(primary)&&!primary.contains(n)&&!Array.from(n.children).some(visible));
+        if(competing.length>40||competing.some(n=>{
+          const text=display(n);if(!text)return false;
+          const known=Object.values(names).flat().some(field=>equal(field,text))||/^(?:Voice|Dot voice|Enable dictation|Dictation shortcut|Dictionary|Ses|Dikteyi etkinleştir|Dikte kısayolu|Sözlük)$/iu.test(text);
+          const activation=/^(?:Start|Preview|Play|Record|Enable microphone|Open microphone|Start voice|Başlat|Önizle|Oynat|Kaydet|Mikrofonu aç|Sesi başlat|Konuşmayı başlat)(?:\s|$)/iu.test(text);
+          return known||activation||n.matches('label,[data-setting-label],h2,h3')&&!isField(text);
+        }))return null;
+        positive=true;break;
       }
     }
     return positive?{current}:null;
