@@ -83,7 +83,8 @@ function closeAccountSettingsView(){
   if(!current.view.webContents.isDestroyed())current.view.webContents.close();
 }
 async function openAccountSettingsView(tabId:string,source:AssistantView){
-  if(accountSettingsView?.tabId===tabId&&!accountSettingsView.view.webContents.isDestroyed())return accountSettingsView;
+  // A new explicit open always observes a fresh settings document. It must
+  // not inherit a popup or an uncertain previous selection.
   closeAccountSettingsView();
   const settings=new WebContentsView({webPreferences:{session:source.contents.session,sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
   settings.setBounds({x:0,y:0,width:1080,height:760});settings.setVisible(false);
@@ -1198,7 +1199,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
       const current=()=>compatible()&&accountSettingsView===settings&&!settings.view.webContents.isDestroyed()&&accountSettingsRoute(settings.view.webContents.getURL());
       const receipt=await settings.adapter.act(operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,current)
         .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"account-settings-unavailable"}));
-      if(operation==="close"&&receipt.outcome==="confirmed"&&accountSettingsView===settings)closeAccountSettingsView();
+      if((operation==="close"||receipt.outcome!=="confirmed")&&accountSettingsView===settings)closeAccountSettingsView();
       return receipt;
     }
     if(operation==="open")closeAccountSettingsView();
