@@ -172,7 +172,7 @@ function routeIdentity(value) {
     }
 }
 /** Bound to a single owned WebContents, with one outstanding exchange. */
-export function createNativeChatContinuity(win, contents, isVisible, onBudget = () => { }, worker = false, savedIdentity, onTabState, reviewer = false, isProviderVisible = isVisible, hasNativeDraft = () => false) {
+export function createNativeChatContinuity(win, contents, isVisible, onBudget = () => { }, worker = false, savedIdentity, onTabState, reviewer = false, isProviderVisible = isVisible, hasNativeDraft = () => false, isEphemeral = () => false) {
     const instanceId = savedIdentity ? savedIdentity.instanceId : "native-" + randomUUID();
     const tabId = savedIdentity ? savedIdentity.tabId : contents.id;
     let stopped = false;
@@ -196,7 +196,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
     let lastPromotedDelivery = null;
     const alive = () => !stopped && !win.isDestroyed() && !contents.isDestroyed();
     const aliveVisible = () => alive() && isVisible() && win.isVisible() && !win.isMinimized();
-    const inspectable = () => alive() && !contents.isLoadingMainFrame()
+    const inspectable = () => alive() && !isEphemeral() && !contents.isLoadingMainFrame()
         && (() => { try {
             return new URL(contents.getURL()).origin === ORIGIN;
         }

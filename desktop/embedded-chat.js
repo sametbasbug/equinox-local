@@ -1,5 +1,6 @@
 import { createNativeChatContinuity } from "./native-chat-continuity.js";
 import { createAssistantProviderAdapter } from "./assistant-provider-adapter.js";
+import { hasTemporaryMarker } from "./assistant-temporary.js";
 import { restorableAssistantUrl } from "./assistant-session.js";
 import { installContextMenu } from "./context-menu.js";
 import { decorateNativeToolActivity } from "./native-tool-activity.js";
@@ -613,6 +614,8 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
     const providerContents = view.webContents;
     installContextMenu(win, providerContents, () => language);
     let disposed = false;
+    let ephemeral = false;
+    const privateView = () => ephemeral || !providerContents.isDestroyed() && hasTemporaryMarker(providerContents.getURL());
     const diagnosticTimers = new Set();
     function scheduleDiagnostic(callback, delay) {
         if (disposed || providerContents.isDestroyed())
@@ -777,7 +780,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         win.contentView.addChildView(view);
         attached = true;
     }
-    const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible || projectedPresentation, onBudget, options.worker === true, options.savedIdentity, options.onTabState, options.reviewer === true, () => chatVisible, options.hasNativeDraft);
+    const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible || projectedPresentation, onBudget, options.worker === true, options.savedIdentity, options.onTabState, options.reviewer === true, () => chatVisible, options.hasNativeDraft, privateView);
     const assistantProvider = createAssistantProviderAdapter(providerContents);
     const syncViewBackground = () => {
         if (!providerContents.isDestroyed())
@@ -910,7 +913,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         return providerContents.executeJavaScriptInIsolatedWorld(1002, [{ code }]).then(value => value === true, () => false);
     };
     const applyActivity = (pathname, force = false) => {
-        if (disposed || rendererGone || providerContents.isDestroyed() || !documentReady ||
+        if (privateView() || disposed || rendererGone || providerContents.isDestroyed() || !documentReady ||
             !isChatGPTOrigin(providerContents.getURL()) || new URL(providerContents.getURL()).pathname !== pathname)
             return Promise.resolve(false);
         const recording = history?.status().enabled === true && history.status().available;
@@ -939,7 +942,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
     };
     function refreshProjectedActivity(force = false) {
         clearTimeout(projectedActivityTimer);
-        if (!projectedPresentation || disposed || rendererGone || providerContents.isDestroyed() || !documentReady ||
+        if (privateView() || !projectedPresentation || disposed || rendererGone || providerContents.isDestroyed() || !documentReady ||
             providerContents.isLoadingMainFrame() || !isChatGPTOrigin(providerContents.getURL()))
             return;
         const url = providerContents.getURL(), pathname = new URL(url).pathname, revision = documentGeneration;
@@ -949,7 +952,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         if (!/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(pathname) || !recoverableProviderRoute(url))
             return;
         projectedActivityTimer = setTimeout(() => {
-            if (!projectedPresentation || disposed || rendererGone || providerContents.isDestroyed() || !documentReady ||
+            if (privateView() || !projectedPresentation || disposed || rendererGone || providerContents.isDestroyed() || !documentReady ||
                 providerContents.isLoadingMainFrame() || revision !== documentGeneration || providerContents.getURL() !== url)
                 return;
             void applyActivity(pathname, force);
@@ -1015,6 +1018,8 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
     function recordCommittedRoute(url) {
         if (rendererGone || !isChatGPTOrigin(url))
             return;
+        if (hasTemporaryMarker(url))
+            ephemeral = true;
         committedProviderRoute = true;
         lastCommittedRoute = recoverableProviderRoute(url);
         options.onTabLocation?.(url);
@@ -1107,7 +1112,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         onConversationChanged();
         failLoad("renderer", "failed", undefined, { reason: details.reason, exitCode: details.exitCode });
     });
-    const canPresent = () => !disposed && !rendererGone && !win.isDestroyed() && !providerContents.isDestroyed() &&
+    const canPresent = () => !privateView() && !disposed && !rendererGone && !win.isDestroyed() && !providerContents.isDestroyed() &&
         Boolean(bounds && win.isVisible() && !win.isMinimized());
     const canReveal = () => canPresent() && loadState === "ready" && documentReady &&
         (!isChatGPTOrigin(providerContents.getURL()) || styleInstalled);
@@ -1288,7 +1293,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
     let historyBusy = false;
     let historyDiagnostic = { polls: 0, observed: 0, owned: 0, retained: 0, queued: 0, recording: false, errors: 0, progressHook: 0, progressPublic: 0, progressSaved: 0, progressRestored: 0 };
     const historyTimer = setInterval(async () => {
-        if (historyBusy || disposed || rendererGone || !documentReady || !activityInstalledKey || activityInstalledKey !== activityKey || !history?.status().enabled || !history.status().available ||
+        if (privateView() || historyBusy || disposed || rendererGone || !documentReady || !activityInstalledKey || activityInstalledKey !== activityKey || !history?.status().enabled || !history.status().available ||
             providerContents.isDestroyed() || !isChatGPTOrigin(providerContents.getURL()))
             return;
         historyBusy = true;
@@ -1309,7 +1314,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
                         historyDiagnostic = { ...historyDiagnostic, progressHook: 0, progressPublic: 0, progressSaved: 0, progressRestored: 0 };
                 }
                 catch { /* optional counters only */ }
-            if (disposed || rendererGone || !documentReady || revision !== documentGeneration || typeof reply !== "string" || reply.length > 10_000_000)
+            if (privateView() || disposed || rendererGone || !documentReady || revision !== documentGeneration || typeof reply !== "string" || reply.length > 10_000_000)
                 return;
             const value = JSON.parse(reply);
             if (value?.pathname === pathname) {
@@ -1387,7 +1392,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
     return {
         assistantProvider,
         async readProjectedActivity(route, turnIds) {
-            if (disposed || rendererGone || !documentReady || !activityInstalledKey || activityInstalledKey !== activityKey || providerContents.isDestroyed() || !isChatGPTOrigin(route) || providerContents.getURL().replace(/\/$/u, "") !== route.replace(/\/$/u, "") || !turnIds.length)
+            if (privateView() || disposed || rendererGone || !documentReady || !activityInstalledKey || activityInstalledKey !== activityKey || providerContents.isDestroyed() || !isChatGPTOrigin(route) || providerContents.getURL().replace(/\/$/u, "") !== route.replace(/\/$/u, "") || !turnIds.length)
                 return [];
             const pathname = new URL(route).pathname, revision = documentGeneration;
             // Read only the already-verified Local timeline for the current provider
@@ -1456,7 +1461,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
             return reportedLoadState();
         },
         retry() {
-            if (disposed || providerContents.isDestroyed() || (!bounds && !projectedPresentation) || (loadState !== "failed" && loadState !== "offline"))
+            if (privateView() || disposed || providerContents.isDestroyed() || (!bounds && !projectedPresentation) || (loadState !== "failed" && loadState !== "offline"))
                 return;
             if (documentReady && loadFailure === "presentation" && styleInstalled) {
                 loadFailure = null;
@@ -1473,6 +1478,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
                 openProvider("retry");
             }
         },
+        latchTemporary() { ephemeral = true; bounds = null; clearTimeout(projectedActivityTimer); syncVisibility(); },
         workerContinuity: continuity,
         pinWorkerConversation(url) { if (options.worker && workerRouteAllowed(url))
             workerPinnedUrl = url; },
@@ -1497,12 +1503,14 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         setAccent(value) { accent = value; if (chatVisible)
             void applyProviderPresentation(); },
         requestAuthentication() {
-            if (disposed || options.worker || providerContents.isDestroyed() || !projectedPresentation || !win.isVisible() || win.isMinimized())
+            if (privateView() || disposed || options.worker || providerContents.isDestroyed() || !projectedPresentation || !win.isVisible() || win.isMinimized())
                 return false;
             openAuthentication();
             return true;
         },
         async requestMicrophone() {
+            if (privateView())
+                return false;
             const granted = await askMicrophonePermission();
             if (granted && !disposed && !providerContents.isDestroyed())
                 providerContents.reload();
