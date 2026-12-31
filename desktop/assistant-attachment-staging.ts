@@ -14,7 +14,8 @@ const LIMIT_MARKER=16384;
 type Identity={dev:bigint;ino:bigint};
 type OwnedFile={name:string;dev:string;ino:string};
 export type AssistantAttachmentReservation=Readonly<{id:string;directory:string;filesDirectory:string}>;
-let opened=false;
+let opened=false,stagingDiagnostic="not-initialized";
+export const assistantAttachmentStagingDiagnostic=()=>stagingDiagnostic;
 const same=(a:Identity,b:Identity)=>a.dev===b.dev&&a.ino===b.ino&&a.ino!==0n;
 const sameStable=(a:fs.BigIntStats,b:fs.BigIntStats)=>same(a,b)&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
 const sameRecord=(a:Identity,b:OwnedFile)=>String(a.dev)===b.dev&&String(a.ino)===b.ino&&a.ino!==0n;
@@ -70,10 +71,15 @@ function readMarker(directory:string,id:string):{stat:fs.BigIntStats;files:Owned
 // Windows requires a separate same-handle reparse and protected DACL proof;
 // do not turn chmod/lstat into a substitute for that native implementation.
 export function openAssistantAttachmentStaging(){
-  if(opened||process.platform==="win32"||!fs.constants.O_NOFOLLOW||!process.getuid||!app.hasSingleInstanceLock())return null;
+  if(opened||process.platform==="win32"||!fs.constants.O_NOFOLLOW||!process.getuid||!app.hasSingleInstanceLock()){
+    stagingDiagnostic=opened?"already-open":process.platform==="win32"?"platform":!fs.constants.O_NOFOLLOW?"nofollow":!process.getuid?"uid":"instance-lock";
+    return null;
+  }
+  let phase="shell";
   try{
     const shell=path.join(app.getPath("userData"),"private-shell");
     const shellIdentity=privateDirectory(shell);
+    phase="ancestor";
     for(let ancestor=path.dirname(shell);;ancestor=path.dirname(ancestor)){
       const stat=fs.lstatSync(ancestor);
       if(!stat.isDirectory()||stat.isSymbolicLink()||![0,process.getuid()].includes(stat.uid)||
@@ -81,7 +87,9 @@ export function openAssistantAttachmentStaging(){
       if(ancestor===path.dirname(ancestor))break;
     }
     const root=path.join(shell,ROOT);
+    phase="create-root";
     try{fs.mkdirSync(root,{mode:0o700});syncDirectory(shell);}catch(error){if(!(error instanceof Error&&"code" in error&&error.code==="EEXIST"))throw error;}
+    phase="root";
     const rootIdentity=privateDirectory(root);
     type Record={reservation:AssistantAttachmentReservation;identity:Identity;filesIdentity:Identity;markerIdentity:Identity;completed:Map<string,fs.BigIntStats>};
     const active=new Map<string,Record>();
@@ -131,14 +139,15 @@ export function openAssistantAttachmentStaging(){
         fs.unlinkSync(path.join(directory,MARKER));fs.rmdirSync(directory);syncDirectory(root);return true;
       }catch{return false;}
     };
+    phase="recovery";
     const entries=fs.readdirSync(root);
-    if(entries.length>128)return null;
+    if(entries.length>128){stagingDiagnostic="recovery-budget";return null;}
     let recovered=0,preserved=0;
     for(const name of entries){
       const id=LEASE.exec(name)?.[1];
       if(id&&cleanup(id))recovered++;else preserved++;
     }
-    opened=true;
+    opened=true;stagingDiagnostic="ready";
     const current=(reservation:AssistantAttachmentReservation):boolean=>{
       try{
         checkRoot();
@@ -216,6 +225,11 @@ export function openAssistantAttachmentStaging(){
         active.delete(reservation.id);return true;
       }
     };
-  }catch{return null;}
+  }catch(error){
+    // Fixed class only, never a filesystem error message or path.
+    const code=error instanceof Error&&"code" in error?String(error.code):"";
+    stagingDiagnostic=phase+(/^(?:ENOENT|EEXIST|EACCES|EPERM|ENOTDIR|EINVAL|EIO)$/u.test(code)?":"+code:":unverified");
+    return null;
+  }
 }
 export type AssistantAttachmentStaging=NonNullable<ReturnType<typeof openAssistantAttachmentStaging>>;

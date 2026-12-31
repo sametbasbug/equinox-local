@@ -10,7 +10,8 @@ const LEASE = /^lease-([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{
 const LIMIT_FILES = 20;
 const LIMIT_BYTES = 512 * 1024 * 1024;
 const LIMIT_MARKER = 16384;
-let opened = false;
+let opened = false, stagingDiagnostic = "not-initialized";
+export const assistantAttachmentStagingDiagnostic = () => stagingDiagnostic;
 const same = (a, b) => a.dev === b.dev && a.ino === b.ino && a.ino !== 0n;
 const sameStable = (a, b) => same(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 const sameRecord = (a, b) => String(a.dev) === b.dev && String(a.ino) === b.ino && a.ino !== 0n;
@@ -86,11 +87,15 @@ function readMarker(directory, id) {
 // Windows requires a separate same-handle reparse and protected DACL proof;
 // do not turn chmod/lstat into a substitute for that native implementation.
 export function openAssistantAttachmentStaging() {
-    if (opened || process.platform === "win32" || !fs.constants.O_NOFOLLOW || !process.getuid || !app.hasSingleInstanceLock())
+    if (opened || process.platform === "win32" || !fs.constants.O_NOFOLLOW || !process.getuid || !app.hasSingleInstanceLock()) {
+        stagingDiagnostic = opened ? "already-open" : process.platform === "win32" ? "platform" : !fs.constants.O_NOFOLLOW ? "nofollow" : !process.getuid ? "uid" : "instance-lock";
         return null;
+    }
+    let phase = "shell";
     try {
         const shell = path.join(app.getPath("userData"), "private-shell");
         const shellIdentity = privateDirectory(shell);
+        phase = "ancestor";
         for (let ancestor = path.dirname(shell);; ancestor = path.dirname(ancestor)) {
             const stat = fs.lstatSync(ancestor);
             if (!stat.isDirectory() || stat.isSymbolicLink() || ![0, process.getuid()].includes(stat.uid) ||
@@ -100,6 +105,7 @@ export function openAssistantAttachmentStaging() {
                 break;
         }
         const root = path.join(shell, ROOT);
+        phase = "create-root";
         try {
             fs.mkdirSync(root, { mode: 0o700 });
             syncDirectory(shell);
@@ -108,6 +114,7 @@ export function openAssistantAttachmentStaging() {
             if (!(error instanceof Error && "code" in error && error.code === "EEXIST"))
                 throw error;
         }
+        phase = "root";
         const rootIdentity = privateDirectory(root);
         const active = new Map();
         const checkRoot = () => {
@@ -176,9 +183,12 @@ export function openAssistantAttachmentStaging() {
                 return false;
             }
         };
+        phase = "recovery";
         const entries = fs.readdirSync(root);
-        if (entries.length > 128)
+        if (entries.length > 128) {
+            stagingDiagnostic = "recovery-budget";
             return null;
+        }
         let recovered = 0, preserved = 0;
         for (const name of entries) {
             const id = LEASE.exec(name)?.[1];
@@ -188,6 +198,7 @@ export function openAssistantAttachmentStaging() {
                 preserved++;
         }
         opened = true;
+        stagingDiagnostic = "ready";
         const current = (reservation) => {
             try {
                 checkRoot();
@@ -307,7 +318,10 @@ export function openAssistantAttachmentStaging() {
             }
         };
     }
-    catch {
+    catch (error) {
+        // Fixed class only, never a filesystem error message or path.
+        const code = error instanceof Error && "code" in error ? String(error.code) : "";
+        stagingDiagnostic = phase + (/^(?:ENOENT|EEXIST|EACCES|EPERM|ENOTDIR|EINVAL|EIO)$/u.test(code) ? ":" + code : ":unverified");
         return null;
     }
 }

@@ -24,7 +24,7 @@ import { openAssistantSession, restorableAssistantUrl, type SavedAssistantTab } 
 import { createEmbeddedChat, type EmbeddedChatLoadState } from "./embedded-chat.js";
 import type { AssistantProviderAction, AssistantProviderReceipt, AssistantProviderSnapshot, AssistantNativeMenuReceipt } from "./assistant-provider-adapter.js";
 import { createAssistantAttachmentHandoff } from "./assistant-attachment-handoff.js";
-import { openAssistantAttachmentStaging, type AssistantAttachmentStaging } from "./assistant-attachment-staging.js";
+import { openAssistantAttachmentStaging, assistantAttachmentStagingDiagnostic, type AssistantAttachmentStaging } from "./assistant-attachment-staging.js";
 import { createAssistantAttachmentSession, type AssistantAttachmentSession, type AssistantAttachmentReceipt, type AssistantAttachmentPresentation } from "./assistant-attachment-session.js";
 import { createAssistantAccountSettings } from "./assistant-account-settings.js";
 import { installContextMenu } from "./context-menu.js";
@@ -1265,9 +1265,15 @@ ipcMain.handle("equinox-shell:assistant-native-menu",async(event,value:unknown):
       return receipt;
     }
     if(operation==="open")closeAccountSettingsView();
-    return view.assistantProvider.nativeMenu(kind,route,operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,sameOwner,typeof query==="string"?query:undefined,undefined,
-      Boolean(assistantAttachmentStaging&&process.platform==="darwin"&&(!tab.attachmentSession||tab.attachmentSession.canPick())))
+    const sessionReady=!tab.attachmentSession||tab.attachmentSession.canPick(),mac=process.platform==="darwin";
+    const receipt=await view.assistantProvider.nativeMenu(kind,route,operation,typeof token==="string"?token:undefined,typeof optionId==="string"?optionId:undefined,sameOwner,typeof query==="string"?query:undefined,undefined,
+      Boolean(assistantAttachmentStaging&&mac&&sessionReady))
       .catch(():AssistantNativeMenuReceipt=>({outcome:"uncertain",reason:"provider_unavailable"}));
+    if(kind==="files"&&receipt.menu){
+      receipt.menu.items=receipt.menu.items.map(item=>item.disabled&&item.detail?.startsWith("attachment-gate:")?
+        {...item,detail:item.detail+`; mac=${mac?1:0}; staging=${assistantAttachmentStaging?1:0}/${assistantAttachmentStagingDiagnostic()}; session=${sessionReady?1:0}`}:item);
+    }
+    return receipt;
   },refuse("composer_busy"));}
   finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });
