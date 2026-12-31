@@ -1370,6 +1370,8 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
         return refuse("selection_changed");
     if (tab.actionUncertain)
         return refuse("action_uncertain");
+    if (action.kind === "open" && tab.nativeDraftPresent)
+        return refuse("native_draft");
     if (assistantHumanActionId)
         return refuse("composer_busy");
     // Shared with continuation/Brain insertions but independent of all other tabs.

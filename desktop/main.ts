@@ -1112,6 +1112,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async(event,value:unk
     assistantBounds===null&&id===selectedAssistantTab&&view===embeddedChat&&epoch===assistantSelectionEpoch);
   if(Object.keys(input).length!==2||typeof input.tabId!=="string"||input.tabId!==id||!view||!tab||tab.worker||!action||!compatible())return refuse("selection_changed");
   if(tab.actionUncertain)return refuse("action_uncertain");
+  if(action.kind==="open"&&tab.nativeDraftPresent)return refuse("native_draft");
   if(assistantHumanActionId)return refuse("composer_busy");
   // Shared with continuation/Brain insertions but independent of all other tabs.
   assistantHumanActionId=id;
