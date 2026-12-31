@@ -62,6 +62,8 @@ const TR_UI = Object.freeze({
   "ChatGPT could not be opened. Try reconnecting.": "ChatGPT açılamadı. Yeniden bağlanmayı dene.",
   "Assistant conversation": "Asistan sohbeti",
   "Conversations": "Sohbetler",
+  "Show conversations": "Sohbetleri göster",
+  "Hide conversations": "Sohbetleri gizle",
   "Filter recent chats": "Son sohbetleri filtrele",
   "Recent chats": "Son sohbetler",
   "Only chats available in this view.": "Yalnızca bu görünümdeki sohbetler.",
