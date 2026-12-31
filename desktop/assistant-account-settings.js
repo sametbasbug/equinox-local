@@ -326,6 +326,16 @@ function pageSettings(input) {
         }
         return "";
     };
+    const voicePreferencePopup = (node, name) => {
+        if (category !== "Voice")
+            return true;
+        if (!/^(?:Voice|Voice selection|Language|Intelligence|Ses|Ses seçimi)$/iu.test(name))
+            return false;
+        const kind = node.getAttribute("aria-haspopup"), value = controlValue(node, name);
+        // Only proven preference list/menu triggers, never anonymous dialog,
+        // start/play/preview controls or a direct voice action.
+        return (kind === "listbox" || kind === "menu" || node.getAttribute("role") === "combobox" && (!kind || kind === "listbox")) && Boolean(value) && safeVoiceOption(value);
+    };
     const rawControlSelector = controlSelector + ',button,[role="button"],a[href][aria-haspopup]';
     const controlsIn = (scope) => {
         const all = scope.querySelectorAll(rawControlSelector);
@@ -893,6 +903,16 @@ function pageSettings(input) {
                             partial = true;
                             continue;
                         }
+                        if (category === "Voice") {
+                            const checked = node instanceof HTMLInputElement && node.type === "checkbox" && !node.indeterminate ? String(node.checked) : node.getAttribute("aria-checked");
+                            if (checked !== "true" && checked !== "false") {
+                                partial = true;
+                                continue;
+                            }
+                            partial = true;
+                            rows.push({ node, action: "unavailable", item: { id: `control:${rows.length}`, label: name, selected: checked === "true", disabled: true, kind: "choice", control: "switch" } });
+                            continue;
+                        }
                         if (category === "Data controls" && name === "Improve the model for everyone") {
                             const proof = privacyEvidence();
                             if (proof?.node === node) {
@@ -922,7 +942,7 @@ function pageSettings(input) {
                             rows.push({ node, action: "option", value: String(entry.option.index), item: { id: `control:${rows.length}`, label: `${name}: ${entry.name}`, selected: entry.option.selected, disabled: disabled(node) || entry.option.disabled || Boolean(entry.option.parentElement?.hasAttribute("disabled")), kind: "choice" } });
                         }
                     }
-                    else if (popupControl(node) && localAction(node)) {
+                    else if (popupControl(node) && localAction(node) && voicePreferencePopup(node, name)) {
                         rows.push({ node, action: "dropdown", value: name, item: { id: `control:${rows.length}`, label: name, ...(value && safeOption(value) ? { detail: value } : {}), disabled: disabled(node), kind: "submenu" } });
                     }
                     else {
@@ -936,6 +956,22 @@ function pageSettings(input) {
             }
             else
                 partial = true;
+        }
+        if (category === "Voice" && partial && region) {
+            // Bounded structural counts only: no voice names, current values,
+            // descriptions, markup, account data or guessed provider controls.
+            const fields = ["Voice", "Voice selection", "Language", "Intelligence", "Background conversations", "Start with Voice"];
+            const controls = controlsIn(region)?.outer ?? [];
+            const labelNodes = shown(region, 'label,[data-setting-label],h2,h3,p,span,div').filter(outsideNav);
+            const capped = labelNodes.slice(0, 2400);
+            const evidence = fields.map(name => {
+                const labels = capped.filter(n => display(n) === name).length;
+                const explicit = controls.filter(n => splitField(label(n))?.name === name).length;
+                const associated = controls.filter(n => fieldLabel(n, region) === name).length;
+                return [labels, explicit, associated].map(x => Math.min(x, 99)).join("/");
+            }).join(";");
+            const raw = controls.length, aria = controls.filter(n => Boolean(n.getAttribute("aria-label"))).length, linked = controls.filter(n => Boolean(n.getAttribute("aria-labelledby"))).length;
+            rows.push({ node: null, action: "unavailable", item: { id: "voice-unverified", label: "Some voice settings are unavailable", detail: `voice-fields labels/explicit/associated (Voice; Voice selection; Language; Intelligence; Background conversations; Start with Voice): ${evidence}; raw=${raw}; aria=${aria}; linked=${linked}`, disabled: true, kind: "dialog" } });
         }
         if (category === "Personalization") {
             const editor = textEvidence();
@@ -1118,19 +1154,19 @@ function pageSettings(input) {
         node.click();
         return { status: "dispatched", action: "navigate", category: row.value };
     }
-    if (row.action === "toggle" && mutableLabel(category, row.item.label) && !popup) {
+    if (row.action === "toggle" && category !== "Voice" && mutableLabel(category, row.item.label) && !popup) {
         const before = controlValue(node);
         node.click();
         return { status: "dispatched", action: "toggle", label: row.item.label, before, expected: row.value };
     }
-    if (row.action === "dropdown" && !popup && mutableLabel(category, row.item.label) && popupControl(node) && localAction(node) && node.getAttribute("aria-expanded") !== "true") {
+    if (row.action === "dropdown" && !popup && mutableLabel(category, row.item.label) && popupControl(node) && localAction(node) && voicePreferencePopup(node, row.item.label) && node.getAttribute("aria-expanded") !== "true") {
         // Native non-Radix button activation is click-based; a synthetic Enter
         // does not trigger its browser default action. Radix keyboard controls
         // and custom ARIA controls retain their proven keyboard path. Dispatch
         // exactly once, then observe rather than guessing a second action.
         const dispatch = node.getAttribute("aria-haspopup") === "dialog" || node instanceof HTMLButtonElement && !node.hasAttribute("data-state") ? "click" : "key";
         node.focus({ preventScroll: true });
-        if (!localAction(node) || !visible(node) || disabled(node) || livePopups().length || node.getAttribute("aria-expanded") === "true")
+        if (!localAction(node) || !visible(node) || disabled(node) || livePopups().length || !voicePreferencePopup(node, row.item.label) || node.getAttribute("aria-expanded") === "true")
             return refuse("control-unavailable");
         state.drop = { node, heading, label: row.item.label, route, category, page: 0, opened: false, dispatch };
         if (dispatch === "click")
