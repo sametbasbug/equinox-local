@@ -1687,3 +1687,42 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-drafts-panel select {min-width:0;width:100%;font-size:12px;}
 .assistant-native-drafts-panel > div {display:flex;flex-wrap:wrap;gap:5px;}
 .assistant-native-inline-note {font-size:11px;color:var(--muted);}
+
+/* Account options use the same workbench Settings design, with current
+   provider-verified categories and controls rather than a long popover. */
+.assistant-native-account-backdrop {position:fixed;inset:0;z-index:1199;background:var(--modal-backdrop);}
+.assistant-native-menu:not(.is-account-settings) .assistant-native-menu-layout,.assistant-native-menu:not(.is-account-settings) .assistant-native-menu-main {display:contents;}
+.assistant-native-menu-heading {min-width:0;}
+.assistant-native-menu-header button svg {width:18px;height:18px;}
+.assistant-native-menu.is-account-settings {
+  inset:50% auto auto 50%;transform:translate(-50%,-50%);
+  width:min(760px,calc(100vw - 28px));height:min(560px,calc(100dvh - 28px));
+  max-height:calc(100dvh - 28px);padding:0;overflow:hidden;
+  border-radius:12px;background:var(--bg);outline:none;
+}
+.assistant-native-menu.is-account-settings .assistant-native-menu-header {flex:none;min-height:65px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--sidebar);}
+.assistant-native-menu.is-account-settings .assistant-native-menu-header strong {font-size:17px;letter-spacing:-.02em;font-weight:650;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-header p {font-size:11px;line-height:1.4;color:var(--muted);margin:3px 0 0;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-header button {height:30px;width:30px;flex:none;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-layout {display:grid;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;flex:1;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-layout:has(.assistant-native-account-categories:not([hidden])) {grid-template-columns:205px minmax(0,1fr);}
+.assistant-native-account-categories {min-width:0;min-height:0;overflow:auto;padding:13px 9px;display:flex;flex-direction:column;gap:4px;background:var(--sidebar);border-inline-end:1px solid var(--line);}
+.assistant-native-menu.is-account-settings .assistant-native-account-category {min-height:37px;flex:none;text-align:start;padding:7px 9px;border-color:transparent;border-radius:6px;}
+.assistant-native-menu.is-account-settings .assistant-native-account-category.is-selected {background:var(--selection-surface);color:var(--text);font-weight:600;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-main {min-width:0;min-height:0;overflow:auto;padding:20px 25px 24px;}
+.assistant-native-menu.is-account-settings #assistant-native-account-category-title {font-size:19px;line-height:1.25;letter-spacing:-.02em;margin:0 0 13px;font-weight:650;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-items {display:flex;flex-direction:column;gap:0;border-block-start:1px solid var(--line);}
+.assistant-native-menu.is-account-settings .assistant-native-menu-main .assistant-native-menu-item {min-height:53px;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:10px 7px;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-main .assistant-native-menu-item.is-selected {background:var(--selection-surface);}
+.assistant-native-menu.is-account-settings .assistant-native-menu-content strong {font-size:13px;font-weight:550;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-content small {font-size:12px;line-height:1.45;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-mark {min-width:16px;text-align:center;}
+.assistant-native-account-empty {font-size:13px;line-height:1.5;color:var(--muted);margin:12px 0;}
+.assistant-native-menu.is-account-settings .assistant-native-menu-status {padding:8px 0;font-size:13px;}
+@media(max-width:540px){
+  .assistant-native-menu.is-account-settings {width:calc(100vw - 16px);height:min(550px,calc(100dvh - 16px));max-height:calc(100dvh - 16px);}
+  .assistant-native-menu.is-account-settings .assistant-native-menu-layout:has(.assistant-native-account-categories:not([hidden])) {grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);}
+  .assistant-native-account-categories {max-height:150px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-inline-end:0;border-bottom:1px solid var(--line);padding:7px;}
+  .assistant-native-menu.is-account-settings .assistant-native-menu-main {padding:15px;}
+  .assistant-native-menu.is-account-settings .assistant-native-menu-header {padding:10px 13px;}
+}

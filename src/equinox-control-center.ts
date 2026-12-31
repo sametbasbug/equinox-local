@@ -624,6 +624,7 @@ const assistantMenuAnchors:Readonly<Record<AssistantNativeMenuKind,string>>={
 };
 type AssistantNativeMenuState={tabId:string;route:string;kind:AssistantNativeMenuKind;menu?:AssistantNativeMenu;busy:boolean;notice:string};
 let assistantMenuState:AssistantNativeMenuState|null=null;
+let assistantAccountInertOwned=false;
 let assistantDraftPanelOpen=false;
 let assistantRequiredReview:"approval"|"uncertain"|"draft"|null=null;
 let assistantSignInBusy=false;
@@ -1048,8 +1049,8 @@ function renderAssistantPresentation(){
   for(const [kind,id] of Object.entries(assistantMenuAnchors)){
     const button=$(id);
     button.disabled=!canOpenMenu&&assistantMenuState?.kind!==kind||!!assistantMenuState?.busy;
-    button.setAttribute("aria-haspopup","menu");
-    button.setAttribute("aria-controls","assistant-native-menu-items");
+    button.setAttribute("aria-haspopup",kind==="account"?"dialog":"menu");
+    button.setAttribute("aria-controls",kind==="account"?"assistant-native-menu":"assistant-native-menu-items");
     button.setAttribute("aria-expanded",String(assistantMenuState?.kind===kind));
   }
   document.querySelector<HTMLElement>(".assistant-native-shortcut")!.hidden=!input.value.trim();
@@ -1097,6 +1098,12 @@ function sameAssistantMenu(menu:AssistantNativeMenuState){
 function positionAssistantMenu(){
   const popup=$("assistant-native-menu"),menu=assistantMenuState,anchor=menu?$(assistantMenuAnchors[menu.kind]):null;
   if(!menu||!anchor||popup.hidden)return;
+  if(menu.kind==="account"){
+    // Account preferences have their own Settings-size window, never a
+    // composer dropdown. Clear any previous anchor positioning.
+    for(const property of ["width","maxHeight","left","top","bottom"])popup.style.removeProperty(property.replace(/[A-Z]/g,letter=>"-"+letter.toLowerCase()));
+    return;
+  }
   const rect=anchor.getBoundingClientRect(),space=8;
   const width=Math.min(menu.kind==="model"?326:288,Math.max(150,innerWidth-space*2));
   popup.style.width=width+"px";
@@ -1109,31 +1116,72 @@ function positionAssistantMenu(){
   popup.style.bottom=opensUp?Math.max(space,innerHeight-rect.top+space)+"px":"auto";
 }
 function renderAssistantMenu(focus=false){
-  const popup=$("assistant-native-menu"),menu=assistantMenuState;
+  const popup=$("assistant-native-menu"),menu=assistantMenuState,account=menu?.kind==="account";
+  const shell=document.querySelector<HTMLElement>(".app-shell");
   popup.hidden=!menu;
+  popup.classList.toggle("is-account-settings",account);
+  $("assistant-native-account-backdrop").hidden=!account;
+  if(account){
+    popup.setAttribute("role","dialog");popup.setAttribute("aria-modal","true");
+    if(shell&&!shell.inert){shell.inert=true;assistantAccountInertOwned=true;}
+  }else{
+    popup.removeAttribute("role");popup.removeAttribute("aria-modal");
+    if(assistantAccountInertOwned&&shell)shell.inert=false;
+    assistantAccountInertOwned=false;
+  }
   if(!menu)return;
-  const heading=$("assistant-native-menu-title"),items=$("assistant-native-menu-items"),status=$("assistant-native-menu-status");
-  heading.textContent=localizeUiText(menu.menu?.title||({model:"Choose model",effort:"Thinking options",files:"Files and tools",account:"ChatGPT account",history:"All history and search"}[menu.kind]));
+  const heading=$("assistant-native-menu-title"),items=$("assistant-native-menu-items"),status=$("assistant-native-menu-status"),categories=$("assistant-native-account-categories");
+  const categoryHeading=$("assistant-native-account-category-title"),scrollHost=$("assistant-native-menu-main");
+  const category=localizeUiText(menu.menu?.title||({model:"Choose model",effort:"Thinking options",files:"Files and tools",account:"Account settings",history:"All history and search"}[menu.kind]));
+  const sameCategory=categoryHeading.textContent===category;
+  const previousScroll=sameCategory?scrollHost.scrollTop:0;
+  heading.textContent=account?localizeUiText("Account settings"):category;
+  $("assistant-native-account-caption-detail").hidden=!account;
+  categoryHeading.hidden=!account;categoryHeading.textContent=account?category:"";
+  items.setAttribute("role",account?"group":"menu");
+  items.setAttribute("aria-labelledby",account?"assistant-native-account-category-title":"assistant-native-menu-title");
   status.textContent=localizeUiText(menu.busy?"Loading options…":menu.notice);
   status.hidden=!status.textContent;
   popup.setAttribute("aria-busy",String(menu.busy));
   $("assistant-native-menu-close").disabled=menu.busy;
-  const rows:HTMLElement[]=[];
-  for(const option of menu.menu?.items??[]){
+  const rows:HTMLElement[]=[],navigation:HTMLElement[]=[];
+  function buildOption(option:AssistantNativeMenuItem,categoryRow:boolean){
     const button=document.createElement("button");button.type="button";button.className="assistant-native-menu-item";
-    button.setAttribute("role",option.selected===undefined?"menuitem":"menuitemradio");
-    if(option.selected!==undefined)button.setAttribute("aria-checked",String(option.selected));
-    button.disabled=menu.busy||option.disabled===true||option.kind==="dialog";button.tabIndex=-1;
+    if(account){
+      if(categoryRow)button.classList.add("assistant-native-account-category");
+      if(option.selected!==undefined)button.setAttribute(categoryRow?"aria-current":"aria-pressed",String(option.selected));
+      if(option.selected===true)button.classList.add("is-selected");
+    }else{
+      button.setAttribute("role",option.selected===undefined?"menuitem":"menuitemradio");
+      if(option.selected!==undefined)button.setAttribute("aria-checked",String(option.selected));
+      button.tabIndex=-1;
+    }
+    button.disabled=menu!.busy||option.disabled===true||option.kind==="dialog";
     const content=document.createElement("span");content.className="assistant-native-menu-content";
     const label=document.createElement("strong");label.textContent=localizeUiText(option.label);content.append(label);
     if(option.detail||option.kind==="dialog"){const detail=document.createElement("small");detail.textContent=option.detail?localizeUiText(option.detail):localizeUiText("Not available in Assistant yet.");content.append(detail);}
     const mark=document.createElement("span");mark.className="assistant-native-menu-mark";mark.setAttribute("aria-hidden","true");
     mark.textContent=option.selected?"✓":option.kind==="submenu"?"›":"";
-    button.append(content,mark);button.addEventListener("click",()=>void invokeAssistantMenu(menu,"select",option.id));rows.push(button);
+    button.append(content,mark);button.addEventListener("click",()=>void invokeAssistantMenu(menu!,"select",option.id));
+    return button;
   }
+  for(const option of menu.menu?.items??[]){
+    const categoryRow=account&&option.kind==="submenu";
+    (categoryRow?navigation:rows).push(buildOption(option,categoryRow));
+  }
+  categories.replaceChildren(...navigation);categories.hidden=!navigation.length;
   items.replaceChildren(...rows);
+  $("assistant-native-account-empty").hidden=!account||menu.busy||!!menu.notice||!navigation.length||!!rows.length;
+  if(account)scrollHost.scrollTop=previousScroll;
   positionAssistantMenu();
-  if(focus)requestAnimationFrame(()=>{if(sameAssistantMenu(menu))((items.querySelector('button[aria-checked="true"]:not(:disabled)')||items.querySelector("button:not(:disabled)")||$("assistant-native-menu-close")) as HTMLElement).focus();});
+  if(account&&menu.busy)popup.focus();
+  else if(focus)requestAnimationFrame(()=>{
+    if(!sameAssistantMenu(menu))return;
+    if(account){
+      const first=popup.querySelector('button.is-selected:not(:disabled)')||categories.querySelector("button:not(:disabled)")||items.querySelector("button:not(:disabled)")||$("assistant-native-menu-close");
+      (first as HTMLElement).focus();
+    }else((items.querySelector('button[aria-checked="true"]:not(:disabled)')||items.querySelector("button:not(:disabled)")||$("assistant-native-menu-close")) as HTMLElement).focus();
+  });
 }
 function forgetAssistantMenu(restoreFocus=false){
   const old=assistantMenuState;
@@ -1529,7 +1577,14 @@ function bindAssistantPresentation(){
   });
   $("assistant-native-menu").addEventListener("keydown",event=>{
     if(event.key==="Escape"){event.preventDefault();event.stopPropagation();void dismissAssistantMenu();return;}
-    const rows=[...$("assistant-native-menu-items").querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+    const account=assistantMenuState?.kind==="account";
+    if(account&&event.key==="Tab"){
+      const controls=[...$("assistant-native-menu").querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+      const index=controls.findIndex(control=>control===document.activeElement);
+      const next=event.shiftKey?controls[index<0?controls.length-1:(index-1+controls.length)%controls.length]:controls[(index+1)%controls.length];
+      event.preventDefault();(next??$("assistant-native-menu")).focus();return;
+    }
+    const rows=[...(account?$("assistant-native-menu"):$("assistant-native-menu-items")).querySelectorAll<HTMLButtonElement>(account?".assistant-native-menu-item:not(:disabled)":"button:not(:disabled)")];
     if(!rows.length)return;
     const index=rows.findIndex(row=>row===document.activeElement);
     const next=event.key==="ArrowDown"?rows[(index+1)%rows.length]:event.key==="ArrowUp"?rows[index<0?rows.length-1:(index-1+rows.length)%rows.length]:event.key==="Home"?rows[0]:event.key==="End"?rows.at(-1):undefined;

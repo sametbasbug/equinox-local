@@ -1561,10 +1561,21 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-  <section id="assistant-native-menu" class="assistant-native-menu" aria-labelledby="assistant-native-menu-title" hidden>
-    <header class="assistant-native-menu-header"><strong id="assistant-native-menu-title"></strong><button id="assistant-native-menu-close" class="assistant-native-icon" type="button" title="Close" aria-label="Close">×</button></header>
-    <p id="assistant-native-menu-status" class="assistant-native-menu-status" role="status" hidden></p>
-    <div id="assistant-native-menu-items" class="assistant-native-menu-items" role="menu" aria-labelledby="assistant-native-menu-title"></div>
+  <div id="assistant-native-account-backdrop" class="assistant-native-account-backdrop" hidden aria-hidden="true"></div>
+  <section id="assistant-native-menu" class="assistant-native-menu" aria-labelledby="assistant-native-menu-title" tabindex="-1" hidden>
+    <header class="assistant-native-menu-header">
+      <div class="assistant-native-menu-heading"><strong id="assistant-native-menu-title"></strong><p id="assistant-native-account-caption-detail" hidden>Manage the settings available for your connected account.</p></div>
+      <button id="assistant-native-menu-close" class="assistant-native-icon" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </header>
+    <div class="assistant-native-menu-layout">
+      <nav id="assistant-native-account-categories" class="assistant-native-account-categories" aria-label="Account categories" hidden></nav>
+      <div id="assistant-native-menu-main" class="assistant-native-menu-main">
+        <h2 id="assistant-native-account-category-title" hidden></h2>
+        <p id="assistant-native-menu-status" class="assistant-native-menu-status" role="status" hidden></p>
+        <p id="assistant-native-account-empty" class="assistant-native-account-empty" hidden>Choose a category to view its settings.</p>
+        <div id="assistant-native-menu-items" class="assistant-native-menu-items" role="menu" aria-labelledby="assistant-native-menu-title"></div>
+      </div>
+    </div>
   </section>
 </body>
 </html>

@@ -7,6 +7,9 @@ export function localeForLanguage(language) {
     return normalizeLanguage(language) === "tr" ? "tr-TR" : "en-US";
 }
 const TR_UI = Object.freeze({
+    "Manage the settings available for your connected account.": "Bağlı hesabında kullanılabilen ayarları yönet.",
+    "Account categories": "Hesap kategorileri",
+    "Choose a category to view its settings.": "Ayarlarını görüntülemek için bir kategori seç.",
     "A prepared draft needs your review.": "Hazırlanan taslağı incelemen gerekiyor.",
     "The selected conversation is not ready for context.": "Seçili sohbet bağlam eklemeye hazır değil.",
     "The selected context would exceed the 12,000-character draft limit.": "Seçilen bağlam, taslak için 12.000 karakter sınırını aşacak.",
