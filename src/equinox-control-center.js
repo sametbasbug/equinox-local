@@ -1205,6 +1205,137 @@ async function openAssistantProjectMenu(id, anchor) {
     renderSidebarRowMenu();
     await invokeAssistantProjectMenu(assistantSidebarRowMenu, "open");
 }
+function canOpenAssistantProjectCreate() {
+    const current = assistantPresentationSnapshot, snapshot = current?.snapshot;
+    return !!window.equinoxShell?.assistantProjectCreate && !!current && current.tabId === assistantSelectedTab && assistantReadySnapshot(snapshot) && !!snapshot?.route && !!snapshot.token &&
+        snapshot.sidebar?.projectCreateAvailable === true && verifiedAssistantWorkspace(snapshot.sidebar.workspace).some(item => item.id === "new-project") && !snapshot.working &&
+        assistantPresentationEligible() && !assistantNativeAction && !assistantMenuState && !assistantProviderOpen && !assistantReconcileBusy && !assistantUncertain.has(current.tabId) &&
+        !assistantExternalDraftTabs.has(current.tabId) && !hasAssistantTabDraft(current.tabId) && !attachmentBlocksTab(current.tabId) && !projectOperationBlocked(current.tabId) &&
+        !assistantAuxiliaryBlocksTab(current.tabId) && !$("assistant-native-search").value.trim();
+}
+function verifiedProjectCreateEditor(editor) {
+    return editor && typeof editor.token === "string" && editor.token.length > 0 && editor.token.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(editor.token) &&
+        editor.label === "Project name" && editor.value === "" && editor.memory === "Default memory" && Number.isInteger(editor.maxLength) && editor.maxLength > 0 && editor.maxLength <= 200 ? editor : null;
+}
+function projectCreateTextValid(menu, text) {
+    return !!menu.createEditor && typeof text === "string" && text.length > 0 && text.length <= menu.createEditor.maxLength && text.trim() === text && !/[\u0000-\u001f\u007f]/u.test(text);
+}
+function verifiedCreatedProject(value, baseline) {
+    const route = /^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(value?.route ?? "");
+    return value && route && value.id === "project:" + route[1] && !baseline?.includes(value.id) ? value : null;
+}
+function createdProjectReviewRoute(menu, snapshot) {
+    const page = snapshot?.sidebar?.projectPage;
+    return !!menu.createExpected && !!snapshot?.route && snapshot.route !== menu.route && page?.title === menu.createExpected &&
+        !!verifiedCreatedProject({ id: page.id, route: snapshot.route }, menu.createBaselineIds);
+}
+async function invokeAssistantProjectCreate(menu, operation, text) {
+    const current = assistantPresentationSnapshot, bridge = window.equinoxShell;
+    const recoveryRoute = operation === "recover" && createdProjectReviewRoute(menu, current?.snapshot);
+    if (!bridge?.assistantProjectCreate || menu.projectCreate !== true || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab || current?.tabId !== menu.tabId ||
+        !assistantPresentationEligible() || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) ||
+        assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) || projectOperationBlocked(menu.tabId) || current.snapshot.route !== menu.route && !recoveryRoute)
+        return false;
+    if (operation === "open" && (menu.uncertain || menu.createEditor || !assistantReadySnapshot(current.snapshot) || current.snapshot.token !== menu.projectSnapshotToken ||
+        current.snapshot.sidebar?.projectCreateAvailable !== true || !verifiedAssistantWorkspace(current.snapshot.sidebar.workspace).some(item => item.id === "new-project") ||
+        current.snapshot.working || hasAssistantTabDraft(menu.tabId) || assistantExternalDraftTabs.has(menu.tabId)))
+        return false;
+    if (operation === "save" && (menu.uncertain || menu.createExpected !== undefined || !projectCreateTextValid(menu, text ?? "") || hasAssistantTabDraft(menu.tabId)))
+        return false;
+    if (operation === "cancel" && (menu.uncertain || !menu.createEditor || menu.createExpected !== undefined))
+        return false;
+    const token = operation === "open" ? menu.projectSnapshotToken : operation === "save" || operation === "cancel" ? menu.createEditor?.token : undefined;
+    if (operation !== "recover" && !token)
+        return false;
+    if (operation === "save")
+        menu.createExpected = text;
+    menu.busy = true;
+    menu.notice = "";
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    renderSidebarRowMenu();
+    renderAssistantPresentation();
+    let receipt = null;
+    try {
+        receipt = await bridge.assistantProjectCreate({ tabId: menu.tabId, route: menu.route, operation, ...(token ? { token } : {}), ...(operation === "save" && text !== undefined ? { text } : {}) });
+    }
+    catch { /* The exact name form may have submitted. Never repeat the create. */ }
+    if (assistantSidebarRowMenu !== menu)
+        return false;
+    menu.busy = false;
+    const editor = verifiedProjectCreateEditor(receipt?.editor), project = verifiedCreatedProject(receipt?.project, menu.createBaselineIds);
+    if (receipt?.outcome === "confirmed" && editor && !receipt.project && !receipt.menuClosed && (operation === "open" ||
+        operation === "recover" && editor.token !== menu.createEditor?.token && editor.token !== menu.projectSnapshotToken)) {
+        const preserved = menu.createEditor ? sidebarRenameInput().value : menu.createExpected ?? "";
+        // The adapter only returns a recovered editor when the genuine provider
+        // input is still blank and no submission was admitted. Keep the local
+        // name, but only a fresh explicit Create can ever insert or submit it.
+        menu.createEditor = editor;
+        menu.rename = true;
+        menu.uncertain = false;
+        menu.createReviewPolling = false;
+        delete menu.createExpected;
+        menu.notice = "";
+        sidebarRenameInput().value = preserved;
+        renderSidebarRowMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    if (receipt?.outcome === "confirmed" && receipt.menuClosed === true && receipt.pending !== true && !receipt.editor && operation !== "open") {
+        if (project && (operation === "save" || operation === "recover") && project.route !== menu.route) {
+            forgetSidebarRowMenu();
+            assistantNativeNotice = "Project created.";
+            closeCompactAssistantSidebar();
+            invalidateAssistantPresentation(false);
+            syncEmbeddedChatLayout();
+            return true;
+        }
+        if (!receipt.project && (operation === "cancel" || operation === "recover" && menu.createExpected === undefined)) {
+            forgetSidebarRowMenu();
+            invalidateAssistantPresentation(true);
+            syncEmbeddedChatLayout();
+            return true;
+        }
+        if (!receipt.project && operation === "recover" && menu.createExpected !== undefined) {
+            // Closed without a verified new project is not a confirmed creation.
+            // Retire only the closed provider form; never assert it was created.
+            forgetSidebarRowMenu();
+            assistantNativeNotice = "Project creation could not be verified. No request was repeated.";
+            invalidateAssistantPresentation(true);
+            syncEmbeddedChatLayout();
+            return true;
+        }
+    }
+    if (receipt?.outcome === "refused" && receipt.pending !== true && operation === "open") {
+        assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "New project could not be opened. Try again after the sidebar refreshes." };
+        forgetSidebarRowMenu();
+        invalidateAssistantPresentation(true);
+        return true;
+    }
+    if (receipt?.outcome === "refused" && receipt.pending === false && operation === "save") {
+        // No positive proof of a completed create; retain the typed name.
+        menu.notice = "Project creation could not be verified. No request was repeated.";
+    }
+    else
+        menu.notice = "The project creation form could not be verified. Recover it before continuing.";
+    menu.uncertain = true;
+    menu.createReviewPolling = menu.createExpected !== undefined;
+    renderSidebarRowMenu(true);
+    renderAssistantPresentation();
+    if (menu.createReviewPolling)
+        scheduleAssistantPresentation(0);
+    return false;
+}
+async function openAssistantProjectCreate(anchor) {
+    if (!canOpenAssistantProjectCreate())
+        return;
+    const current = assistantPresentationSnapshot, snapshot = current.snapshot;
+    const ids = snapshot.sidebar?.groups.flatMap(group => group.items.filter(item => item.kind === "project").map(item => item.id)) ?? [];
+    assistantSidebarRowRefusal = null;
+    assistantSidebarRowMenu = { tabId: current.tabId, route: snapshot.route, id: "project:create", title: localizeUiText("New project"), anchor, busy: false, uncertain: false, notice: "", projectCreate: true, projectSnapshotToken: snapshot.token, createBaselineIds: [...new Set(ids)] };
+    renderSidebarRowMenu();
+    await invokeAssistantProjectCreate(assistantSidebarRowMenu, "open");
+}
 function currentProjectSourceOwner(id) {
     const current = assistantPresentationSnapshot, snapshot = current?.snapshot, page = verifiedProjectPage(snapshot);
     return current?.tabId === assistantSelectedTab && page?.id === id && page.sourceCatalogue?.menuAvailable === true &&
@@ -1377,7 +1508,7 @@ function closeOrRecoverSidebarMenu(menu) {
         renderSidebarRowMenu(true);
         return;
     }
-    return menu.projectSources ? menu.sourceUpload && !menu.uncertain ? Promise.resolve(false) : invokeAssistantProjectSources(menu, menu.uncertain ? "recover" : "close") : menu.project ? invokeAssistantProjectMenu(menu, menu.uncertain ? "recover" : menu.projectEditor ? "rename-cancel" : "close") : invokeSidebarRowMenu(menu, menu.uncertain ? "recover" : "close");
+    return menu.projectCreate ? invokeAssistantProjectCreate(menu, menu.uncertain ? "recover" : "cancel") : menu.projectSources ? menu.sourceUpload && !menu.uncertain ? Promise.resolve(false) : invokeAssistantProjectSources(menu, menu.uncertain ? "recover" : "close") : menu.project ? invokeAssistantProjectMenu(menu, menu.uncertain ? "recover" : menu.projectEditor ? "rename-cancel" : "close") : invokeSidebarRowMenu(menu, menu.uncertain ? "recover" : "close");
 }
 function verifiedSidebarRowMenu(value) {
     const allowed = ["pin", "unpin", "rename", "archive", "share", "copy-link", "lock", "move-project", "delete"];
@@ -1419,7 +1550,7 @@ function renderSidebarRowMenu(focus = false) {
     setText("assistant-native-sidebar-menu-status", menu.busy ? (menu.sourceOperation === "choose-files" ? "Choosing project files…" : menu.sourceOperation === "upload-files" ? "Uploading project files…" : menu.sourceOperation === "cancel-files" ? "Cancelling selected files…" : "Loading options…") : menu.notice);
     const operationLocked = menu.busy || !!assistantNativeAction || !!assistantMenuState || assistantProviderOpen || projectOperationBlocked(menu.tabId) || transcriptBlocksTab(menu.tabId);
     const close = $("assistant-native-sidebar-menu-close"), submenu = menu.menu?.projectTargets !== undefined;
-    close.hidden = !!menu.sourceUpload && !menu.uncertain;
+    close.hidden = (!!menu.sourceUpload || !!menu.createEditor) && !menu.uncertain;
     close.disabled = operationLocked;
     close.textContent = menu.uncertain ? "↻" : submenu ? "‹" : "×";
     close.title = localizeUiText(menu.uncertain ? "Recover menu" : submenu ? "Back to conversation actions" : "Close");
@@ -1428,15 +1559,20 @@ function renderSidebarRowMenu(focus = false) {
     $("assistant-native-sidebar-menu-recover").disabled = operationLocked;
     rename.hidden = !menu.rename;
     rows.hidden = !!menu.rename;
-    setText("assistant-native-sidebar-rename-label", menu.project ? "Project name" : "Rename conversation");
+    setText("assistant-native-sidebar-rename-label", menu.project || menu.projectCreate ? "Project name" : "Rename conversation");
     const renameInput = sidebarRenameInput();
-    renameInput.maxLength = menu.projectEditor?.maxLength ?? 200;
-    renameInput.disabled = !menu.projectEditor && (operationLocked || menu.uncertain);
-    renameInput.readOnly = !!menu.projectEditor && (operationLocked || menu.uncertain);
-    $("assistant-native-sidebar-rename-save").disabled = operationLocked || menu.uncertain || (menu.project ? !projectRenameTextValid(menu, renameInput.value) : !renameInput.value.trim() || renameInput.value === menu.title || renameInput.value.length > 200);
-    $("assistant-native-sidebar-rename-cancel").disabled = operationLocked || !!menu.projectEditor && menu.uncertain;
+    renameInput.maxLength = menu.createEditor?.maxLength ?? menu.projectEditor?.maxLength ?? 200;
+    const memory = $("assistant-native-project-create-memory");
+    memory.hidden = !menu.createEditor;
+    if (menu.createEditor)
+        setText("assistant-native-project-create-memory", "Default memory");
+    $("assistant-native-sidebar-rename-save").textContent = localizeUiText(menu.projectCreate ? "Create project" : "Save");
+    renameInput.disabled = !menu.projectEditor && !menu.createEditor && (operationLocked || menu.uncertain);
+    renameInput.readOnly = (!!menu.projectEditor || !!menu.createEditor) && (operationLocked || menu.uncertain);
+    $("assistant-native-sidebar-rename-save").disabled = operationLocked || menu.uncertain || (menu.projectCreate ? !projectCreateTextValid(menu, renameInput.value) || menu.createExpected !== undefined : menu.project ? !projectRenameTextValid(menu, renameInput.value) : !renameInput.value.trim() || renameInput.value === menu.title || renameInput.value.length > 200);
+    $("assistant-native-sidebar-rename-cancel").disabled = operationLocked || (!!menu.projectEditor || !!menu.createEditor) && menu.uncertain;
     const options = [];
-    rows.setAttribute("aria-label", localizeUiText(menu.projectSources ? "Add source" : menu.project ? "Project actions" : "Conversation actions"));
+    rows.setAttribute("aria-label", localizeUiText(menu.projectCreate ? "New project" : menu.projectSources ? "Add source" : menu.project ? "Project actions" : "Conversation actions"));
     if (menu.project) {
         for (const item of menu.projectMenu?.items ?? []) {
             const button = document.createElement("button");
@@ -1654,7 +1790,7 @@ function forgetSidebarRowMenu(restoreFocus = true) {
 }
 async function invokeSidebarRowMenu(menu, operation, action, text, projectId) {
     const bridge = window.equinoxShell;
-    if (!bridge?.assistantSidebarAction || menu.project || menu.projectSources || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab || !assistantPresentationEligible() ||
+    if (!bridge?.assistantSidebarAction || menu.project || menu.projectSources || menu.projectCreate || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab || !assistantPresentationEligible() ||
         assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || transcriptBlocksTab(menu.tabId) || assistantUncertain.has(menu.tabId) || attachmentBlocksTab(menu.tabId) ||
         projectOperationBlocked(menu.tabId) || assistantPresentationSnapshot?.snapshot.route !== menu.route)
         return false;
@@ -1909,13 +2045,28 @@ function renderAssistantSidebar(snapshot) {
             row.className = "assistant-native-workspace-entry";
             const label = document.createElement("span"), status = document.createElement("small");
             row.append(assistantIcon(assistantWorkspaceIcons[item.id]), label, status);
+            row.addEventListener("click", event => { if (event.isTrusted && row.dataset.workspaceId === "new-project" && !row.disabled)
+                void openAssistantProjectCreate(row); });
         }
         row.classList.toggle("is-project-create", inProject);
+        row.dataset.workspaceId = item.id;
         row.querySelector("span").textContent = localizeUiText(item.label);
-        row.querySelector("small").textContent = localizeUiText("Unavailable");
-        row.title = localizeUiText(item.label) + " · " + localizeUiText("Unavailable in Assistant");
+        const supported = item.id === "new-project" && snapshot?.sidebar?.projectCreateAvailable === true && !!window.equinoxShell?.assistantProjectCreate;
+        const status = row.querySelector("small");
+        status.hidden = supported;
+        status.textContent = localizeUiText("Unavailable");
+        const createReady = supported && canOpenAssistantProjectCreate();
+        row.title = localizeUiText(item.label) + (supported ? (createReady ? "" : " · " + localizeUiText(hasAssistantTabDraft(assistantSelectedTab ?? "") ? "Finish your draft before creating a project." : "Finish the active Assistant interaction first.")) : " · " + localizeUiText("Unavailable in Assistant"));
         row.setAttribute("aria-label", row.title);
-        row.disabled = true;
+        row.disabled = !createReady;
+        if (supported) {
+            row.setAttribute("aria-haspopup", "dialog");
+            row.setAttribute("aria-expanded", String(assistantSidebarRowMenu?.projectCreate === true));
+        }
+        else {
+            row.removeAttribute("aria-haspopup");
+            row.removeAttribute("aria-expanded");
+        }
         if (item.kind === "toggle" && item.selected !== undefined)
             row.setAttribute("aria-pressed", String(item.selected));
         else
@@ -4625,7 +4776,7 @@ function deferInitialProviderPane(result) {
 }
 function sidebarMenuBlocksPresentationPoll() {
     const menu = assistantSidebarRowMenu;
-    return !!menu && !(menu.project === true && menu.uncertain && !menu.busy && menu.projectReviewPolling === true && !!menu.projectReview);
+    return !!menu && !(menu.uncertain && !menu.busy && (menu.project === true && menu.projectReviewPolling === true && !!menu.projectReview || menu.projectCreate === true && menu.createReviewPolling === true && menu.createExpected !== undefined));
 }
 function projectMenuReviewPositive(menu, result) {
     const snap = result.snapshot, review = menu.projectReview;
@@ -4676,6 +4827,36 @@ async function pollAssistantPresentation() {
         assistantSelectedTab = result.tabId;
         if (restoreAssistantTranscriptAction(result)) {
             assistantPresentationSnapshot = result;
+            renderAssistantPresentation();
+            return;
+        }
+        const creating = assistantSidebarRowMenu?.projectCreate === true && assistantSidebarRowMenu.createReviewPolling ? assistantSidebarRowMenu : null;
+        const observedCreate = result.snapshot.projectCreate;
+        if (creating) {
+            if (observedCreate && observedCreate.route === creating.route && creating.tabId === result.tabId) {
+                creating.createReviewPolling = false;
+                assistantPresentationSnapshot = result;
+                renderSidebarRowMenu(true);
+                renderAssistantPresentation();
+                return;
+            }
+            // Do not assert creation via a visible title alone. Keep the local name
+            // and enable explicit observational terminal recovery on the exact new
+            // candidate route; only its backend receipt establishes creation.
+            assistantPresentationSnapshot = result;
+            if (assistantDisplaySnapshot?.snapshot.route && result.snapshot.route && assistantDisplaySnapshot.snapshot.route !== result.snapshot.route)
+                assistantDisplaySnapshot = null;
+            creating.notice = createdProjectReviewRoute(creating, result.snapshot) ? "A new project is visible. Recover the verified creation result." : "Project creation could not be verified. No request was repeated.";
+            renderSidebarRowMenu();
+            renderAssistantPresentation();
+            delay = 700;
+            return;
+        }
+        if (observedCreate && observedCreate.route === result.snapshot.route) {
+            const anchor = document.querySelector('[data-workspace-id="new-project"]') ?? $("assistant-native-sidebar");
+            assistantPresentationSnapshot = result;
+            assistantSidebarRowMenu = { tabId: result.tabId, route: observedCreate.route, id: "project:create", title: localizeUiText("New project"), anchor, busy: false, uncertain: true, notice: "Recover the project creation form before continuing.", projectCreate: true };
+            renderSidebarRowMenu(true);
             renderAssistantPresentation();
             return;
         }
@@ -5147,28 +5328,32 @@ function bindAssistantPresentation() {
     sidebarRenameInput().addEventListener("input", () => { if (assistantSidebarRowMenu)
         renderSidebarRowMenu(); });
     $("assistant-native-sidebar-rename-save").addEventListener("click", event => { const menu = assistantSidebarRowMenu; if (event.isTrusted && menu?.rename && !menu.uncertain) {
-        if (menu.projectEditor)
+        if (menu.createEditor)
+            void invokeAssistantProjectCreate(menu, "save", sidebarRenameInput().value);
+        else if (menu.projectEditor)
             void invokeAssistantProjectMenu(menu, "rename-save", undefined, sidebarRenameInput().value);
-        else if (!menu.project)
+        else if (!menu.project && !menu.projectCreate)
             void invokeSidebarRowMenu(menu, "act", "rename", sidebarRenameInput().value);
     } });
     $("assistant-native-sidebar-rename-cancel").addEventListener("click", event => { const menu = assistantSidebarRowMenu; if (event.isTrusted && menu && !menu.busy && !menu.uncertain) {
-        if (menu.projectEditor)
+        if (menu.createEditor)
+            void invokeAssistantProjectCreate(menu, "cancel");
+        else if (menu.projectEditor)
             void invokeAssistantProjectMenu(menu, "rename-cancel");
-        else if (!menu.project) {
+        else if (!menu.project && !menu.projectCreate) {
             menu.rename = false;
             renderSidebarRowMenu(true);
         }
     } });
     $("assistant-native-sidebar-menu").addEventListener("keydown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || event.isComposing || event.key !== "Escape" || !menu || menu.busy)
-        return; event.preventDefault(); event.stopPropagation(); if (menu.sourceUpload && !menu.uncertain)
-        return; if (menu.rename && !menu.uncertain && !menu.project) {
+        return; event.preventDefault(); event.stopPropagation(); if (menu.sourceUpload && !menu.uncertain || menu.createEditor && !menu.uncertain)
+        return; if (menu.rename && !menu.uncertain && !menu.project && !menu.projectCreate) {
         menu.rename = false;
         renderSidebarRowMenu(true);
     }
     else
         void closeOrRecoverSidebarMenu(menu); });
-    document.addEventListener("pointerdown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || !menu || menu.busy || menu.uncertain || menu.sourceUpload || !(event.target instanceof Element) || event.target.closest("#assistant-native-sidebar-menu") || event.target.closest(".assistant-native-row-overflow") || event.target.closest("#assistant-native-project-home-overflow") || event.target.closest("#assistant-native-project-add-source"))
+    document.addEventListener("pointerdown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || !menu || menu.busy || menu.uncertain || menu.sourceUpload || menu.projectCreate || !(event.target instanceof Element) || event.target.closest("#assistant-native-sidebar-menu") || event.target.closest(".assistant-native-row-overflow") || event.target.closest("#assistant-native-project-home-overflow") || event.target.closest("#assistant-native-project-add-source"))
         return; void closeOrRecoverSidebarMenu(menu); });
     window.addEventListener("resize", placeSidebarRowMenu);
     $("assistant-native-account-text-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.editor) {
@@ -5404,7 +5589,7 @@ function bindAssistantTabs() {
         }
         if (assistantSidebarRowMenu) {
             if (action === "close" && id === assistantSidebarRowMenu.tabId && assistantSidebarRowMenu.uncertain) {
-                if (!window.confirm(localizeUiText(assistantSidebarRowMenu.projectSources && (assistantSidebarRowMenu.sourceUpload || assistantSidebarRowMenu.sourceUploadAttempted) ? "Close this tab with unverified project source files? Files may already have been uploaded." : "Close this tab with an unverified conversation action?")))
+                if (!window.confirm(localizeUiText(assistantSidebarRowMenu.projectCreate ? "Close this tab with unverified project creation? A project may already have been created." : assistantSidebarRowMenu.projectSources && (assistantSidebarRowMenu.sourceUpload || assistantSidebarRowMenu.sourceUploadAttempted) ? "Close this tab with unverified project source files? Files may already have been uploaded." : "Close this tab with an unverified conversation action?")))
                     return;
                 forgetSidebarRowMenu(false);
             }

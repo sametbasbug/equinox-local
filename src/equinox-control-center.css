@@ -1892,3 +1892,5 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-workspace-modes button svg { flex:none;width:14px;height:14px; }
 .assistant-native-workspace-modes button span { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .assistant-native-workspace-modes button[aria-pressed="true"] { background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 3px color-mix(in srgb,var(--text) 9%,transparent); }
+.assistant-native-workspace-entry.is-project-create:not(:disabled) { color:var(--text);font-weight:600; }
+.assistant-native-workspace-entry.is-project-create:not(:disabled):hover { background:var(--workspace-hover); }
