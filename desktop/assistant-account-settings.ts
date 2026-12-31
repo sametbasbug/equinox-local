@@ -162,6 +162,16 @@ function pageSettings(input:PageInput):PageResult {
     if(input.operation!=="choose"||input.id!=="plugin-back"||!state.last||state.last.fingerprint!==input.fingerprint||state.last.route!==route||fingerprint!==input.fingerprint)return refuse("plugin-detail-menu-stale");
     delete state.last;location.assign(target.catalogRoute);return{status:"dispatched",action:"plugin-back",destination:target.catalogRoute};
   }
+  // Both observed provider dialogs use one ordinary, action-less React
+  // form on the exact settings route. Admit no explicit target, method,
+  // encoding, validation override, cross-route form or submit override.
+  const exactSettingsDialogForm=(form:HTMLFormElement,expected:string)=>{
+    if(["action","method","target","enctype","name","novalidate"].some(attr=>form.hasAttribute(attr))||form.noValidate||
+      form.method!=="get"||form.target||form.enctype!=="application/x-www-form-urlencoded"||
+      document.querySelector('base[target]:not([target="_self"])')||form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))return false;
+    try{const u=new URL(form.action);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&u.origin+u.pathname.replace(/\/$/u,"")===expected;}
+    catch{return false;}
+  };
   // A distinct route-bound human draft. The trigger has no aria-controls,
   // so require prior zero popups plus the exact now-visible provider dialog,
   // title, unique native file control and associated form before admission.
@@ -187,9 +197,7 @@ function pageSettings(input:PageInput):PageResult {
     if(forms.length!==1||!(form instanceof HTMLFormElement)||files.length!==1||!(file instanceof HTMLInputElement)||file.form!==form||!form.contains(file)||
       form.querySelectorAll("input").length!==1||!file.id||document.querySelectorAll('#'+CSS.escape(file.id)).length!==1||file.accept!=="image/png,image/webp"||file.multiple||
       !visible(file)||petDisabled(file)||file.files===null||file.files.length>1||file.hasAttribute("webkitdirectory")||file.hasAttribute("capture")||
-      form.target&&form.target!=="_self"||document.querySelector('base[target]:not([target="_self"])'))return null;
-    try{const target=new URL(form.action);if(target.origin!=="https://chatgpt.com"||target.username||target.password||target.hash||target.search||target.pathname.replace(/\/$/u,"")!=="/settings/pets"||!["get","post"].includes(form.method))return null;}catch{return null;}
-    if(form.querySelector('button[formaction],button[formtarget],button[formmethod],button[formenctype],[formnovalidate]'))return null;
+       !exactSettingsDialogForm(form,petRoute))return null;
     const labels=Array.from(file.labels??[]),associated=labels[0],parent=file.parentElement;
     if(labels.length!==1||!associated||associated.control!==file||associated.htmlFor!==file.id||!visible(associated)||display(associated)!=="Sprite sheet"||
       !parent||parent.tagName!=="DIV"||Array.from(parent.children).map(n=>n.tagName.toLowerCase()).join(",")!=="label,input,p"||parent.children[0]!==associated||parent.children[1]!==file||
@@ -199,7 +207,7 @@ function pageSettings(input:PageInput):PageResult {
       if(!names.includes(label(node))||(display(node)&&!names.includes(display(node))&&!(kind==="close"&&["×","✕"].includes(display(node)))))return false;
       if(node.getAttribute("aria-label")!==null&&!names.includes(node.getAttribute("aria-label")!)||node.getAttribute("title")!==null&&!names.includes(node.getAttribute("title")!)||node.hasAttribute("aria-labelledby")||node.hasAttribute("aria-haspopup")||node.hasAttribute("form")||node.hasAttribute("formaction")||node.hasAttribute("formtarget")||node.hasAttribute("formmethod")||node.hasAttribute("formenctype")||
         node.closest("a,[role=link],summary,[role=button]")||node.querySelector("button,a,input,select,textarea,[role=button]"))return false;
-      return kind==="submit"?node.form===form&&node.type==="submit":node.type==="button"&&(node.form===form||node.form===null);
+      return kind==="submit"?node.form===form&&node.type==="submit":node.type==="button"&&(kind==="cancel"?node.form===form:node.form===null&&!form.contains(node));
     });
     const cancel=action(["Cancel","İptal"],"cancel"),submit=action(["Upload","Yükle"],"submit"),close=action(["Close dialog","İletişim kutusunu kapat","Close","Kapat"],"close");
     if(buttons.length!==3||cancel.length!==1||submit.length!==1||close.length!==1||
@@ -845,22 +853,25 @@ function pageSettings(input:PageInput):PageResult {
     const headingNode=headings[0];if(headings.length!==1||!headingNode||!popup.contains(headingNode)||!headingNode.matches('h2,[role="heading"][aria-level="2"]')||
       !visible(headingNode)||!["Voice","Ses"].includes(display(headingNode)))return null;
     voiceDialogDiagnostic="voice-dialog-header-proven";
+    const forms=popup.querySelectorAll("form"),form=forms[0];
+    if(forms.length!==1||!(form instanceof HTMLFormElement)||!exactSettingsDialogForm(form,route)||session.form&&session.form!==form)return null;
+    voiceDialogDiagnostic="voice-dialog-form-proven";
     const inputs=Array.from(popup.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
-    const groups=Array.from(popup.querySelectorAll<HTMLElement>('fieldset,[role="radiogroup"]')).filter(g=>visible(g)&&inputs.every(n=>g.contains(n)));
+    const groups=Array.from(form.querySelectorAll<HTMLFieldSetElement>("fieldset")).filter(g=>visible(g)&&!g.hasAttribute("role")&&inputs.every(n=>g.contains(n)));
     const group=groups.length===1?groups[0]:null;
     const sameName=inputs[0]?.name;
     if(inputs.length!==42||popup.querySelectorAll('input').length!==42||!group||!sameName||
-      inputs.filter(n=>n.checked).length!==1||inputs.some(n=>n.name!==sameName)||Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter(n=>n.name===sameName).length!==42)return null;
+      inputs.filter(n=>n.checked).length!==1||inputs.some(n=>n.name!==sameName||n.form!==form||!form.contains(n))||Array.from(document.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter(n=>n.name===sameName).length!==42)return null;
     voiceDialogDiagnostic="voice-dialog-group-proven";
-    const actionFence='button,a,area,[href],[target],form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="switch"],[role="combobox"],[contenteditable]';
+    const actionFence='button,a,area,[href],[target],summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="switch"],[role="combobox"],[contenteditable]';
     const options:Array<{radio:HTMLInputElement;label:HTMLLabelElement;span:HTMLElement;name:string;selected:boolean;disabled:boolean}>=[];
     for(const radio of inputs){
       const parent=radio.parentElement,labels=Array.from(radio.labels??[]),associated=labels[0];
-      if(!radio.id||document.querySelectorAll('#'+CSS.escape(radio.id)).length!==1||radio.form||radio.closest('form,[inert]')||
-        !parent||parent.tagName!=="DIV"||parent.children.length!==4||
+      if(!radio.id||document.querySelectorAll('#'+CSS.escape(radio.id)).length!==1||radio.form!==form||radio.closest('[inert]')||!visible(radio)||
+        !parent||parent.tagName!=="DIV"||parent.hasAttribute("role")||parent.hasAttribute("tabindex")||parent.children.length!==4||
         Array.from(parent.children).map(n=>n.tagName.toLowerCase()).join(",")!=="label,input,svg,span"||
         labels.length!==1||!associated||associated!==parent.children[0]||associated.control!==radio||associated.htmlFor!==radio.id||
-        associated.hasAttribute("role")||associated.hasAttribute("tabindex")||associated.hasAttribute("aria-label")||associated.hasAttribute("aria-labelledby")||
+        !visible(associated)||associated.hasAttribute("role")||associated.hasAttribute("tabindex")||associated.hasAttribute("aria-label")||associated.hasAttribute("aria-labelledby")||
         normalize(associated.innerText||"")||associated.querySelector(actionFence+",input,select,textarea")||parent.closest(actionFence)||parent.querySelector(actionFence)||Array.from(parent.querySelectorAll("[tabindex]")).some(n=>n!==radio))return null;
       const span=parent.children[3],raw=radio.getAttribute("aria-label")||"",name=bounded(raw);
       if(!(span instanceof HTMLElement)||!visible(span)||!safeChoice(name)||name!==normalize(raw)||display(span)!==name||
@@ -871,9 +882,12 @@ function pageSettings(input:PageInput):PageResult {
     const selected=options.find(n=>n.selected)!;
     voiceDialogDiagnostic="voice-dialog-options-proven";
     const buttons=shown(popup,'button').filter(n=>n instanceof HTMLButtonElement) as HTMLButtonElement[];
-    const exactButton=(names:string[],icon=false)=>buttons.filter(b=>{
-      if(b.type!=="button"||b.form||!localAction(b)||!names.includes(label(b))||b.hasAttribute("aria-haspopup")||
-        display(b)&&!names.includes(display(b))&&!(icon&&["×","✕"].includes(display(b))))return false;
+    const exactButton=(names:string[],kind:"done"|"cancel"|"close")=>buttons.filter(b=>{
+      if(kind==="done"?b.type!=="submit"||b.form!==form:kind==="cancel"?b.type!=="button"||b.form!==form:b.type!=="button"||b.form!==null||form.contains(b))return false;
+      if(!names.includes(label(b))||b.hasAttribute("aria-haspopup")||
+        display(b)&&!names.includes(display(b))&&!(kind==="close"&&["×","✕"].includes(display(b)))||
+        b.matches('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')||
+        b.parentElement?.closest(actionFence)||b.querySelector(actionFence+",input,select,textarea"))return false;
       for(const attr of ["title","aria-label"]){const value=b.getAttribute(attr);if(value!==null&&!names.includes(value))return false;}
       const linked=b.getAttribute("aria-labelledby");if(linked!==null){
         if(!linked||/\s/u.test(linked))return false;
@@ -881,12 +895,12 @@ function pageSettings(input:PageInput):PageResult {
       }
       return true;
     });
-    const done=exactButton(["Done","Bitti"]),cancel=exactButton(["Cancel","İptal"]),close=exactButton(["Close","Kapat"],true);
+    const done=exactButton(["Done","Bitti"],"done"),cancel=exactButton(["Cancel","İptal"],"cancel"),close=exactButton(["Close","Kapat"],"close");
     const audio=popup.querySelectorAll("audio");
     if(buttons.length!==3||done.length!==1||cancel.length!==1||close.length!==1||audio.length!==1||audio[0]!.autoplay)return null;
     if(!session.opened){
       if(!audio[0]!.paused||selected.name!==session.baseline)return null;
-      session.opened=true;session.dialog=popup;
+      session.opened=true;session.dialog=popup;session.form=form;
     }
     // A selected value changed by unrelated provider state cannot become
     // an implicitly authorized Done action. Only our explicit option click

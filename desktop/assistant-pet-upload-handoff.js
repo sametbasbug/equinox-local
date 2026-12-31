@@ -60,6 +60,18 @@ function ownerProof(token, capture) {
     if (forms.length !== 1 || !(form instanceof HTMLFormElement) || files.length !== 1 || !(file instanceof HTMLInputElement) || file.form !== form || !form.contains(file) ||
         file.accept !== "image/png,image/webp" || file.multiple || file.matches(":disabled") || !visible(file) || file.files?.length !== 0 || !file.id || document.querySelectorAll('#' + CSS.escape(file.id)).length !== 1)
         return false;
+    if (["action", "method", "target", "enctype", "name", "novalidate"].some(attr => form.hasAttribute(attr)) || form.noValidate ||
+        form.method !== "get" || form.target || form.enctype !== "application/x-www-form-urlencoded" ||
+        document.querySelector('base[target]:not([target="_self"])') || form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]'))
+        return false;
+    try {
+        const action = new URL(form.action);
+        if (action.origin !== "https://chatgpt.com" || action.username || action.password || action.search || action.hash || action.pathname.replace(/\/$/u, "") !== "/settings/pets")
+            return false;
+    }
+    catch {
+        return false;
+    }
     const labels = Array.from(file.labels ?? []);
     if (labels.length !== 1 || labels[0].control !== file || !form.contains(labels[0]) || !visible(labels[0]) || labels[0].innerText.trim() !== "Sprite sheet")
         return false;
