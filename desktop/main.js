@@ -1491,9 +1491,11 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         const project = snapshot.sidebar.groups.flatMap(group => group.items).find(item => item.kind === "project" && item.id === projectReview.id);
         const group = snapshot.sidebar.groups.find(row => "group:" + row.id === projectReview.id);
         const selectedProjectTab = snapshot.sidebar.projectPage?.tabs?.find(row => row.id === projectReview.id && row.selected && row.label === projectReview.title);
-        const proved = projectReview.operation === "select" ? snapshot.route === projectReview.route && Boolean(selectedProjectTab) : projectReview.operation === "open" ? snapshot.sidebar.projectPage?.id === projectReview.id &&
-            snapshot.sidebar.projectPage.title === projectReview.title && /^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(snapshot.route) :
-            snapshot.route === projectReview.route && (group ? group.actionable !== false && group.label === projectReview.title && group.expanded === (projectReview.operation === "expand") : project?.kind === "project" && project.actionable !== false && project.title === projectReview.title && project.expanded === (projectReview.operation === "expand"));
+        const proved = projectReview.operation === "rename" ? project?.kind === "project" && project.title === projectReview.title :
+            projectReview.operation === "pin" || projectReview.operation === "unpin" ? snapshot.route === projectReview.route && snapshot.sidebar.groups.some(g => g.kind === (projectReview.operation === "pin" ? "pinned" : "projects") && g.items.some(item => item.kind === "project" && item.id === projectReview.id && item.title === projectReview.title)) :
+                projectReview.operation === "select" ? snapshot.route === projectReview.route && Boolean(selectedProjectTab) : projectReview.operation === "open" ? snapshot.sidebar.projectPage?.id === projectReview.id &&
+                    snapshot.sidebar.projectPage.title === projectReview.title && /^https:\/\/chatgpt\.com\/g\/g-p-[a-f0-9]{32}(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.test(snapshot.route) :
+                    snapshot.route === projectReview.route && (group ? group.actionable !== false && group.label === projectReview.title && group.expanded === (projectReview.operation === "expand") : project?.kind === "project" && project.actionable !== false && project.title === projectReview.title && project.expanded === (projectReview.operation === "expand"));
         if (proved) {
             delete tab.sidebarProjectReview;
             tab.actionUncertain = false;
@@ -1632,12 +1634,13 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
     const refuse = (reason) => ({ outcome: "refused", reason });
     if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value))
         return refuse("project-menu-unavailable");
-    const input = value, { tabId, route, id: projectId, operation, token, action } = input;
+    const input = value, { tabId, route, id: projectId, operation, token, action, text } = input;
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const bounded = (v) => typeof v === "string" && v.length > 0 && v.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(v);
-    const shape = operation === "open" || operation === "close" ? Object.keys(input).length === 5 && bounded(token) && action === undefined :
-        operation === "act" ? Object.keys(input).length === 6 && bounded(token) && action === "home" :
-            operation === "recover" ? Object.keys(input).length === 4 && token === undefined && action === undefined : false;
+    const shape = operation === "open" || operation === "close" || operation === "rename-cancel" ? Object.keys(input).length === 5 && bounded(token) && action === undefined && text === undefined :
+        operation === "act" ? Object.keys(input).length === 6 && bounded(token) && ["home", "rename", "pin", "unpin"].includes(String(action)) && text === undefined :
+            operation === "rename-save" ? Object.keys(input).length === 6 && bounded(token) && action === undefined && typeof text === "string" && text.length > 0 && text.length <= 200 && text.trim() === text && !/[\u0000-\u001f\u007f]/u.test(text) :
+                operation === "recover" ? Object.keys(input).length === 4 && token === undefined && action === undefined && text === undefined : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
         !tab.worker && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
@@ -1649,7 +1652,7 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
     if (operation === "open" && (tab.actionUncertain || tab.providerDraftPresent || tab.nativeDraftPresent || tab.working || tab.readyEvidence?.route !== route ||
         tab.readyEvidence.token !== token || tab.readyEvidence.working || project?.projectMenuOwner !== true || view.assistantProvider.hasNativeMenu()) ||
         operation !== "open" && (!before || before.id !== projectId || before.route !== route) ||
-        operation === "act" && (tab.actionUncertain || tab.providerDraftPresent || tab.nativeDraftPresent))
+        (operation === "act" || operation === "rename-save") && (tab.actionUncertain || tab.providerDraftPresent || tab.nativeDraftPresent))
         return refuse("project-menu-stale");
     assistantHumanActionId = id;
     try {
@@ -1659,14 +1662,18 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
             delete tab.readyEvidence;
             delete tab.actionReview;
             delete tab.terminalReview;
-            const result = await view.assistantProvider.sidebarProjectMenu(route, projectId, operation, typeof token === "string" ? token : undefined, typeof action === "string" ? action : undefined, compatible)
+            const result = await view.assistantProvider.sidebarProjectMenu(route, projectId, operation, typeof token === "string" ? token : undefined, typeof action === "string" ? action : undefined, compatible, typeof text === "string" ? text : undefined)
                 .catch(() => ({ outcome: "uncertain", reason: "project-menu-unconfirmed", pending: view.assistantProvider.hasProjectMenu() }));
             // An uncertain actual navigation may have invalidated the old menu
             // document. Do not silently admit another action in that case.
-            if (assistantTabs.get(id) === tab && operation === "act" && result.outcome === "uncertain" && !view.assistantProvider.hasProjectMenu()) {
+            if (assistantTabs.get(id) === tab && (operation === "act" || operation === "rename-save") && result.outcome === "uncertain" && !view.assistantProvider.hasProjectMenu()) {
                 tab.actionUncertain = true;
-                if (before?.title)
+                if (operation === "rename-save" && typeof text === "string")
+                    tab.sidebarProjectReview = { id: projectId, title: text, route, operation: "rename" };
+                else if (before?.title && action === "home")
                     tab.sidebarProjectReview = { id: projectId, title: before.title, route, operation: "open" };
+                else if (before?.title && (action === "pin" || action === "unpin"))
+                    tab.sidebarProjectReview = { id: projectId, title: before.title, route, operation: action };
             }
             return result;
         }, refuse("composer_busy"));
