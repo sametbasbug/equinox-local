@@ -84,10 +84,10 @@ function pageSettings(input) {
         const appHeads = heads.filter(n => n.matches("h1") && display(n) === target.label && Boolean(n.closest("header")));
         const outerHeads = heads.filter(n => ["Plugins", "Eklentiler"].includes(display(n)));
         if (heads.length !== 2 || appHeads.length !== 1 || outerHeads.length !== 1 || appHeads[0] === outerHeads[0])
-            return waiting("plugin-detail-heading-unverified");
+            return waiting(`plugin-detail-heading-unverified-${Math.min(heads.length, 99)}-${Math.min(appHeads.length, 99)}-${Math.min(outerHeads.length, 99)}`);
         const head = appHeads[0], header = head.closest("header"), detail = header?.parentElement, main = head.closest("main,[role=main]");
         if (!(main instanceof HTMLElement) || !(detail instanceof HTMLDivElement) || !header || header.parentElement !== detail || !main.contains(detail) || !main.contains(outerHeads[0]) || !visible(main) || !visible(detail) || detail.closest('nav,[role="navigation"],aside'))
-            return waiting("plugin-detail-content-unverified");
+            return waiting(`plugin-detail-content-unverified-${Number(main instanceof HTMLElement)}-${Number(detail instanceof HTMLDivElement)}-${Number(Boolean(main && detail && main.contains(detail)))}-${Number(Boolean(main && outerHeads[0] && main.contains(outerHeads[0])))}-${Number(Boolean(detail && visible(detail)))}`);
         const rows = [{ node: null, action: "plugin-back", item: { id: "plugin-back", label: "Back to connected apps", kind: "submenu" } }];
         // The actual detail page has a dedicated Skills section: first DIV
         // section title, second DIV grid of rows. Each row has exactly a title
@@ -120,26 +120,37 @@ function pageSettings(input) {
                         counts.ambiguous++;
                         continue;
                     }
+                    // Same detached-layout rule as verified catalog names: exact
+                    // title DIV under the actual tool row, positive own innerText,
+                    // bounded matching raw text, no hidden/foreign text.
                     const walker = document.createTreeWalker(titleNode, NodeFilter.SHOW_TEXT), parts = [];
-                    let scanned = 0;
-                    for (let text = walker.nextNode(); text && scanned < 20; text = walker.nextNode(), scanned++) {
+                    let scanned = 0, clean = true;
+                    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+                        if (++scanned > 40) {
+                            clean = false;
+                            break;
+                        }
                         const parent = text.parentElement, raw = text.nodeValue || "";
-                        if (!parent || !visible(parent) || !normalize(raw))
+                        if (!parent || !normalize(raw))
                             continue;
-                        let opaque = true;
-                        for (let ancestor = parent; ancestor; ancestor = ancestor.parentElement) {
+                        if (parent.closest('script,style,template,textarea,[contenteditable],[hidden],[inert],[aria-hidden="true"]')) {
+                            clean = false;
+                            break;
+                        }
+                        for (let ancestor = parent; ancestor && action.contains(ancestor); ancestor = ancestor.parentElement) {
                             const style = getComputedStyle(ancestor);
-                            if (Number(style.opacity) === 0 || style.clipPath !== "none" || style.clip !== "auto" || style.contentVisibility === "hidden") {
-                                opaque = false;
+                            if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0 || style.contentVisibility === "hidden" || Boolean(style.clipPath && style.clipPath !== "none") || Boolean(style.clip && style.clip !== "auto")) {
+                                clean = false;
                                 break;
                             }
                         }
-                        if (!opaque)
-                            continue;
-                        if (!parent.closest("script,style,template,textarea,[contenteditable]") && parseFloat(getComputedStyle(parent).fontSize) > 0)
-                            parts.push(bounded(raw));
+                        if (!clean || parseFloat(getComputedStyle(parent).fontSize) <= 0) {
+                            clean = false;
+                            break;
+                        }
+                        parts.push(raw);
                     }
-                    if (scanned >= 20 || parts.length !== 1 || parts[0] !== name) {
+                    if (!clean || !parts.length || normalize(parts.join("")) !== name) {
                         counts.ambiguous++;
                         continue;
                     }
@@ -1356,13 +1367,29 @@ function pageSettings(input) {
     // The actual Keyboard route contains dozens of exact shortcut rows.
     // Read that bounded catalogue directly rather than repeatedly scanning
     // every Edit/Create/Clear control as a generic settings candidate.
+    const shortcutVisible = (row, node) => {
+        if (visible(node))
+            return true;
+        // Actual shortcut Edit/Create buttons use a tooltip's own closed
+        // state, while remaining real 36px visible controls. Do not exempt
+        // any ancestor closed state, hidden/inert element, or other buttons.
+        if (!(node instanceof HTMLButtonElement) || !row.contains(node) || node.getAttribute("data-state") !== "closed" ||
+            node.hasAttribute("aria-haspopup") || node.hasAttribute("aria-expanded") || node.hasAttribute("aria-controls") ||
+            !node.isConnected || node.closest('[hidden],[inert],[aria-hidden="true"]') || node.parentElement?.closest('[data-state="closed"]'))
+            return false;
+        if (!/^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/u.test(row.id) || !visible(row) || !node.hasAttribute("aria-label"))
+            return false;
+        const box = node.getBoundingClientRect(), style = getComputedStyle(node);
+        return box.width > 0 && box.height > 0 && style.visibility === "visible" && style.display !== "none" && Number(style.opacity) > 0;
+    };
+    const shortcutButtons = (row) => Array.from(row.querySelectorAll("button")).filter(n => shortcutVisible(row, n));
     const shortcutButton = (row, name, kind) => {
         const names = {
             edit: ["Edit", "Edit shortcut", "Düzenle", "Kısayolu düzenle", `Edit shortcut for ${name}`, `Change shortcut for ${name}`, `Change keyboard shortcut for ${name}`, `Edit keyboard shortcut for ${name}`, `Change ${name} shortcut`, `Edit ${name} shortcut`, `${name} için kısayolu düzenle`, `${name} için kısayolu değiştir`],
             create: ["Create", "Create shortcut", "Set shortcut", "Oluştur", "Kısayol oluştur", `Set shortcut for ${name}`, `Create shortcut for ${name}`, `Create a new shortcut for ${name}`, `Set keyboard shortcut for ${name}`, `Set ${name} shortcut`, `${name} için kısayol ayarla`, `${name} için yeni kısayol oluştur`],
             cancel: ["Cancel", "Cancel shortcut", "İptal", "Kısayolu iptal et", `Cancel shortcut for ${name}`, `${name} için kısayolu iptal et`],
         };
-        const candidates = shown(row, "button").filter((node) => {
+        const candidates = shortcutButtons(row).filter((node) => {
             if (!(node instanceof HTMLButtonElement) || node.type !== "button" || node.form || disabled(node) || !localAction(node) || node.getAttribute("aria-busy") === "true")
                 return false;
             const visibleName = display(node), aria = node.getAttribute("aria-label"), title = node.getAttribute("title"), linked = node.getAttribute("aria-labelledby");
@@ -1471,7 +1498,7 @@ function pageSettings(input) {
                 stats.ambiguous++;
                 continue;
             }
-            const buttons = shown(row, "button");
+            const buttons = shortcutButtons(row);
             stats.buttons += buttons.length;
             stats.buttonType += buttons.filter(n => n instanceof HTMLButtonElement && n.type === "button" && !n.form).length;
             stats.local += buttons.filter(n => n instanceof HTMLElement && localAction(n) && !disabled(n)).length;
@@ -3374,7 +3401,9 @@ function pageSettings(input) {
         const catalog = pluginCatalogEvidence(), entry = catalog.entries.find(x => x.link === node && x.name === row.item.label && x.link.href === row.destination);
         if (!entry || !row.destination || !visible(entry.link) || !/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(row.destination))
             return refuse("plugin-detail-target-changed");
-        location.assign(row.destination);
+        if (entry.link.hasAttribute("download") || entry.link.target && entry.link.target !== "_self" || entry.link.href !== row.destination)
+            return refuse("plugin-detail-target-changed");
+        entry.link.click();
         return { status: "dispatched", action: "plugin-detail", label: row.item.label, destination: row.destination };
     }
     if (row.action === "back") {
@@ -3687,22 +3716,22 @@ export function createAssistantAccountSettings(contents, petContext) {
             if (pluginEntry) {
                 const fresh = await readUntil(mode, v => v.route === view.route && v.category === "Plugins" && !v.popup && v.pluginEntries?.some(row => row.id === pluginEntry.id && row.label === pluginEntry.label && row.destination === pluginEntry.destination) === true, 1800);
                 if (!fresh)
-                    return refuse("plugin-detail-preflight-unconfirmed");
+                    return refuse(`settings-plugin-detail-preflight:${machineReason}`);
                 detailTarget = { route: pluginEntry.destination, label: pluginEntry.label, catalogRoute: view.route };
                 const dispatched = await call({ operation: "choose", mode, route: fresh.route, document: fresh.document, fingerprint: fresh.fingerprint, id: pluginEntry.id });
                 if (dispatched && dispatched.status !== "dispatched") {
                     detailTarget = null;
-                    return refuse("plugin-detail-dispatch-unconfirmed");
+                    return refuse(`settings-plugin-detail-dispatch:${machineReason}`);
                 }
                 if (dispatched?.status === "dispatched" && (dispatched.action !== "plugin-detail" || dispatched.destination !== pluginEntry.destination || dispatched.label !== pluginEntry.label)) {
                     detailTarget = null;
-                    return uncertain("plugin-detail-receipt-mismatch");
+                    return uncertain("settings-plugin-detail-receipt-mismatch");
                 }
                 const next = await readSettledSection(v => v.pluginDetailOpen === true && v.route === pluginEntry.destination && v.title === pluginEntry.label, 4600);
                 if (next)
                     return present(next, "section");
                 detailTarget = null;
-                return uncertain("plugin-detail-navigation-unconfirmed");
+                return uncertain(`settings-plugin-detail-navigation:${machineReason}`);
             }
             if (view.pluginDetailOpen && id === "plugin-back") {
                 if (!detailTarget || detailTarget.route !== view.route)
