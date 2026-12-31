@@ -1507,8 +1507,17 @@ async function invokeAssistantAttachment(operation, name, pickMenu, pickId) {
     }
     return receipt?.outcome === "confirmed";
 }
-function sendAssistantComposer() {
-    return attachmentBlocksTab(assistantSelectedTab) ? invokeAssistantAttachment("send") : actAssistantPresentation("send");
+function sendAssistantComposer(event) {
+    if (!attachmentBlocksTab(assistantSelectedTab))
+        return actAssistantPresentation("send");
+    // A synthetic event can run during a real gesture elsewhere and inherit
+    // transient activation. Require the real event on the exact native Send
+    // button or composer Enter handler, never a form submission/requestSubmit.
+    const trustedEnter = event.isTrusted && event.type === "keydown" && event.currentTarget === $("assistant-native-input") && event instanceof KeyboardEvent && event.key === "Enter";
+    const trustedClick = event.isTrusted && event.type === "click" && event.currentTarget === $("assistant-native-send");
+    if (!trustedEnter && !trustedClick)
+        return Promise.resolve(false);
+    return invokeAssistantAttachment("send");
 }
 function renderAssistantAttachment() {
     const tabId = assistantSelectedTab, attachment = currentAssistantAttachment(), fresh = currentAssistantAttachment(true), pending = tabId ? assistantAttachmentPending.get(tabId) : undefined;
@@ -2804,10 +2813,22 @@ function bindAssistantPresentation() {
         if (assistantKeySends(event, currentAssistantSendKeyMode(), input.value, assistantMacShortcut())) {
             event.preventDefault();
             if (!event.repeat && !$("assistant-native-send").disabled && !$("assistant-native-send").hidden)
-                void sendAssistantComposer();
+                void sendAssistantComposer(event);
         }
     });
-    $("assistant-native-form").addEventListener("submit", event => { event.preventDefault(); void sendAssistantComposer(); });
+    $("assistant-native-send").addEventListener("click", event => {
+        if (!attachmentBlocksTab(assistantSelectedTab))
+            return;
+        event.preventDefault();
+        if (!event.isTrusted || $("assistant-native-send").disabled || $("assistant-native-send").hidden)
+            return;
+        void sendAssistantComposer(event);
+    });
+    $("assistant-native-form").addEventListener("submit", event => {
+        event.preventDefault();
+        if (!attachmentBlocksTab(assistantSelectedTab))
+            void sendAssistantComposer(event);
+    });
     $("assistant-native-stop").addEventListener("click", () => void actAssistantPresentation("stop"));
     $("assistant-native-remove-tool").addEventListener("click", () => void actAssistantPresentation("remove-tool"));
     $("assistant-native-attachment-check").addEventListener("click", () => invalidateAssistantPresentation(true));
