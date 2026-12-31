@@ -93,7 +93,7 @@ function accountSettingTargets(settings, receipt) {
         item.kind === "choice" && item.control === "privacy-switch" && typeof item.selected === "boolean" && !item.disabled);
     if (privacy.length === 1)
         settings.privacyTarget = { token: receipt.menu.token, from: privacy[0].selected };
-    const shortcuts = receipt.menu.items.filter(item => /^keyboard-catalog:\d+$/u.test(item.id) && item.kind === "dialog" && item.control === "shortcut" && !item.disabled);
+    const shortcuts = receipt.menu.items.filter(item => /^(?:keyboard-catalog:\d+|voice-dictation-shortcut)$/u.test(item.id) && item.kind === "dialog" && item.control === "shortcut" && !item.disabled);
     if (shortcuts.length && shortcuts.length <= 75 && new Set(shortcuts.map(item => item.id)).size === shortcuts.length)
         settings.shortcutTarget = { token: receipt.menu.token, rows: shortcuts.map(item => ({ id: item.id, label: item.label })) };
     const tools = receipt.menu.items.filter(item => /^plugin-tool:\d+$/u.test(item.id) && item.kind === "choice" && item.control === "plugin-tool-switch" && typeof item.selected === "boolean" && !item.disabled);
@@ -1831,7 +1831,7 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
             if ((accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation) && !(kind === "account" && operation === "recover"))
                 return refuse("account-setting-confirmation-active");
             if (kind === "account") {
-                if (operation === "query" || operation === "select" && (optionId === "custom-instructions" || optionId === "model-improvement" || typeof optionId === "string" && /^(?:keyboard-catalog|plugin-tool):\d+$/u.test(optionId)))
+                if (operation === "query" || operation === "select" && (optionId === "custom-instructions" || optionId === "model-improvement" || typeof optionId === "string" && /^(?:(?:keyboard-catalog|plugin-tool):\d+|voice-dictation-shortcut)$/u.test(optionId)))
                     return refuse("account-settings-unavailable");
                 if (operation === "recover") {
                     if (accountSettingsView?.tabId === id && accountSettingsView.route === route)
@@ -2366,7 +2366,7 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut", async (event, value) 
             (/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c.key) || c.key === " " || /^(?:ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-9]|2[0-4]))$/u.test(c.key)) &&
             /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|Space|F(?:[1-9]|1[0-9]|2[0-4])|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|NumpadAdd|NumpadSubtract|NumpadMultiply|NumpadDivide|NumpadDecimal|NumpadEnter)$/u.test(c.code);
     };
-    const shape = operation === "open" ? Object.keys(input).length === 5 && typeof fieldId === "string" && /^keyboard-catalog:\d+$/u.test(fieldId) && chord === undefined :
+    const shape = operation === "open" ? Object.keys(input).length === 5 && typeof fieldId === "string" && /^(?:keyboard-catalog:\d+|voice-dictation-shortcut)$/u.test(fieldId) && chord === undefined :
         operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined && chord === undefined :
             operation === "apply" ? Object.keys(input).length === 5 && fieldId === undefined && validChord(chord) : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&

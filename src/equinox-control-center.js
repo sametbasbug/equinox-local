@@ -3477,7 +3477,7 @@ async function invokeAssistantAccountText(menu, operation, restoreFocus = true) 
     return released;
 }
 function isAccountShortcutItem(item) {
-    return /^keyboard-catalog:\d+$/u.test(item.id) && item.kind === "dialog" && item.control === "shortcut" && !item.disabled;
+    return /^(?:keyboard-catalog:\d+|voice-dictation-shortcut)$/u.test(item.id) && item.kind === "dialog" && item.control === "shortcut" && !item.disabled;
 }
 function shortcutDisplay(chord) { return [...(chord.metaKey ? ["Meta"] : []), ...(chord.ctrlKey ? ["Ctrl"] : []), ...(chord.altKey ? ["Alt"] : []), ...(chord.shiftKey ? ["Shift"] : []), chord.key === " " ? "Space" : chord.key].join(" + "); }
 function capturedShortcut(event) {

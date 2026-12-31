@@ -124,7 +124,7 @@ function pageSettings(input:PageInput):PageResult {
   const label=(n:Element)=>bounded(n.getAttribute("aria-label")||((n.getAttribute("aria-labelledby")||"").split(/\s+/u).filter(Boolean).map(id=>{const label=document.getElementById(id);return label&&visible(label)?display(label):"";}).join(" "))||n.getAttribute("title")||display(n));
   const equal=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
   const categoryIndex=(value:string)=>categories.findIndex(labels=>labels.some(x=>equal(x,value)));
-  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};petUpload?:{lease:string;trigger:HTMLButtonElement;route:string;document:string;phase:"opening"|"editing"|"picking"|"staged"|"cancelled"|"submitted";dialog?:HTMLElement;form?:HTMLFormElement;file?:HTMLInputElement;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;sprite?:PetSpriteFile};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key";voice?:{entry:HTMLElement;id:string;baseline:string;pending:string;opened:boolean;dialog?:HTMLElement;form?:HTMLFormElement;cancel?:HTMLButtonElement}};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};instructions?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saving"|"verifying"|"cancelled";baseline?:InstructionValues;expected?:InstructionValues;main?:HTMLElement;fields?:HTMLTextAreaElement[];save?:HTMLButtonElement;cancel?:HTMLButtonElement};shortcut?:{token:string;route:string;document:string;expires:number;rowId:string;label:string;oldKeys:string[];phase:"opening"|"editing"|"applied"|"cancelled";row?:HTMLElement;input?:HTMLInputElement;cancel?:HTMLButtonElement;expected?:KeyboardChord};pluginTool?:{token:string;route:string;document:string;heading:Element;app:string;tool:string;row:HTMLElement;node:HTMLButtonElement;from:boolean;to:boolean;expires:number;dispatched:boolean};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
+  const world=window as Window & {__equinoxNativeAccountSettings?:{owner:string;document:string;last?:{fingerprint:string;rows:PageRow[];mode:string;route:string;category:string};petUpload?:{lease:string;trigger:HTMLButtonElement;route:string;document:string;phase:"opening"|"editing"|"picking"|"staged"|"cancelled"|"submitted";dialog?:HTMLElement;form?:HTMLFormElement;file?:HTMLInputElement;cancel?:HTMLButtonElement;submit?:HTMLButtonElement;sprite?:PetSpriteFile};drop?:{node:HTMLElement;heading:Element;label:string;route:string;category:string;page:number;opened:boolean;dispatch:"click"|"key";voice?:{entry:HTMLElement;id:string;baseline:string;pending:string;opened:boolean;dialog?:HTMLElement;form?:HTMLFormElement;cancel?:HTMLButtonElement}};editor?:{token:string;field:HTMLTextAreaElement|HTMLInputElement;form:HTMLFormElement;save:HTMLButtonElement;baseline:string;expected?:string;maxLength:number;route:string;heading:Element;document:string};privacy?:{token:string;node:HTMLElement;heading:Element;route:string;document:string;from:boolean;to:boolean;expires:number;dispatched:boolean};instructions?:{token:string;route:string;document:string;expires:number;phase:"opening"|"editing"|"saving"|"verifying"|"cancelled";baseline?:InstructionValues;expected?:InstructionValues;main?:HTMLElement;fields?:HTMLTextAreaElement[];save?:HTMLButtonElement;cancel?:HTMLButtonElement};shortcut?:{token:string;route:string;document:string;expires:number;rowId:string;label:string;oldKeys:string[];phase:"opening"|"editing"|"applied"|"cancelled";row?:HTMLElement;trigger?:HTMLButtonElement;recordDispatched?:boolean;input?:HTMLInputElement;cancel?:HTMLButtonElement;expected?:KeyboardChord};pluginTool?:{token:string;route:string;document:string;heading:Element;app:string;tool:string;row:HTMLElement;node:HTMLButtonElement;from:boolean;to:boolean;expires:number;dispatched:boolean};archive?:{token:string;row:ArchiveRowEvidence;remaining:ArchiveRowEvidence[];heading:Element;region:HTMLElement;route:string;document:string;expires:number;dispatched:boolean}}};
   if(!world.__equinoxNativeAccountSettings||world.__equinoxNativeAccountSettings.owner!==input.owner)world.__equinoxNativeAccountSettings={owner:input.owner,document:input.nonce};
   const state=world.__equinoxNativeAccountSettings;
   if(input.document&&state.document!==input.document)return refuse("document-changed");
@@ -600,6 +600,110 @@ function pageSettings(input:PageInput):PageResult {
     if(expanded!=="true"&&!(expanded===null&&["dialog","menu","listbox","true"].includes(kind||"")))return null;
     return popup as HTMLElement;
   };
+  const validChord=(value:unknown):value is KeyboardChord=>{
+    if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==6)return false;
+    const c=value as KeyboardChord;
+    return typeof c.key==="string"&&typeof c.code==="string"&&c.key.length<=20&&c.code.length<=24&&
+      [c.altKey,c.ctrlKey,c.metaKey,c.shiftKey].every(v=>typeof v==="boolean")&&
+      (/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c.key)||c.key===" "||/^(?:ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-9]|2[0-4]))$/u.test(c.key))&&
+      /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|Space|F(?:[1-9]|1[0-9]|2[0-4])|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|NumpadAdd|NumpadSubtract|NumpadMultiply|NumpadDivide|NumpadDecimal|NumpadEnter)$/u.test(c.code);
+  };
+  const shortcutMatches=(keys:string[],chord:KeyboardChord)=>{
+    // Only compare actual visible kbd labels with the captured user chord.
+    // No shortcut defaults, guessed key combinations or inferred changes.
+    const modAliases:Record<string,string>={"⌘":"meta","cmd":"meta","command":"meta","meta":"meta","win":"meta","windows":"meta","super":"meta","⌃":"ctrl","ctrl":"ctrl","control":"ctrl","⌥":"alt","alt":"alt","option":"alt","⇧":"shift","shift":"shift"};
+    const keyAliases:Record<string,string>={"esc":"escape","del":"delete","return":"enter","↵":"enter","⏎":"enter","space":" ","spacebar":" ","↑":"arrowup","↓":"arrowdown","←":"arrowleft","→":"arrowright","←delete":"backspace","⌫":"backspace","⌦":"delete"};
+    const actualMods:string[]=[],actualKeys:string[]=[];
+    for(const key of keys){
+      const raw=normalize(key).toLowerCase();
+      const parts=raw==="+"?["+"]:raw.split(/\s*\+\s*/u);
+      for(let part of parts){
+        part=part.trim();
+        while(/^[⌘⌃⌥⇧]/u.test(part)){actualMods.push(modAliases[part[0]!]!);part=part.slice(1);}
+        if(!part)continue;
+        if(modAliases[part])actualMods.push(modAliases[part]!);else actualKeys.push(keyAliases[part]??part);
+      }
+    }
+    const expectedMods=[...(chord.metaKey?["meta"]:[]),...(chord.ctrlKey?["ctrl"]:[]),...(chord.altKey?["alt"]:[]),...(chord.shiftKey?["shift"]:[])];
+    const expectedKey=keyAliases[chord.key.toLowerCase()]??chord.key.toLowerCase();
+    return actualKeys.length===1&&actualKeys[0]===expectedKey&&actualMods.length===expectedMods.length&&new Set(actualMods).size===actualMods.length&&expectedMods.every(mod=>actualMods.includes(mod));
+  };
+  const voiceShortcutEvidence=()=>{
+    if(route!=="https://chatgpt.com/settings/voice")return null;
+    const headings=shown(document,'h1,[role="heading"][aria-level="1"]').filter(n=>["Voice","Ses"].includes(display(n)));
+    const entries=document.querySelectorAll('#voice-composer-dictation-shortcut[data-settings-search-entry]');
+    const entry=entries[0];
+    if(headings.length!==1||entries.length!==1||!(entry instanceof HTMLElement)||!visible(entry)||entry.closest('nav,[role="navigation"],aside')||!headings[0]!.closest("main,[role=main]")?.contains(entry))return null;
+    const names=["ChatGPT'de dikte et","Dictate in ChatGPT"];
+    const leaves=Array.from(entry.querySelectorAll('div,span,label')).filter(n=>visible(n)&&!Array.from(n.children).some(visible)&&names.includes(display(n)));
+    if(leaves.length!==1)return null;
+    const name=display(leaves[0]!);
+    const buttons=shown(entry,'button[aria-haspopup="menu"]');
+    const trigger=buttons.length===1&&buttons[0] instanceof HTMLButtonElement?buttons[0]:null;
+    let key="";
+    if(trigger){
+      key=bounded(display(trigger),32);
+      const valid=Boolean(key&&/^[\p{L}\p{N}\p{P}\p{S} ]{1,32}$/u.test(key)&&trigger.type==="button"&&!trigger.form&&!trigger.disabled&&localAction(trigger)&&
+        trigger.getAttribute("aria-disabled")!=="true"&&!trigger.hasAttribute("data-disabled")&&
+        [`Uygulama içi dikte kısayolunu değiştir; şu anda ${key}`,`Change in-app dictation shortcut; currently ${key}`,`Change the in-app dictation shortcut; currently ${key}`].includes(trigger.getAttribute("aria-label")||"")&&
+        !trigger.hasAttribute("title")&&!trigger.hasAttribute("aria-labelledby"));
+      if(!valid)return null;
+    }
+    const captures=shown(entry,'input[data-codex-shortcut-capture]').filter((n):n is HTMLInputElement=>n instanceof HTMLInputElement&&n.type==="text"&&n.readOnly&&!n.disabled&&!n.form&&n.getAttribute("aria-disabled")!=="true"&&
+      [`${name} için kısayol kaydı`,`Record shortcut for ${name}`,`Shortcut recording for ${name}`].includes(n.getAttribute("aria-label")||"")&&!n.closest('a,[role="link"],form'));
+    const cancels=shown(entry,"button").filter((n):n is HTMLButtonElement=>n instanceof HTMLButtonElement&&n.type==="button"&&!n.form&&!n.disabled&&localAction(n)&&["Cancel","İptal"].includes(display(n))&&
+      !n.hasAttribute("aria-label")&&!n.hasAttribute("aria-labelledby")&&!n.hasAttribute("title"));
+    const editor=!trigger&&captures.length===1&&cancels.length===1&&shown(entry,'button,[role="button"]').length===1&&shown(entry,'input,textarea,select,[contenteditable],[role="textbox"]').length===1&&document.querySelectorAll('input[data-codex-shortcut-capture]').length===1;
+    return {entry,trigger,key,capture:editor?captures[0]!:null,cancel:editor?cancels[0]!:null};
+  };
+  // Only the already authorized human shortcut editor may open the exact
+  // dictation shortcut menu. The Record action opens a keyboard capture,
+  // not audio recording; it is additionally bound to that exact menu.
+  if(route==="https://chatgpt.com/settings/voice"&&input.operation.startsWith("shortcut-")){
+    if(!input.shortcut)return refuse("shortcut-unverified");
+    const proof=voiceShortcutEvidence(),grant=state.shortcut;
+    if(!proof)return waiting("voice-shortcut-owner-unverified");
+    if(input.operation==="shortcut-open"){
+      const prior=state.last,row=prior?.rows.find(r=>r.item.id===input.id);
+      if(activePopups.length||!prior||prior.fingerprint!==input.fingerprint||prior.route!==route||prior.category!=="Voice"||input.id!=="voice-dictation-shortcut"||row?.action!=="shortcut-open"||row.node!==proof.trigger||row.item.detail!==proof.key||!proof.trigger||proof.trigger.getAttribute("aria-expanded")!=="false")return refuse("shortcut-stale");
+      delete state.last;state.shortcut={token:input.shortcut,route,document:state.document,expires:Date.now()+120_000,rowId:proof.entry.id,label:"Dictation shortcut",oldKeys:[proof.key],phase:"opening",row:proof.entry,trigger:proof.trigger};
+      const lease=input.shortcut;setTimeout(()=>{if(state.shortcut?.token===lease)delete state.shortcut;},120_000);
+      proof.trigger.click();return{status:"shortcut-opened"};
+    }
+    if(!grant||grant.token!==input.shortcut||grant.route!==route||grant.document!==state.document||grant.row!==proof.entry||Date.now()>=grant.expires)return refuse("shortcut-stale");
+    if(input.operation==="shortcut-read"&&grant.phase==="opening"&&!grant.recordDispatched){
+      if(!grant.trigger||proof.trigger!==grant.trigger||proof.key!==grant.oldKeys[0])return refuse("voice-shortcut-trigger-changed");
+      const menu=popupFor(grant.trigger);
+      if(!menu||!menu.matches('[role="menu"]'))return waiting("voice-shortcut-menu-unverified");
+      const options=shown(menu,'[role="menuitemradio"],[role="menuitem"],[role="option"],[role="menuitemcheckbox"],button');
+      const current=options.filter(n=>n.getAttribute("role")==="menuitemradio"&&n.getAttribute("aria-checked")==="true"&&display(n)===proof.key);
+      const record=options.filter(n=>n instanceof HTMLElement&&n.getAttribute("role")==="menuitem"&&["Bir kısayol kaydet…","Record a shortcut…","Record a shortcut..."].includes(display(n))&&
+        !n.hasAttribute("aria-label")&&!n.hasAttribute("aria-labelledby")&&!n.hasAttribute("title")&&n.getAttribute("aria-disabled")!=="true"&&!n.hasAttribute("data-disabled")&&localAction(n));
+      if(options.length!==2||current.length!==1||record.length!==1)return refuse("voice-shortcut-menu-unverified");
+      grant.recordDispatched=true;(record[0] as HTMLElement).click();return waiting("voice-shortcut-capture-opening");
+    }
+    if(activePopups.length)return waiting("voice-shortcut-popup-unclosed");
+    if(input.operation==="shortcut-read"){
+      if(grant.phase!=="opening"||!grant.recordDispatched||!proof.capture||!proof.cancel||document.activeElement!==proof.capture)return waiting("shortcut-editor-unverified");
+      grant.phase="editing";grant.input=proof.capture;grant.cancel=proof.cancel;
+      return{status:"shortcut-editor",label:grant.label,current:grant.oldKeys[0]!};
+    }
+    if(input.operation==="shortcut-verify"){
+      if(grant.phase!=="applied"||!grant.expected||proof.capture||!proof.trigger||!shortcutMatches([proof.key],grant.expected))return waiting("shortcut-change-unconfirmed");
+      delete state.shortcut;return{status:"shortcut-verified"};
+    }
+    if(input.operation==="shortcut-return"){
+      if(grant.phase!=="cancelled"||proof.capture||!proof.trigger||proof.key!==grant.oldKeys[0])return waiting("shortcut-cancel-unconfirmed");
+      delete state.shortcut;return{status:"shortcut-cancelled"};
+    }
+    if(grant.phase!=="editing"||!proof.capture||proof.capture!==grant.input||proof.cancel!==grant.cancel||document.activeElement!==proof.capture)return refuse("shortcut-editor-stale");
+    if(input.operation==="shortcut-cancel"){
+      grant.phase="cancelled";proof.cancel!.click();return{status:"shortcut-cancelled"};
+    }
+    if(input.operation!=="shortcut-apply"||!validChord(input.chord)||shortcutMatches(grant.oldKeys,input.chord))return refuse("shortcut-chord-unverified");
+    grant.phase="applied";grant.expected=input.chord;
+    proof.capture.dispatchEvent(new KeyboardEvent("keydown",{...input.chord,bubbles:true,cancelable:true}));return{status:"shortcut-applied"};
+  }
   const recordedDrop=state.drop&&state.drop.route===route&&state.drop.heading.isConnected?state.drop:null;
   const drop=recordedDrop?.node.isConnected?recordedDrop:null;
   const popup=drop?popupFor(drop.node):null;
@@ -757,7 +861,7 @@ function pageSettings(input:PageInput):PageResult {
       Appearance:/^(?:Theme|Color theme|Color scheme|Accent color|Text size|Font size|Display density|Color mode|High contrast mode|(?:Light|Dark) (?:code theme|accent color|background color|foreground color)|Tema|Renk teması|Renk düzeni|Vurgu rengi|Metin boyutu|Yazı tipi boyutu|Görüntü yoğunluğu)$/iu,
       Notifications:/^(?:Responses|Task notifications|Tasks|Recommendations|Email notifications|Push notifications|Desktop notifications|Codex|dots|Group chats|Health|Library|Marketing|Personalized tips|Projects|Usage|Yanıtlar|Görev bildirimleri|Görevler|Öneriler|E-posta bildirimleri|Anlık bildirimler|Masaüstü bildirimleri)$/iu,
       Keyboard:/^(?:Enter to send|Send with Enter|Keyboard shortcuts|Enter ile gönder|Klavye kısayolları)$/iu,
-      Personalization:/^(?:Base style and tone|Style and tone|Characteristics|Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers|Temel stil ve ton|Stil ve ton|Özellikler|Samimi|Coşkulu|Başlıklar ve listeler|Emoji)$/iu,
+      Personalization:/^(?:Base style and tone|Style and tone|Characteristics|Warm|Warmth|Enthusiastic|Enthusiasm|Headers & Lists|Headers and lists|Headings and lists|Emoji|Visual answers|Fast answers|Enable fast answers|Temel stil ve ton|Temel üslup ve ton|Stil ve ton|Özellikler|Samimi|Samimiyet|Coşkulu|Coşku|Başlıklar ve listeler|Görsel yanıtlar|Hızlı yanıtlar|Hızlı yanıtları etkinleştir|Emoji)$/iu,
       Voice:/^(?:Voice|Voice selection|Language|Intelligence|Background conversations|Start with Voice|Read aloud model|Always show live transcription|Ses|Ses seçimi)$/iu,
       "Data controls":/^(?:Improve the model for everyone|Allow Work network access|Global Privacy Control \(GPC\))$/iu,
     };
@@ -1156,34 +1260,6 @@ function pageSettings(input:PageInput):PageResult {
       return positive;
     });
     return candidates.length===1?candidates[0]!:null;
-  };
-  const validChord=(value:unknown):value is KeyboardChord=>{
-    if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==6)return false;
-    const c=value as KeyboardChord;
-    return typeof c.key==="string"&&typeof c.code==="string"&&c.key.length<=20&&c.code.length<=24&&
-      [c.altKey,c.ctrlKey,c.metaKey,c.shiftKey].every(v=>typeof v==="boolean")&&
-      (/^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c.key)||c.key===" "||/^(?:ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|F(?:[1-9]|1[0-9]|2[0-4]))$/u.test(c.key))&&
-      /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace|Delete|Enter|Escape|Tab|Home|End|PageUp|PageDown|Insert|Space|F(?:[1-9]|1[0-9]|2[0-4])|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|IntlBackslash|IntlRo|IntlYen|NumpadAdd|NumpadSubtract|NumpadMultiply|NumpadDivide|NumpadDecimal|NumpadEnter)$/u.test(c.code);
-  };
-  const shortcutMatches=(keys:string[],chord:KeyboardChord)=>{
-    // Only compare actual visible kbd labels with the captured user chord.
-    // No shortcut defaults, guessed key combinations or inferred changes.
-    const modAliases:Record<string,string>={"⌘":"meta","cmd":"meta","command":"meta","meta":"meta","win":"meta","windows":"meta","super":"meta","⌃":"ctrl","ctrl":"ctrl","control":"ctrl","⌥":"alt","alt":"alt","option":"alt","⇧":"shift","shift":"shift"};
-    const keyAliases:Record<string,string>={"esc":"escape","del":"delete","return":"enter","↵":"enter","⏎":"enter","space":" ","spacebar":" ","↑":"arrowup","↓":"arrowdown","←":"arrowleft","→":"arrowright","←delete":"backspace","⌫":"backspace","⌦":"delete"};
-    const actualMods:string[]=[],actualKeys:string[]=[];
-    for(const key of keys){
-      const raw=normalize(key).toLowerCase();
-      const parts=raw==="+"?["+"]:raw.split(/\s*\+\s*/u);
-      for(let part of parts){
-        part=part.trim();
-        while(/^[⌘⌃⌥⇧]/u.test(part)){actualMods.push(modAliases[part[0]!]!);part=part.slice(1);}
-        if(!part)continue;
-        if(modAliases[part])actualMods.push(modAliases[part]!);else actualKeys.push(keyAliases[part]??part);
-      }
-    }
-    const expectedMods=[...(chord.metaKey?["meta"]:[]),...(chord.ctrlKey?["ctrl"]:[]),...(chord.altKey?["alt"]:[]),...(chord.shiftKey?["shift"]:[])];
-    const expectedKey=keyAliases[chord.key.toLowerCase()]??chord.key.toLowerCase();
-    return actualKeys.length===1&&actualKeys[0]===expectedKey&&actualMods.length===expectedMods.length&&new Set(actualMods).size===actualMods.length&&expectedMods.every(mod=>actualMods.includes(mod));
   };
   const keyboardCatalogue=()=>{
     const stats={rows:0,owned:0,named:0,keys:0,unassigned:0,ambiguous:0,buttons:0,buttonType:0,local:0,explicit:0,editable:0,sampleButtons:0,sampleType:0,sampleLocal:0,sampleAria:0,sampleTitle:0,sampleKnown:0};
@@ -2124,7 +2200,7 @@ function pageSettings(input:PageInput):PageResult {
     // rendered menu, never a guessed list. Unknown commands, links, nested
     // controls and submenu entries are not interpreted as setting choices.
     const leafField=(category==="General"&&/^(?:App language|Language|Display language|Uygulama dili|Dil|Görüntüleme dili|Send message)$/iu.test(drop.label))||
-      (category==="Personalization"&&/^(?:Base style and tone|Style and tone|Warm|Warmth|Enthusiastic|Headers & Lists|Emoji|Visual answers|Temel stil ve ton|Stil ve ton|Samimi|Coşkulu|Başlıklar ve listeler)$/iu.test(drop.label))||
+      (category==="Personalization"&&/^(?:Base style and tone|Style and tone|Warm|Warmth|Enthusiastic|Enthusiasm|Headers & Lists|Headers and lists|Headings and lists|Emoji|Visual answers|Temel stil ve ton|Temel üslup ve ton|Stil ve ton|Samimi|Samimiyet|Coşkulu|Coşku|Başlıklar ve listeler|Görsel yanıtlar)$/iu.test(drop.label))||
       (category==="Voice"&&/^(?:Language|Read aloud model|Dil)$/iu.test(drop.label));
     const standardSelector='[role="option"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="radio"]';
     const genericSelector='[role="menuitem"],button[aria-selected],button[aria-checked],[role="button"][aria-selected],[role="button"][aria-checked]';
@@ -2199,6 +2275,8 @@ function pageSettings(input:PageInput):PageResult {
     appendCategories();
     rows.push({item:{id:"back",label:"Back to settings",kind:"submenu"},node:null,action:"back"});
     const contentStart=rows.length;
+    const nativeVoiceShortcut=category==="Voice"?voiceShortcutEvidence():null;
+    if(nativeVoiceShortcut?.trigger&&nativeVoiceShortcut.trigger.getAttribute("aria-expanded")==="false")rows.push({node:nativeVoiceShortcut.trigger,action:"shortcut-open",item:{id:"voice-dictation-shortcut",label:"Dictation shortcut",detail:nativeVoiceShortcut.key,kind:"dialog",control:"shortcut"}});
     let total=0,popups=0,generic=0,known=0,switches=0,selects=0,closedTriggers=0;
     if(region){
       const observed=controlsIn(region);
@@ -2219,6 +2297,7 @@ function pageSettings(input:PageInput):PageResult {
           const voiceSelector=category==="Voice"?voiceSelectorTrigger(node,region):null;
           if(voiceSelector){rows.push({node,action:"voice-open",value:voiceSelector.meaning!.current,item:{id:"voice:"+voiceSelector.id,label:name,detail:voiceSelector.meaning!.current,kind:"submenu"}});continue;}
           if(category==="Voice"&&voice&&(!voice.spec.mutable||!voice.meaning)){
+            if(voice.id==="voice-composer-dictation-shortcut"&&nativeVoiceShortcut?.trigger===node)continue;
             partial=true;
             if(voice.spec.kind==="switch"){
               if(value!=="true"&&value!=="false")continue;
@@ -3075,7 +3154,7 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
     }
     async function menu(outcome:"confirmed"|"uncertain"|"refused",reason?:string):Promise<AssistantAccountShortcutReceipt>{
       const r=await call({operation:"read"});
-      if(r?.status!=="ready"||r.view.category!=="Keyboard"||r.view.popup)return{outcome,...(reason?{reason}:{})};
+      if(r?.status!=="ready"||r.view.category!==(route==="https://chatgpt.com/settings/voice"?"Voice":"Keyboard")||r.view.popup)return{outcome,...(reason?{reason}:{})};
       const next=randomUUID();current={token:next,view:r.view,mode:"section"};
       return{outcome,...(reason?{reason}:{}),menu:{token:next,title:r.view.title,items:r.view.items,...(r.view.partial?{partial:true}:{})}};
     }
