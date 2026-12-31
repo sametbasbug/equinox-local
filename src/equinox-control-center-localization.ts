@@ -61,6 +61,13 @@ const TR_UI = Object.freeze({
   "Add a word or phrase": "Kelime veya ifade ekle",
   "Add word": "Kelime ekle",
   "Dictionary word added.": "Sözlüğe kelime eklendi.",
+  "Pet upload details": "Maskot yükleme ayrıntıları",
+  "Pet name": "Maskot adı",
+  "Pet description (optional)": "Maskot açıklaması (isteğe bağlı)",
+  "Upload a pet": "Maskot yükle",
+  "Choose sprite sheet for ChatGPT": "ChatGPT için sprite sheet seç",
+  "Another pet has the same visible name; exact selection is unavailable.": "Başka bir maskot aynı görünen ada sahip; kesin seçim yapılamıyor.",
+
   "The voice dictionary could not be opened.": "Sesli iletişim sözlüğü açılamadı.",
 
   "Only more restrictive permission changes are available here.": "Burada yalnızca daha kısıtlayıcı izin değişiklikleri yapılabilir.",

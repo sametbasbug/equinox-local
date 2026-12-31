@@ -40,12 +40,13 @@ type ArchiveOperation="prepare"|"confirm"|"cancel";
 type PrivacyOperation="prepare"|"confirm"|"cancel";
 type TextOperation="open"|"save"|"cancel";
 type Operation = "open"|"select"|"close";
+export type PetUploadDraft={name:string;description:string};
 type ArchiveRowEvidence={node:HTMLElement;button:HTMLElement;deleteButton:HTMLElement;title:string;group?:string;link?:HTMLAnchorElement;destination?:string;hrefIdentity?:string;mutable:boolean};
 type PageRow = {item:AssistantAccountSettingsItem;node:HTMLElement|null;action:"navigate"|"toggle"|"dropdown"|"option"|"check-option"|"back"|"unavailable"|"page"|"scroll-page"|"edit-text"|"edit-instruction-view"|"dictionary-open"|"privacy-prepare"|"archive-prepare"|"pet-select"|"plugin-detail"|"plugin-back"|"plugin-tool-prepare"|"plugin-permission-prepare"|"plugin-permissions"|"plugin-permissions-back"|"shortcut-open"|"pet-upload-open"|"pet-file-pick"|"pet-upload-cancel"|"pet-upload-submit"|"voice-open"|"voice-select"|"voice-done"|"voice-cancel";value?:string;archive?:ArchiveRowEvidence;destination?:string;petRadio?:HTMLInputElement;petGroup?:HTMLFieldSetElement;voiceRadio?:HTMLInputElement;voiceLabel?:HTMLLabelElement;voiceSpan?:HTMLElement;voiceGroup?:HTMLElement};
 type PageRead = {route:string;document:string;category:string|null;title:string;fingerprint:string;items:AssistantAccountSettingsItem[];popup:boolean;partial:boolean;popupPage:number|null;popupScroll?:number;popupDiagnostic:string;instructionView?:true;pluginEntries?:Array<{id:string;label:string;destination:string}>;pluginDetailOpen?:true;pluginPermissionsOpen?:true;archiveRestorable?:string[];navigation:Array<{id:string;label:string;category:string;destination?:string}>};
 type PageResult = {status:"ready";view:PageRead}|{status:"dispatched";action:PageRow["action"];category?:string;label?:string;expected?:string;before?:string;destination?:string}|{status:"pet-file-admitted";lease:string}|{status:"pet-file-verified"}|{status:"text-open";value:string;maxLength:number}|{status:"text-dispatched"}|{status:"text-confirmed"}|{status:"dictionary-opened"}|{status:"dictionary-editor"}|{status:"dictionary-saved"}|{status:"dictionary-verified"}|{status:"dictionary-closed"}|{status:"instruction-opened"}|{status:"instruction-fields";fields:InstructionEditorField[]}|{status:"instruction-saved"}|{status:"instruction-verified"}|{status:"instruction-cancelled"}|{status:"privacy-prepared";from:boolean;to:boolean}|{status:"privacy-dispatched"}|{status:"privacy-confirmed"}|{status:"archive-prepared";title:string;group?:string}|{status:"archive-dispatched"}|{status:"archive-confirmed"}|{status:"shortcut-opened"}|{status:"shortcut-editor";label:string;current?:string}|{status:"shortcut-applied"}|{status:"shortcut-verified"}|{status:"shortcut-cancelled"}|{status:"plugin-tool-prepared";app:string;tool:string;from:boolean;to:boolean}|{status:"plugin-permission-prepared";app:string;from:PermissionLevel;to:PermissionLevel}|{status:"plugin-tool-dispatched"}|{status:"plugin-tool-confirmed"}|{status:"refused"|"waiting";reason:string};
 type PluginDetailTarget={route:string;label:string;catalogRoute:string;permissionOpen?:true};
-type PageInput = {instructionQuery?:true;pluginDetail?:PluginDetailTarget;pluginTool?:string;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"dictionary-open"|"dictionary-read"|"dictionary-save"|"dictionary-verify"|"dictionary-close"|"dictionary-return"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify"|"shortcut-open"|"shortcut-read"|"shortcut-apply"|"shortcut-verify"|"shortcut-cancel"|"shortcut-return"|"pet-file-check"|"pet-file-confirm"|"plugin-tool-prepare"|"plugin-tool-confirm"|"plugin-tool-cancel"|"plugin-tool-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string;shortcut?:string;chord?:KeyboardChord;petPicker?:boolean;petLease?:string;petFile?:PetSpriteFile};
+type PageInput = {instructionQuery?:true;pluginDetail?:PluginDetailTarget;pluginTool?:string;owner:string;nonce:string;operation:"read"|"choose"|"dismiss"|"text-open"|"text-save"|"text-cancel"|"text-verify"|"dictionary-open"|"dictionary-read"|"dictionary-save"|"dictionary-verify"|"dictionary-close"|"dictionary-return"|"instruction-open"|"instruction-read"|"instruction-save"|"instruction-verify"|"instruction-finish"|"instruction-cancel"|"instruction-return"|"privacy-prepare"|"privacy-confirm"|"privacy-cancel"|"privacy-verify"|"archive-prepare"|"archive-confirm"|"archive-cancel"|"archive-verify"|"shortcut-open"|"shortcut-read"|"shortcut-apply"|"shortcut-verify"|"shortcut-cancel"|"shortcut-return"|"pet-file-check"|"pet-file-confirm"|"plugin-tool-prepare"|"plugin-tool-confirm"|"plugin-tool-cancel"|"plugin-tool-verify";mode:"categories"|"section";route?:string;document?:string;fingerprint?:string;id?:string;expiresAt:number;text?:string;fields?:InstructionValues;editor?:string;privacy?:string;archive?:string;shortcut?:string;chord?:KeyboardChord;petPicker?:boolean;petLease?:string;petFile?:PetSpriteFile;petDraft?:PetUploadDraft};
 
 // The renderer can choose only an opaque item from a previously observed
 // settings menu. There is no CSS/URL/text input or generalized DOM action IPC.
@@ -396,6 +397,9 @@ function pageSettings(input:PageInput):PageResult {
     petTriggerDiagnostic="pet-upload:"+Object.entries(flags).map(([key,value])=>key+"="+value).join(";");
     return nodes.length===1&&button&&flags.type&&!flags.form&&flags.visible&&flags.action&&flags.text&&flags.label&&!flags.controls&&!flags.disabled?button:null;
   };
+  const petDraftValid=(value:unknown):value is PetUploadDraft=>Boolean(value&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).length===2&&Object.hasOwn(value,"name")&&Object.hasOwn(value,"description")&&
+    typeof (value as PetUploadDraft).name==="string"&&(value as PetUploadDraft).name===(value as PetUploadDraft).name.trim()&&(value as PetUploadDraft).name.length>0&&(value as PetUploadDraft).name.length<=80&&!/[\u0000-\u001f\u007f]/u.test((value as PetUploadDraft).name)&&
+    typeof (value as PetUploadDraft).description==="string"&&(value as PetUploadDraft).description.length<=500&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test((value as PetUploadDraft).description));
   const petDisabled=(n:Element)=>n.matches(":disabled")||n.hasAttribute("disabled")||n.getAttribute("aria-disabled")==="true"||n.hasAttribute("data-disabled");
   const petFileMatches=(file:HTMLInputElement,sprite:PetSpriteFile|undefined)=>Boolean(sprite&&file.files?.length===1&&file.files[0]!.name===sprite.name&&file.files[0]!.size===sprite.size&&file.files[0]!.type===sprite.mime);
   let petDialogDiagnostic="not-observed";
@@ -406,7 +410,7 @@ function pageSettings(input:PageInput):PageResult {
       document.querySelectorAll("#chatgpt-pet-upload").length!==1||document.getElementById("chatgpt-pet-upload")!==lease.trigger||
       !petUploadNames.includes(display(lease.trigger)))return petDialogFail("trigger-owner");
     const popups=livePopups(),dialog=popups[0];
-    if(popups.length!==1||!(dialog instanceof HTMLElement)||dialog.getAttribute("role")!=="dialog"||lease.dialog&&lease.dialog!==dialog)return petDialogFail(`popup-${Math.min(popups.length,99)}-${Number(dialog instanceof HTMLElement)}`);
+    if(popups.length!==1||!(dialog instanceof HTMLElement)||dialog.getAttribute("role")!=="dialog"||dialog.getAttribute("aria-modal")!=="true"||lease.dialog&&lease.dialog!==dialog)return petDialogFail(`popup-${Math.min(popups.length,99)}-${Number(dialog instanceof HTMLElement)}`);
     const headId=dialog.getAttribute("aria-labelledby")||"",headings=headId&&!/\s/u.test(headId)?document.querySelectorAll('#'+CSS.escape(headId)):[];
     const head=headings[0];if(headings.length!==1||!head||!dialog.contains(head)||!visible(head)||!head.matches("h1,h2")||!petUploadNames.includes(display(head)))return petDialogFail(`heading-${Math.min(headings.length,99)}-${Number(Boolean(head&&dialog.contains(head)))}-${Number(Boolean(head&&visible(head)))}-${Number(Boolean(head&&head.matches("h1,h2")))}`);
     const forms=dialog.querySelectorAll("form"),form=forms[0],files=document.querySelectorAll('input[type="file"]'),file=files[0];
@@ -417,7 +421,8 @@ function pageSettings(input:PageInput):PageResult {
     const nameFields=form.querySelectorAll('input[name="pet-name"]'),descriptionFields=form.querySelectorAll('textarea[name="pet-description"]');
     const name=nameFields[0],description=descriptionFields[0];
     const exactFieldLabel=(field:HTMLInputElement|HTMLTextAreaElement,names:string[])=>{
-      const labels=Array.from(field.labels??[]);return labels.length===1&&labels[0]!.control===field&&form.contains(labels[0]!)&&visible(labels[0]!)&&names.includes(display(labels[0]!))&&
+      const labels=Array.from(field.labels??[]);return labels.length===1&&field.id&&document.querySelectorAll('#'+CSS.escape(field.id)).length===1&&labels[0]!.htmlFor===field.id&&labels[0]!.control===field&&form.contains(labels[0]!)&&visible(labels[0]!)&&names.includes(display(labels[0]!))&&
+        (!labels[0]!.hasAttribute("aria-label")||names.includes(labels[0]!.getAttribute("aria-label")||""))&&!labels[0]!.hasAttribute("role")&&
         (!field.hasAttribute("aria-label")||names.includes(field.getAttribute("aria-label")||""))&&(!field.hasAttribute("title")||names.includes(field.getAttribute("title")||""))&&
         !field.hasAttribute("aria-labelledby")&&!labels[0]!.querySelector("button,a,input,textarea,select,[role=button]");
     };
@@ -429,7 +434,7 @@ function pageSettings(input:PageInput):PageResult {
     if(described.length!==1||document.querySelectorAll('#'+CSS.escape(described[0]!)).length!==1||!form.contains(document.getElementById(described[0]!)!))return petDialogFail("file-description");
     const labels=Array.from(file.labels??[]),associated=labels[0],parent=file.parentElement;
     if(labels.length!==1||!associated||associated.control!==file||associated.htmlFor!==file.id||!visible(associated)||display(associated)!=="Sprite sheet"||
-      !parent||parent.tagName!=="DIV"||Array.from(parent.children).map(n=>n.tagName.toLowerCase()).join(",")!=="label,input,p"||parent.children[0]!==associated||parent.children[1]!==file||
+      !parent||parent.tagName!=="DIV"||Array.from(parent.children).map(n=>n.tagName.toLowerCase()).join(",")!=="label,input,p"||parent.children[0]!==associated||parent.children[1]!==file||parent.children[2]!==document.getElementById(described[0]!)||!visible(parent.children[2]!)||
       associated.querySelector("button,a,input,select,textarea,[role=button]")||file.closest("a,button,[role=button],summary,[role=link]"))return petDialogFail(`file-label-${Math.min(labels.length,99)}-${Number(Boolean(associated&&visible(associated)))}-${Number(Boolean(associated&&display(associated)==="Sprite sheet"))}-${Number(Boolean(parent&&Array.from(parent.children).map(n=>n.tagName.toLowerCase()).join(",")==="label,input,p"))}`);
     const buttons=shown(dialog,"button").filter(n=>n instanceof HTMLButtonElement) as HTMLButtonElement[];
     const action=(names:string[],kind:"cancel"|"submit"|"close")=>buttons.filter(node=>{
@@ -486,7 +491,7 @@ function pageSettings(input:PageInput):PageResult {
       const rows:PageRow[]=[
         {node:cancel,action:"pet-upload-cancel",item:{id:"pet-upload-cancel",label:"Cancel",kind:"choice",disabled:petDisabled(cancel)}},
         {node:file,action:"pet-file-pick",item:{id:"pet-file-pick",label:"Choose sprite sheet for ChatGPT",detail:staged?"File selected":"PNG or WebP, up to 20 MiB",kind:"choice",disabled:!empty||!input.petPicker}},
-        {node:submit,action:"pet-upload-submit",item:{id:"pet-upload-submit",label:"Upload",kind:"choice",disabled:!staged||!name.value.trim()||name.value.length>80||description.value.length>500||petDisabled(submit)}},
+        {node:submit,action:"pet-upload-submit",item:{id:"pet-upload-submit",label:"Upload",kind:"choice",disabled:!staged||name.value!==""||description.value!==""||petDisabled(submit)}},
       ];
       const fingerprint=JSON.stringify([state.document,route,lease.lease,lease.phase,rows.map(r=>[r.item,r.action])]);
       const view:PageRead={route,document:state.document,category:"Pets",title:"Upload a pet",fingerprint,items:rows.map(r=>r.item),popup:true,partial:false,popupPage:null,popupDiagnostic:"pet-upload-dialog-proven",navigation:[]};
@@ -501,8 +506,32 @@ function pageSettings(input:PageInput):PageResult {
       delete state.last;
       if(row.action==="pet-file-pick"&&empty){lease.phase="picking";return{status:"pet-file-admitted",lease:lease.lease};}
       if(row.action==="pet-upload-cancel"){lease.phase="cancelled";cancel.click();return{status:"dispatched",action:"pet-upload-cancel"};}
-      if(row.action==="pet-upload-submit"&&staged&&name.value.trim()&&name.value.length<=80&&description.value.length<=500&&input.petFile&&petFileMatches(file,input.petFile)&&input.petFile.name===lease.sprite?.name&&input.petFile.size===lease.sprite?.size&&input.petFile.mime===lease.sprite?.mime){
-        lease.phase="submitted";submit.click();return{status:"dispatched",action:"pet-upload-submit"};
+      if(row.action==="pet-upload-submit"&&staged&&name.value===""&&description.value===""&&petDraftValid(input.petDraft)&&input.petFile&&petFileMatches(file,input.petFile)&&input.petFile.name===lease.sprite?.name&&input.petFile.size===lease.sprite?.size&&input.petFile.mime===lease.sprite?.mime){
+        // Text stays in the native UI until this explicit upload action.
+        // Only the exact two owned fields receive user-entered text, and
+        // no provider file or form action is replayed after uncertainty.
+        const draft=input.petDraft,sprite=input.petFile;
+        const nameSetter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
+        const descSetter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")?.set;
+        const verify=(expectedName:string,expectedDescription:string)=>{
+          if(Date.now()>=input.expiresAt||location.href!==petRoute||lease.phase!=="staged")return null;
+          const fresh=petUploadDialog();
+          return fresh&&fresh.dialog===proof.dialog&&fresh.form===proof.form&&fresh.file===file&&fresh.name===name&&fresh.description===description&&fresh.cancel===cancel&&fresh.submit===submit&&
+            petFileMatches(file,sprite)&&name.value===expectedName&&description.value===expectedDescription?fresh:null;
+        };
+        if(!nameSetter||!descSetter||!verify("",""))return refuse("pet-upload-draft-unverified");
+        nameSetter.call(name,draft.name);name.dispatchEvent(new Event("input",{bubbles:true}));
+        if(!verify(draft.name,""))return refuse("pet-upload-draft-unconfirmed");
+        name.dispatchEvent(new Event("change",{bubbles:true}));
+        if(!verify(draft.name,""))return refuse("pet-upload-draft-unconfirmed");
+        if(draft.description){
+          descSetter.call(description,draft.description);description.dispatchEvent(new Event("input",{bubbles:true}));
+          if(!verify(draft.name,draft.description))return refuse("pet-upload-draft-unconfirmed");
+          description.dispatchEvent(new Event("change",{bubbles:true}));
+        }
+        const fresh=verify(draft.name,draft.description);
+        if(!fresh||petDisabled(fresh.submit)||!exactSettingsDialogForm(fresh.form,petRoute))return refuse("pet-upload-draft-unconfirmed");
+        lease.phase="submitted";fresh.submit.click();return{status:"dispatched",action:"pet-upload-submit"};
       }
       return refuse("pet-upload-action-unverified");
     }
@@ -2918,8 +2947,9 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
   const refuse=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"refused",reason});
   const uncertain=(reason:string):AssistantAccountSettingsReceipt=>({outcome:"uncertain",reason});
   const alive=()=>!disposed&&!contents.isDestroyed();
-  async function act(operation:Operation,token:string|undefined,id:string|undefined,stillSelected:()=>boolean):Promise<AssistantAccountSettingsReceipt>{
+  async function act(operation:Operation,token:string|undefined,id:string|undefined,stillSelected:()=>boolean,petDraft?:PetUploadDraft):Promise<AssistantAccountSettingsReceipt>{
     if(!alive()||!stillSelected()||busy||textEditor||privacyGrant||archiveGrant||shortcutEditor||pluginToolGrant)return refuse("settings-unavailable");
+    if((operation==="select"&&id==="pet-upload-submit")!==Boolean(petDraft))return refuse("settings-pet-upload-draft-unverified");
     if(operation!=="open"&&(!current||current.token!==token))return refuse("settings-stale");
     if(operation==="select"&&(!id||!current?.view.items.some(item=>item.id===id&&!item.disabled&&item.control!=="text"&&item.control!=="privacy-switch"&&item.control!=="shortcut"&&item.control!=="plugin-tool-switch"&&item.control!=="plugin-permission-choice"))) return refuse("settings-choice");
     if(operation==="open"&&(token!==undefined||id!==undefined)||operation==="close"&&id!==undefined)return refuse("settings-request");
@@ -3078,7 +3108,7 @@ export function createAssistantAccountSettings(contents:WebContents,petContext?:
         return source?present(source,mode,"uncertain",reason):uncertain(reason);
       }
       if(id==="pet-upload-submit"&&(!petFile||!petTransport?.ready(petFile)))return refuse("pet-file-stale");
-      const result=await call({operation:"choose",mode,route:view.route,document:view.document,fingerprint:view.fingerprint,id:id!,...(id==="pet-upload-submit"&&petFile?{petFile}:{})});
+      const result=await call({operation:"choose",mode,route:view.route,document:view.document,fingerprint:view.fingerprint,id:id!,...(id==="pet-upload-submit"&&petFile&&petDraft?{petFile,petDraft}:{})});
       if(!result)return uncertain(`settings-selection-unconfirmed:${machineReason}`);
       if(result.status==="pet-file-admitted"){
         if(!petTransport)return refuse("pet-picker-unavailable");
