@@ -44,7 +44,7 @@ function ownerProof(token:string,capture:boolean):boolean{
   const popups=Array.from(document.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')).filter(visible),popup=popups[0];
   if(triggers.length!==1||!(trigger instanceof HTMLButtonElement)||trigger.type!=="button"||popups.length!==1||!(popup instanceof HTMLElement)||popup.getAttribute("role")!=="dialog")return false;
   const headId=popup.getAttribute("aria-labelledby")||"",heads=headId&&!/\s/u.test(headId)?document.querySelectorAll('#'+CSS.escape(headId)):[];
-  const head=heads[0];if(heads.length!==1||!head||!popup.contains(head)||!visible(head)||!head.matches('h1,h2')||!["Upload a pet","Maskot yükle"].includes((head as HTMLElement).innerText.trim()))return false;
+  const head=heads[0];if(heads.length!==1||!head||!popup.contains(head)||!visible(head)||!head.matches('h1,h2')||!["Upload a pet","Upload pet","Maskot yükle"].includes((head as HTMLElement).innerText.trim()))return false;
   const forms=popup.querySelectorAll('form'),form=forms[0],files=document.querySelectorAll('input[type="file"]'),file=files[0];
   if(forms.length!==1||!(form instanceof HTMLFormElement)||files.length!==1||!(file instanceof HTMLInputElement)||file.form!==form||!form.contains(file)||
     file.accept!=="image/png,image/webp"||file.multiple||file.matches(":disabled")||!visible(file)||file.files?.length!==0||!file.id||document.querySelectorAll('#'+CSS.escape(file.id)).length!==1)return false;

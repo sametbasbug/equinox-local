@@ -54,7 +54,7 @@ function ownerProof(token, capture) {
         return false;
     const headId = popup.getAttribute("aria-labelledby") || "", heads = headId && !/\s/u.test(headId) ? document.querySelectorAll('#' + CSS.escape(headId)) : [];
     const head = heads[0];
-    if (heads.length !== 1 || !head || !popup.contains(head) || !visible(head) || !head.matches('h1,h2') || !["Upload a pet", "Maskot yükle"].includes(head.innerText.trim()))
+    if (heads.length !== 1 || !head || !popup.contains(head) || !visible(head) || !head.matches('h1,h2') || !["Upload a pet", "Upload pet", "Maskot yükle"].includes(head.innerText.trim()))
         return false;
     const forms = popup.querySelectorAll('form'), form = forms[0], files = document.querySelectorAll('input[type="file"]'), file = files[0];
     if (forms.length !== 1 || !(form instanceof HTMLFormElement) || files.length !== 1 || !(file instanceof HTMLInputElement) || file.form !== form || !form.contains(file) ||

@@ -81,6 +81,7 @@ function accountSettingTargets(settings, receipt) {
     delete settings.textTarget;
     delete settings.privacyTarget;
     delete settings.shortcutTarget;
+    delete settings.pluginToolTarget;
     if (receipt.outcome !== "confirmed" || !receipt.menu)
         return;
     const rows = receipt.menu.items.filter(item => item.id === "custom-instructions" && item.label === "Custom Instructions" && item.kind === "dialog" && item.control === "text" && !item.disabled);
@@ -93,6 +94,9 @@ function accountSettingTargets(settings, receipt) {
     const shortcuts = receipt.menu.items.filter(item => /^keyboard-catalog:\d+$/u.test(item.id) && item.kind === "dialog" && item.control === "shortcut" && !item.disabled);
     if (shortcuts.length && shortcuts.length <= 75 && new Set(shortcuts.map(item => item.id)).size === shortcuts.length)
         settings.shortcutTarget = { token: receipt.menu.token, rows: shortcuts.map(item => ({ id: item.id, label: item.label })) };
+    const tools = receipt.menu.items.filter(item => /^plugin-tool:\d+$/u.test(item.id) && item.kind === "choice" && item.control === "plugin-tool-switch" && typeof item.selected === "boolean" && !item.disabled);
+    if (tools.length && tools.length <= 80 && new Set(tools.map(item => item.id)).size === tools.length && settings.adapter.allowsPluginRoute(settings.view.webContents.getURL()))
+        settings.pluginToolTarget = { token: receipt.menu.token, app: receipt.menu.title, rows: tools.map(item => ({ id: item.id, tool: item.label, from: item.selected })) };
 }
 function accountSettingsRoute(value) {
     try {
@@ -103,11 +107,12 @@ function accountSettingsRoute(value) {
         return false;
     }
 }
-function closeAccountSettingsView() {
+function closeAccountSettingsView(cause = "explicit") {
     const current = accountSettingsView;
     accountSettingsView = null;
     if (!current)
         return;
+    current.closeCause = cause;
     current.adapter.dispose();
     if (!current.view.webContents.isDestroyed())
         current.view.webContents.close();
@@ -115,7 +120,7 @@ function closeAccountSettingsView() {
 async function openAccountSettingsView(tabId, source, route) {
     // A new explicit open always observes a fresh settings document. It must
     // not inherit a popup or an uncertain previous selection.
-    closeAccountSettingsView();
+    closeAccountSettingsView("replaced");
     const settings = new WebContentsView({ webPreferences: { session: source.contents.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
     settings.setBounds({ x: 0, y: 0, width: 1080, height: 760 });
     settings.setVisible(false);
@@ -128,20 +133,30 @@ async function openAccountSettingsView(tabId, source, route) {
     contents.on("will-redirect", event => { if (!allowedRoute(event.url))
         event.preventDefault(); });
     accountSettingsView = entry;
-    const invalidRoute = (_event, url) => { if (accountSettingsView === entry && !allowedRoute(url))
-        closeAccountSettingsView(); };
+    const invalidRoute = (_event, url) => {
+        if (accountSettingsView !== entry || allowedRoute(url))
+            return;
+        let cause = "route-other";
+        try {
+            const u = new URL(url);
+            if (u.origin === "https://chatgpt.com" && u.pathname.startsWith("/settings/"))
+                cause = u.search || u.hash ? "route-query" : "route-nested";
+        }
+        catch { }
+        closeAccountSettingsView(cause);
+    };
     contents.on("did-navigate", invalidRoute);
     contents.on("did-navigate-in-page", (_event, url, isMainFrame) => { if (isMainFrame)
         invalidRoute(_event, url); });
     contents.on("render-process-gone", () => { if (accountSettingsView === entry)
-        closeAccountSettingsView(); });
+        closeAccountSettingsView("render-gone"); });
     let timeout;
     try {
         const loaded = await Promise.race([contents.loadURL("https://chatgpt.com/settings/account").then(() => true).catch(() => false), new Promise(resolve => { timeout = setTimeout(() => resolve(false), 12000); })]);
         if (loaded && accountSettingsView === entry && !contents.isDestroyed() && accountSettingsRoute(contents.getURL()))
             return entry;
         if (accountSettingsView === entry)
-            closeAccountSettingsView();
+            closeAccountSettingsView("load-failed");
         return null;
     }
     finally {
@@ -154,7 +169,7 @@ function setAssistantProjectionActive(active) {
         return;
     assistantProjectionActive = active;
     if (!active)
-        closeAccountSettingsView();
+        closeAccountSettingsView("projection");
     ++assistantSelectionEpoch;
     embeddedChat?.setProjectedPresentation(active);
 }
@@ -923,7 +938,7 @@ function selectAssistantTab(id) {
     if (selectedAssistantTab !== id && (assistantHumanActionId === selectedAssistantTab && assistantHumanActionId !== null || Boolean(selectedAssistantTab && assistantTabs.get(selectedAssistantTab)?.transcriptSession)))
         return false;
     if (selectedAssistantTab !== id) {
-        closeAccountSettingsView();
+        closeAccountSettingsView("tab-switch");
         embeddedChat?.setProjectedPresentation(false);
         embeddedChat?.setBounds(null);
         ++assistantSelectionEpoch;
@@ -973,7 +988,7 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
     }, runtimeRole === "source", activityHistory, (nextUrl) => {
         if (selectedAssistantTab === id) {
             if (accountSettingsView?.tabId === id && accountSettingsView.route !== restorableAssistantUrl(nextUrl))
-                closeAccountSettingsView();
+                closeAccountSettingsView("conversation-route");
             cancelAssistantDraftContext();
             brainReview = null;
             ++brainReviewEpoch;
@@ -1035,7 +1050,7 @@ function removeAssistantTab(id) {
     const ids = [...assistantTabs.keys()], index = ids.indexOf(id);
     assistantTabs.delete(id);
     if (selectedAssistantTab === id) {
-        closeAccountSettingsView();
+        closeAccountSettingsView("tab-removed");
         ++assistantSelectionEpoch;
         selectedAssistantTab = null;
         embeddedChat = null;
@@ -1058,7 +1073,7 @@ function removeAssistantTab(id) {
     persistAssistantTabs();
 }
 function disposeAssistantTabs() {
-    closeAccountSettingsView();
+    closeAccountSettingsView("dispose");
     assistantBounds = null;
     assistantProjectionActive = false;
     ++assistantSelectionEpoch;
@@ -1486,7 +1501,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
     }
     if (!readinessOnly && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && snapshot.status === "ready" && snapshot.token && snapshot.route) {
         tab.readyEvidence = { token: snapshot.token, route: snapshot.route, lastUserId: snapshot.messages.findLast(message => message.role === "user")?.id ?? null, working: snapshot.working,
-            conversationIds: snapshot.conversations.map(row => row.id), ...(snapshot.sidebar ? { projects: [...snapshot.sidebar.groups.flatMap(group => [...group.items.flatMap(item => item.kind === "project" && item.actionable !== false ? [{ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}) }] : []), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? [{ id: "group:" + group.id, title: group.label, expanded: group.expanded }] : [])]), ...(snapshot.sidebar.projectPage?.tabs?.map(tab => ({ id: tab.id, title: tab.label, expanded: tab.selected })) ?? [])] } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
+            conversationIds: snapshot.conversations.map(row => row.id), historyAvailable: snapshot.sidebar?.pagination?.state === "available", ...(snapshot.sidebar ? { projects: [...snapshot.sidebar.groups.flatMap(group => [...group.items.flatMap(item => item.kind === "project" && item.actionable !== false ? [{ id: item.id, title: item.title, ...(item.expanded !== undefined ? { expanded: item.expanded } : {}) }] : []), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? [{ id: "group:" + group.id, title: group.label, expanded: group.expanded }] : [])]), ...(snapshot.sidebar.projectPage?.tabs?.map(tab => ({ id: tab.id, title: tab.label, expanded: tab.selected })) ?? [])] } : {}), ...(snapshot.toolRemovable === true && snapshot.toolMode ? { toolMode: snapshot.toolMode, toolRemovable: true } : {}) };
     }
     else if (!readinessOnly)
         delete tab.readyEvidence;
@@ -1522,7 +1537,7 @@ ipcMain.handle("equinox-shell:assistant-presentation-act", async (event, value) 
         return refuse("selection_changed");
     if (tab.actionUncertain || tab.attachmentSession?.hasState() || tab.sidebarActions?.isOpen() || tab.transcriptSession)
         return refuse("action_uncertain");
-    if (accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor)
+    if (accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("account-setting-confirmation-active");
     if (action.kind === "open" && (tab.nativeDraftPresent || tab.providerDraftPresent))
         return refuse("native_draft");
@@ -1579,7 +1594,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project", async (event, value) =
         typeof projectId !== "string" || !/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent)|project-tab:(?:chats|sources))$/u.test(projectId) || projectId.startsWith("group:") && operation === "open" ||
         projectId.startsWith("project-tab:") !== (operation === "select") ||
         (operation !== "expand" && operation !== "collapse" && operation !== "open" && operation !== "select") || tab.providerDraftPresent || operation === "open" && tab.nativeDraftPresent ||
-        assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor)
+        assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("sidebar-project-stale");
     const prior = tab.readyEvidence, project = prior?.projects?.find(row => row.id === projectId);
     if (prior?.token !== token || prior.route !== route || prior.working || !project || typeof project.expanded !== "boolean")
@@ -1599,6 +1614,43 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project", async (event, value) =
                 tab.sidebarProjectReview = { id: projectId, title: project.title, route, operation };
             }
             return result;
+        }, refuse("composer_busy"));
+    }
+    finally {
+        if (assistantHumanActionId === id)
+            assistantHumanActionId = null;
+    }
+});
+// Explicit local recent-history pagination. This is a bounded read-only
+// provider scroll; no query, destination or callback comes from the renderer.
+ipcMain.handle("equinox-shell:assistant-sidebar-load-more", async (event, value) => {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3)
+        return refuse("sidebar-history-unavailable");
+    const { tabId, route, token } = value;
+    const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
+        id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
+        !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession &&
+        !accountSettingsView?.textEditor && !accountSettingsView?.privacyConfirmation && !accountSettingsView?.shortcutEditor && !accountSettingsView?.pluginToolConfirmation &&
+        !view.assistantProvider.hasNativeMenu() && assistantBounds === null && !view.isProviderPresented() &&
+        typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
+    if (!compatible() || !id || !tab || !view || typeof route !== "string" || typeof token !== "string" || !token || token.length > 256 ||
+        tab.providerDraftPresent || tab.working || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
+        return refuse("sidebar-history-stale");
+    const prior = tab.readyEvidence;
+    if (prior?.token !== token || prior.route !== route || prior.working || !prior.historyAvailable)
+        return refuse("sidebar-history-stale");
+    assistantHumanActionId = id;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!compatible() || tab.readyEvidence !== prior || tab.readyEvidence.token !== token)
+                return refuse("sidebar-history-stale");
+            delete tab.readyEvidence;
+            // A scroll is read-only history discovery. An uncertain receipt does
+            // not quarantine the conversation itself: the next fresh snapshot
+            // can truthfully project newly loaded rows, but no scroll is replayed.
+            return view.assistantProvider.sidebarLoadMore(route, token, compatible).catch(() => ({ outcome: "uncertain", reason: "sidebar-history-unconfirmed" }));
         }, refuse("composer_busy"));
     }
     finally {
@@ -1637,14 +1689,14 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
         return await view.workerContinuity.withProviderMutation(async () => {
             if (!compatible())
                 return refuse("selection_changed");
-            if ((accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor) && !(kind === "account" && operation === "recover"))
+            if ((accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation) && !(kind === "account" && operation === "recover"))
                 return refuse("account-setting-confirmation-active");
             if (kind === "account") {
-                if (operation === "query" || operation === "select" && (optionId === "custom-instructions" || optionId === "model-improvement" || typeof optionId === "string" && /^keyboard-catalog:\d+$/u.test(optionId)))
+                if (operation === "query" || operation === "select" && (optionId === "custom-instructions" || optionId === "model-improvement" || typeof optionId === "string" && /^(?:keyboard-catalog|plugin-tool):\d+$/u.test(optionId)))
                     return refuse("account-settings-unavailable");
                 if (operation === "recover") {
                     if (accountSettingsView?.tabId === id && accountSettingsView.route === route)
-                        closeAccountSettingsView();
+                        closeAccountSettingsView("recover");
                     return { outcome: "confirmed" };
                 }
                 const settings = operation === "open" ? await openAccountSettingsView(id, view, route) : accountSettingsView;
@@ -1654,13 +1706,13 @@ ipcMain.handle("equinox-shell:assistant-native-menu", async (event, value) => {
                 const receipt = await settings.adapter.act(operation, typeof token === "string" ? token : undefined, typeof optionId === "string" ? optionId : undefined, current)
                     .catch(() => ({ outcome: "uncertain", reason: "account-settings-unavailable" }));
                 if ((operation === "close" || receipt.outcome !== "confirmed" && !receipt.menu) && accountSettingsView === settings)
-                    closeAccountSettingsView();
+                    closeAccountSettingsView("menu-receipt");
                 else if (accountSettingsView === settings)
                     accountSettingTargets(settings, receipt);
                 return receipt;
             }
             if (operation === "open")
-                closeAccountSettingsView();
+                closeAccountSettingsView("other-menu");
             const sessionReady = !tab.attachmentSession || tab.attachmentSession.canPick(), mac = process.platform === "darwin";
             const receipt = await view.assistantProvider.nativeMenu(kind, route, operation, typeof token === "string" ? token : undefined, typeof optionId === "string" ? optionId : undefined, sameOwner, typeof query === "string" ? query : undefined, undefined, Boolean(assistantAttachmentStaging && mac && sessionReady))
                 .catch(() => ({ outcome: "uncertain", reason: "provider_unavailable" }));
@@ -1693,7 +1745,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
         !tab.worker && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && assistantBounds === null && !view.isProviderPresented() &&
         typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
-    if (!shape || !id || !tab || !view || typeof route !== "string" || typeof rowId !== "string" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId) || !compatible() || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor)
+    if (!shape || !id || !tab || !view || typeof route !== "string" || typeof rowId !== "string" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId) || !compatible() || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("sidebar-selection-changed");
     if (operation === "open") {
         if (tab.providerDraftPresent || tab.working || tab.readyEvidence?.route !== route || tab.readyEvidence.working || !tab.readyEvidence.conversationIds.includes(rowId) || view.assistantProvider.hasNativeMenu() || tab.sidebarActions?.isOpen())
@@ -1706,12 +1758,12 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
-            if (!compatible() || tab.sidebarActions !== sidebar || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor)
+            if (!compatible() || tab.sidebarActions !== sidebar || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
                 return refuse("sidebar-selection-changed");
             if (operation === "open") {
                 if (tab.providerDraftPresent || tab.working || tab.readyEvidence?.route !== route || !tab.readyEvidence.conversationIds.includes(rowId) || view.assistantProvider.hasNativeMenu())
                     return refuse("sidebar-row-unavailable");
-                closeAccountSettingsView();
+                closeAccountSettingsView("sidebar");
                 delete tab.readyEvidence;
                 cancelAssistantDraftContext();
                 brainReview = null;
@@ -1790,12 +1842,13 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
             return refuse("transcript-token-invalid");
         if (active.phase === "uncertain" && request.operation !== "recover")
             return refuse("transcript-recovery-required");
-        if (request.operation === "begin-edit" && (active.phase !== "menu" || active.role !== "user") || (request.operation === "open-more" || request.operation === "open-feedback") && (active.phase !== "menu" || active.role !== "assistant") || request.operation === "open-fork" && (active.phase !== "more" || active.role !== "assistant") ||
-            (request.operation === "cancel-edit" || request.operation === "submit-edit") && active.phase !== "editing" || request.operation === "close" && active.phase === "editing" || request.operation === "copy" && (active.phase !== "menu" || !tab.transcriptCopyDigest))
+        if (request.operation === "begin-edit" && (active.phase !== "menu" || active.role !== "user") || (request.operation === "open-more" || request.operation === "open-feedback") && (active.phase !== "menu" || active.role !== "assistant") || request.operation === "open-fork" && (active.phase !== "more" || active.role !== "assistant") || request.operation === "prepare-retry" && (active.phase !== "more" || active.role !== "assistant") || (request.operation === "confirm-retry" || request.operation === "cancel-retry") && (active.phase !== "retry-confirm" || active.role !== "assistant") ||
+            (request.operation === "cancel-edit" || request.operation === "submit-edit" || request.operation === "abandon-edit") && active.phase !== "editing" || request.operation === "close" && (active.phase === "editing" || active.phase === "retry-confirm") || request.operation === "copy" && (active.phase !== "menu" || !tab.transcriptCopyDigest))
             return refuse("transcript-operation-unavailable");
-        if (request.operation === "submit-edit" && (tab.nativeDraftPresent || tab.working))
+        if ((request.operation === "submit-edit" || request.operation === "confirm-retry" || request.operation === "abandon-edit") && (tab.nativeDraftPresent || tab.working))
             return refuse("transcript-provider-busy");
     }
+    let closeUnchangedWorkspace = false;
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -1853,6 +1906,16 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 return refuse("transcript-token-invalid");
             const token = request.token;
             const operation = request.operation;
+            if (operation === "abandon-edit") {
+                const proof = await adapter.checkAbandonEdit(token, compatible).catch(() => refuse("edit-abandon-unverified"));
+                if (proof.outcome !== "confirmed" || !compatible() || tab.transcriptSession !== active)
+                    return refuse(proof.reason ?? "edit-abandon-unverified");
+                // The user explicitly chose to discard this unchanged native edit
+                // workspace. Destroy only this app-owned view after leaving the shared
+                // mutation lane. No provider-side Cancel, Send, delete or navigation.
+                closeUnchangedWorkspace = true;
+                return { outcome: "confirmed" };
+            }
             if (operation === "copy") {
                 const digest = tab.transcriptCopyDigest;
                 if (!digest || !compatible())
@@ -1890,7 +1953,7 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 tab.transcriptTerminal = { token, route: request.route, receipt };
                 return compatible() ? receipt : { outcome: "uncertain", reason: "copy-selection-changed" };
             }
-            const result = await (operation === "begin-edit" ? adapter.beginEdit(token) : operation === "open-more" ? adapter.openMore(token) : operation === "open-feedback" ? adapter.openFeedback(token) : operation === "open-fork" ? adapter.openFork(token) :
+            const result = await (operation === "begin-edit" ? adapter.beginEdit(token) : operation === "open-more" ? adapter.openMore(token) : operation === "open-feedback" ? adapter.openFeedback(token) : operation === "open-fork" ? adapter.openFork(token) : operation === "prepare-retry" ? adapter.prepareRetry(token, compatible) : operation === "confirm-retry" ? adapter.confirmRetry(token, request.confirmationToken, compatible) : operation === "cancel-retry" ? adapter.cancelRetry(token, request.confirmationToken, compatible) :
                 operation === "submit-edit" ? adapter.submitEdit(token, request.text, compatible) : operation === "cancel-edit" ? adapter.cancelEdit(token) :
                     operation === "recover" ? adapter.recover(token, compatible) : adapter.close(token)).catch(() => ({ outcome: "uncertain", reason: "transcript-action-unverified" }));
             if (assistantTabs.get(id) !== tab || tab.transcriptSession !== active)
@@ -1901,6 +1964,14 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                 return { outcome: "uncertain", reason: result.reason ?? "transcript-selection-changed" };
             }
             if (result.outcome === "confirmed") {
+                if (result.confirmation && !result.menu && !result.editor && result.confirmation.kind === "retry" && result.confirmation.label === "Regenerate response" && (operation === "prepare-retry" || operation === "recover")) {
+                    active.phase = "retry-confirm";
+                    return compatible() ? result : { outcome: "uncertain", reason: "transcript-selection-changed" };
+                }
+                if (result.confirmation) {
+                    active.phase = "uncertain";
+                    return { outcome: "uncertain", reason: "retry-confirmation-owner-changed" };
+                }
                 if (result.editor && result.editor.token === token) {
                     active.phase = "editing";
                     return compatible() ? result : { outcome: "uncertain", reason: "transcript-selection-changed" };
@@ -1915,12 +1986,20 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
                     active.phase = "uncertain";
                     return { outcome: "uncertain", reason: "transcript-receipt-owner-changed" };
                 }
-                // Confirmed dismissal or positively identified edit delivery; retain
+                if ((operation === "confirm-retry" || operation === "recover" && active.phase === "retry-confirm") && !result.retried) {
+                    active.phase = "uncertain";
+                    return { outcome: "uncertain", reason: "retry-delivery-unverified" };
+                }
+                if (result.retried && (!result.responseMessageId || !result.responseMessageId.endsWith(":assistant") || operation !== "confirm-retry" && operation !== "recover")) {
+                    active.phase = "uncertain";
+                    return { outcome: "uncertain", reason: "retry-receipt-owner-changed" };
+                }
+                // Confirmed dismissal or positively identified edit/retry delivery; retain
                 // only its minimal terminal receipt, never the original/new draft.
                 delete tab.transcriptSession;
                 delete tab.providerDraftPresent;
                 delete tab.transcriptCopyDigest;
-                tab.transcriptTerminal = { token, route: request.route, receipt: { outcome: "confirmed", ...(result.copied === false ? { copied: false } : {}), ...(result.deliveredMessageId ? { deliveredMessageId: result.deliveredMessageId } : {}) } };
+                tab.transcriptTerminal = { token, route: request.route, receipt: { outcome: "confirmed", ...(result.copied === false ? { copied: false } : {}), ...(result.retried && result.responseMessageId ? { retried: true, responseMessageId: result.responseMessageId } : {}), ...(result.deliveredMessageId ? { deliveredMessageId: result.deliveredMessageId } : {}) } };
                 await view.assistantProvider.snapshot({ readinessOnly: true }).catch(() => null);
                 return compatible() ? tab.transcriptTerminal.receipt : { outcome: "uncertain", reason: "transcript-selection-changed" };
             }
@@ -1928,7 +2007,27 @@ ipcMain.handle("equinox-shell:assistant-transcript-actions", async (event, value
         }, refuse("composer_busy"));
     }
     finally {
-        if (assistantHumanActionId === id)
+        if (closeUnchangedWorkspace) {
+            const safeToCheck = () => assistantHumanActionId === id && assistantTabs.get(id) === tab && tab.transcriptSession === active && active?.phase === "editing" &&
+                !tab.nativeDraftPresent && !tab.working && !tab.attachmentSession?.hasState() && compatible();
+            let lastProof = refuse("edit-abandon-selection-changed");
+            if (safeToCheck() && active && tab.transcriptActions) {
+                // Re-enter the shared mutation lane for the final read-only proof
+                // after the first admission. Keep the tab-specific human fence until
+                // the last read completes so no other shell action can intervene.
+                lastProof = await view.workerContinuity.withProviderMutation(() => safeToCheck() ? tab.transcriptActions.checkAbandonEdit(active.token, safeToCheck) : Promise.resolve(refuse("edit-abandon-selection-changed")), refuse("edit-abandon-provider-busy")).catch(() => refuse("edit-abandon-unverified"));
+            }
+            const closeAllowed = lastProof.outcome === "confirmed" && safeToCheck();
+            if (assistantHumanActionId === id)
+                assistantHumanActionId = null;
+            if (!closeAllowed)
+                return refuse(lastProof.reason ?? "edit-abandon-selection-changed");
+            // No await between the final exact owner/draft proof and disposal.
+            removeAssistantTab(id);
+            if (assistantTabs.has(id))
+                return refuse("edit-abandon-close-unverified");
+        }
+        else if (assistantHumanActionId === id)
             assistantHumanActionId = null;
     }
 });
@@ -1949,7 +2048,7 @@ ipcMain.handle("equinox-shell:assistant-attachment", async (event, value) => {
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
         !tab.worker && !tab.actionUncertain && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
     if (!shape || !bounded(token, 256) || typeof route !== "string" || restorableAssistantUrl(route) !== route || !id || !tab || !view || !parent ||
-        !compatible() || restorableAssistantUrl(view.contents.getURL()) !== route || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor)
+        !compatible() || restorableAssistantUrl(view.contents.getURL()) !== route || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("attachment-selection-changed");
     if (operation === "pick") {
         if (tab.providerDraftPresent || tab.attachmentSession && !tab.attachmentSession.canPick())
@@ -2034,13 +2133,13 @@ ipcMain.handle("equinox-shell:assistant-account-text", async (event, value) => {
         if (typeof route !== "string" || restorableAssistantUrl(route) !== route || restorableAssistantUrl(view.contents.getURL()) !== route)
             return "conversation-route";
         if (!settings || accountSettingsView !== settings || settings.tabId !== tabIdNow || settings.route !== route)
-            return "settings-owner";
+            return settings?.closeCause ? "settings-owner-" + settings.closeCause : "settings-owner";
         if (settings.view.webContents.isDestroyed() || !accountSettingsRoute(settings.view.webContents.getURL()))
             return "settings-document";
         return null;
     };
     const compatible = () => ownershipGate() === null;
-    const initialGate = !shape ? "shape" : !bounded(token, 256) ? "token" : !settings?.adapter.actText ? "adapter" : settings.privacyConfirmation ? "privacy" : settings.shortcutEditor ? "shortcut" : ownershipGate() ?? (assistantHumanActionId !== null ? "busy" : null);
+    const initialGate = !shape ? "shape" : !bounded(token, 256) ? "token" : !settings?.adapter.actText ? "adapter" : settings.privacyConfirmation ? "privacy" : settings.shortcutEditor ? "shortcut" : settings.pluginToolConfirmation ? "plugin-tool" : ownershipGate() ?? (assistantHumanActionId !== null ? "busy" : null);
     if (initialGate)
         return refuse(`account-text-selection-changed-entry-${initialGate}`);
     if (!settings || !view || !tabIdNow || typeof token !== "string")
@@ -2128,7 +2227,7 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut", async (event, value) 
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
         tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
         restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings && settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
-    if (!shape || !bounded(token, 256) || !settings || settings.textEditor || settings.privacyConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
+    if (!shape || !bounded(token, 256) || !settings || settings.textEditor || settings.privacyConfirmation || settings.pluginToolConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
         return refuse("account-shortcut-selection-changed");
     const target = operation === "open" && settings.shortcutTarget?.token === token ? settings.shortcutTarget.rows.find(row => row.id === fieldId) : undefined;
     if (operation === "open" ? !!settings.shortcutEditor || !target : settings.shortcutEditor?.token !== token)
@@ -2168,6 +2267,71 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut", async (event, value) 
             assistantHumanActionId = null;
     }
 });
+// Human confirmation for one exact tool availability setting in an
+// already verified connected-app detail. No generic agent action or
+// provider permission/disconnect is accepted on this channel.
+ipcMain.handle("equinox-shell:assistant-account-plugin-tool", async (event, value) => {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value))
+        return refuse("account-plugin-tool-unavailable");
+    const input = value, { tabId, route, operation, token, id: fieldId } = input;
+    const tabIdNow = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = tabIdNow ? assistantTabs.get(tabIdNow) : null, settings = accountSettingsView;
+    const bounded = (v, limit) => typeof v === "string" && v.length > 0 && v.length <= limit && !/[\u0000-\u001f\u007f]/u.test(v);
+    const shape = operation === "prepare" ? Object.keys(input).length === 5 && typeof fieldId === "string" && /^plugin-tool:\d+$/u.test(fieldId) :
+        operation === "confirm" || operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined : false;
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
+        tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
+        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
+        restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings &&
+        settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && settings.adapter.allowsPluginRoute(settings.view.webContents.getURL()));
+    if (!shape || !bounded(token, 256) || !settings || settings.textEditor || settings.privacyConfirmation || settings.shortcutEditor || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
+        return refuse("account-plugin-tool-selection-changed");
+    const target = operation === "prepare" && settings.pluginToolTarget?.token === token ? settings.pluginToolTarget : undefined;
+    const row = target?.rows.find(item => item.id === fieldId), confirmation = settings.pluginToolConfirmation;
+    if (operation === "prepare" ? !!confirmation || !target || !row : confirmation?.token !== token)
+        return refuse("account-plugin-tool-token-changed");
+    assistantHumanActionId = tabIdNow;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!compatible())
+                return refuse("account-plugin-tool-selection-changed");
+            delete settings.textTarget;
+            delete settings.privacyTarget;
+            delete settings.shortcutTarget;
+            delete settings.pluginToolTarget;
+            delete settings.pluginToolConfirmation;
+            const result = await settings.adapter.actPluginTool(operation, token, typeof fieldId === "string" ? fieldId : undefined, compatible).catch(() => ({ outcome: "uncertain", reason: "account-plugin-tool-unavailable" }));
+            if (!compatible()) {
+                if (accountSettingsView === settings)
+                    closeAccountSettingsView();
+                return { outcome: "uncertain", reason: "account-plugin-tool-selection-changed" };
+            }
+            if (result.outcome === "confirmed" && operation === "prepare" && target && row && result.confirmation && bounded(result.confirmation.token, 256) && result.confirmation.token !== token &&
+                result.confirmation.app === target.app && result.confirmation.tool === row.tool && result.confirmation.from === row.from && result.confirmation.to === !row.from) {
+                const next = { token: result.confirmation.token, app: target.app, tool: row.tool, from: row.from, to: !row.from };
+                settings.pluginToolConfirmation = next;
+                return { outcome: "confirmed", confirmation: next };
+            }
+            if (result.outcome === "confirmed" && operation !== "prepare" && !result.confirmation) {
+                const rows = result.menu?.items.filter(item => /^plugin-tool:\d+$/u.test(item.id) && item.label === confirmation?.tool && item.kind === "choice" && typeof item.selected === "boolean");
+                const verified = operation === "cancel" || confirmation && result.menu && result.menu.title === confirmation.app && result.menu.token !== token && rows?.length === 1 && rows[0].selected === confirmation.to;
+                if (verified) {
+                    if (result.menu)
+                        accountSettingTargets(settings, result);
+                    else
+                        closeAccountSettingsView();
+                    return { outcome: "confirmed", ...(result.menu ? { menu: result.menu } : {}) };
+                }
+            }
+            closeAccountSettingsView();
+            return { outcome: result.outcome === "refused" ? "refused" : "uncertain", reason: "account-plugin-tool-unverified" };
+        }, refuse("composer_busy"));
+    }
+    finally {
+        if (assistantHumanActionId === tabIdNow)
+            assistantHumanActionId = null;
+    }
+});
 // Model improvement is the only admitted privacy control. A verified menu
 // row permits preparation, not mutation. Only the local confirmation token
 // for its exact observed old/new boolean may dispatch the single consent
@@ -2186,7 +2350,7 @@ ipcMain.handle("equinox-shell:assistant-account-privacy", async (event, value) =
         tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
         restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings &&
         settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
-    if (!shape || !bounded(token) || !settings?.adapter.actPrivacy || settings.textEditor || settings.shortcutEditor || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
+    if (!shape || !bounded(token) || !settings?.adapter.actPrivacy || settings.textEditor || settings.shortcutEditor || settings.pluginToolConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
         return refuse("account-privacy-selection-changed");
     const target = settings.privacyTarget, confirmation = settings.privacyConfirmation;
     if (operation === "prepare" ? !!confirmation || target?.token !== token : confirmation?.token !== token)

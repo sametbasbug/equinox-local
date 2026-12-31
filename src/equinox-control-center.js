@@ -914,6 +914,15 @@ function assistantSidebarGroups(snapshot) {
     return groups;
 }
 const assistantProjectPending = new Map();
+const assistantProjectDiagnostics = new Map();
+const assistantProjectReasonCodes = new Set([
+    "sidebar-project-stale", "sidebar-project-unavailable", "sidebar-project-trigger-unconfirmed",
+    "sidebar-project-menu-owner", "sidebar-project-menu-not-open", "sidebar-project-menu-conflict", "sidebar-project-menu-link", "sidebar-project-menu-items", "sidebar-project-menu-unconfirmed",
+    "sidebar-project-home-label", "sidebar-project-settings-label", "sidebar-project-home-control", "sidebar-project-home-route-unconfirmed", "sidebar-project-home-route-mismatch", "sidebar-project-home-page-unconfirmed",
+    "sidebar-project-page-context", "sidebar-project-page-owner", "sidebar-project-page-main", "sidebar-project-page-heading", "sidebar-project-page-title",
+    "sidebar-project-disclosure-unconfirmed", "sidebar-project-tab-unconfirmed", "sidebar-project-unconfirmed"
+]);
+function verifiedProjectReason(value) { return typeof value === "string" && assistantProjectReasonCodes.has(value) ? value : ""; }
 function currentSidebarProject(id, snapshot = assistantPresentationSnapshot?.snapshot) {
     if (!snapshot?.sidebar || typeof id !== "string" || !/^project:g-p-[a-f0-9]{32}$/u.test(id))
         return null;
@@ -954,6 +963,7 @@ function reconcileSidebarProject(result) {
             snapshot.route === pending.route && (group ? group.label === pending.title && group.expanded === (pending.operation === "expand") : row?.title === pending.title && row.expanded === (pending.operation === "expand"));
     if (observed) {
         assistantProjectPending.delete(result.tabId);
+        assistantProjectDiagnostics.delete(result.tabId);
         if (assistantSelectedTab === result.tabId)
             assistantNativeNotice = "";
     }
@@ -970,6 +980,7 @@ async function invokeAssistantSidebarProject(id, operation) {
     saveAssistantDraft();
     const pending = { tabId: current.tabId, route: snapshot.route, id, title: tab?.label ?? group?.label ?? row.title, operation, ...(operation === "select" && page ? { projectId: page.id } : {}) };
     assistantNativeAction = { tabId: current.tabId, key: currentAssistantDraftKey(), kind: operation === "open" ? "project-open" : operation === "select" ? "project-tab" : "project-disclosure" };
+    assistantProjectDiagnostics.delete(pending.tabId);
     assistantNativeNotice = "";
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
@@ -980,6 +991,9 @@ async function invokeAssistantSidebarProject(id, operation) {
     }
     catch { /* A lost provider navigation receipt is never replayed. */ }
     finally {
+        const code = verifiedProjectReason(receipt?.reason);
+        if (code && receipt?.outcome !== "confirmed")
+            assistantProjectDiagnostics.set(pending.tabId, { route: pending.route, code });
         if (receipt?.outcome !== "confirmed" && receipt?.outcome !== "refused") {
             assistantProjectPending.set(pending.tabId, pending);
             if (assistantSelectedTab === pending.tabId)
@@ -1255,9 +1269,90 @@ async function openSidebarRowMenu(id, anchor) {
     renderSidebarRowMenu();
     await invokeSidebarRowMenu(assistantSidebarRowMenu, "open");
 }
+let assistantHistoryLoad = null;
+let assistantHistoryNotice = null;
+function recentSidebarIds(snapshot) {
+    const groups = snapshot?.sidebar?.groups.filter(group => group.id === "recent" && group.kind === "recent");
+    if (groups?.length !== 1 || groups[0]?.expanded !== true)
+        return null;
+    const rows = groups[0].items;
+    if (!rows.length || rows.some(row => row.kind !== "chat" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(row.id)))
+        return null;
+    const ids = rows.map(row => row.id);
+    return new Set(ids).size === ids.length ? ids : null;
+}
+function canLoadAssistantHistory() {
+    const current = assistantPresentationSnapshot, snapshot = current?.snapshot;
+    return !!window.equinoxShell?.assistantSidebarLoadMore && !!current && current.tabId === assistantSelectedTab && assistantReadySnapshot(snapshot) &&
+        !!snapshot?.route && !!snapshot.token && snapshot.sidebar?.pagination?.state === "available" && !!recentSidebarIds(snapshot) && !snapshot.working && assistantPresentationEligible() &&
+        !assistantHistoryLoad && !assistantNativeAction && !assistantMenuState && !assistantProviderOpen && !assistantReconcileBusy && !assistantUncertain.has(current.tabId) &&
+        !assistantExternalDraftTabs.has(current.tabId) && !attachmentBlocksTab(current.tabId) && !projectOperationBlocked(current.tabId) && !assistantAuxiliaryBlocksTab(current.tabId) &&
+        !$("assistant-native-search").value.trim();
+}
+async function loadAssistantHistory() {
+    if (!canLoadAssistantHistory())
+        return;
+    const current = assistantPresentationSnapshot, snapshot = current.snapshot, bridge = window.equinoxShell;
+    const ids = recentSidebarIds(snapshot);
+    const pending = { tabId: current.tabId, route: snapshot.route, previous: { ...snapshot, messages: [], activity: [] }, ids };
+    assistantHistoryLoad = pending;
+    assistantHistoryNotice = null;
+    assistantSidebarRowRefusal = null;
+    saveAssistantDraft();
+    assistantNativeAction = { tabId: pending.tabId, key: currentAssistantDraftKey(), kind: "history-more" };
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    renderAssistantPresentation();
+    let receipt = null;
+    try {
+        receipt = await bridge.assistantSidebarLoadMore({ tabId: pending.tabId, route: pending.route, token: snapshot.token });
+    }
+    catch { /* A scroll receipt can be lost; never dispatch it again automatically. */ }
+    finally {
+        if (assistantHistoryLoad === pending) {
+            pending.outcome = receipt?.outcome === "confirmed" ? "confirmed" : receipt?.outcome === "refused" ? "refused" : "uncertain";
+            assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: pending.outcome === "confirmed" ? "Refreshing the conversation list…" :
+                    receipt?.reason === "sidebar-history-no-new-rows" ? "No additional conversations appeared in this view." : pending.outcome === "refused" ? "More conversations could not be loaded." : "Additional conversations could not be verified. No request was repeated." };
+        }
+        assistantNativeAction = null;
+        invalidateAssistantPresentation(true);
+        syncEmbeddedChatLayout();
+    }
+}
+function reconcileAssistantHistory(result) {
+    const snap = result.snapshot;
+    if (assistantHistoryNotice && (assistantHistoryNotice.tabId !== result.tabId || snap.route !== null && snap.route !== assistantHistoryNotice.route || snap.reason === "sign-in"))
+        assistantHistoryNotice = null;
+    const pending = assistantHistoryLoad;
+    if (!pending)
+        return;
+    if (pending.tabId !== result.tabId || snap.route !== null && snap.route !== pending.route || snap.reason === "sign-in") {
+        assistantHistoryLoad = null;
+        return;
+    }
+    if (!pending.outcome || !assistantReadySnapshot(snap) || snap.route !== pending.route)
+        return;
+    const ids = recentSidebarIds(snap);
+    // Retain the prior projection during refresh. No stale ID gains a mutation
+    // token: action buttons still require the separate exact current snapshot.
+    if (!ids || ids.length < pending.ids.length || pending.ids.some((id, index) => ids[index] !== id)) {
+        assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: "Additional conversations could not be verified. No request was repeated." };
+        return;
+    }
+    assistantHistoryLoad = null;
+    if (ids.length > pending.ids.length) {
+        assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: "More conversations are now displayed." };
+    }
+    else if (pending.outcome === "confirmed") {
+        assistantHistoryNotice = { tabId: pending.tabId, route: pending.route, text: "Additional conversations could not be verified. No request was repeated." };
+    }
+}
 function renderAssistantSidebar(snapshot) {
     const host = $("assistant-native-conversations"), search = ($("assistant-native-search").value || "").trim().toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US");
     const current = assistantPresentationSnapshot?.tabId === assistantSelectedTab ? assistantPresentationSnapshot?.snapshot : undefined;
+    const pendingHistory = assistantHistoryLoad?.tabId === assistantSelectedTab && (!current?.route || current.route === assistantHistoryLoad.route) && current?.reason !== "sign-in" ? assistantHistoryLoad : null;
+    if (pendingHistory)
+        snapshot = pendingHistory.previous;
     const ready = assistantReadySnapshot(current), groups = assistantSidebarGroups(snapshot);
     const diagnostic = sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic);
     const refusal = assistantSidebarRowRefusal?.tabId === assistantSelectedTab && assistantSidebarRowRefusal.route === (current?.route ?? snapshot?.route) ? assistantSidebarRowRefusal : null;
@@ -1437,13 +1532,44 @@ function renderAssistantSidebar(snapshot) {
                 rowButton(item, groupKey + ":chat:" + item.id, 0);
         }
     }
+    const pagination = snapshot?.sidebar?.pagination?.state;
+    if (!search && pagination === "available" && window.equinoxShell?.assistantSidebarLoadMore) {
+        const key = "history:load-more";
+        let button = old.get(key);
+        if (!button) {
+            button = document.createElement("button");
+            button.type = "button";
+            button.dataset.listKey = key;
+            button.className = "assistant-native-history-more";
+            button.addEventListener("click", event => { if (event.isTrusted && !button.disabled)
+                void loadAssistantHistory(); });
+        }
+        const loading = !!pendingHistory && !pendingHistory.outcome;
+        button.textContent = localizeUiText(loading ? "Loading more conversations…" : "Load more conversations");
+        button.setAttribute("aria-busy", String(loading));
+        button.disabled = !canLoadAssistantHistory();
+        place(button, key);
+    }
+    else if (!search && (pagination === "at-end" || pagination === "limit")) {
+        const key = "history:pagination-note";
+        let footer = old.get(key);
+        if (!footer) {
+            footer = document.createElement("p");
+            footer.dataset.listKey = key;
+            footer.className = "assistant-native-sidebar-empty";
+        }
+        footer.textContent = localizeUiText(pagination === "at-end" ? "No more conversations are currently available in this view." : "The displayed history limit has been reached. Use Search all chats to find earlier conversations.");
+        place(footer, key);
+    }
     for (const [key, node] of old)
         if (!key || !wanted.has(key))
             node.remove();
-    const note = refusal ? refusal.notice ?? "Conversation actions could not be opened. Try again after the sidebar refreshes." : projectOperationBlocked(assistantSelectedTab) ? "Sidebar navigation could not be verified. Close this tab and reopen it to continue." : !snapshot ? (current?.status === "provider" ? "The conversation list is currently unavailable in Assistant." : "Loading conversations…") : search && !shownRows ? "No matching displayed chats." : (snapshot.sidebar?.partial || diagnostic) ? "Only the sidebar content currently available from ChatGPT is displayed." : !position ? "No chats available in this view." : "";
+    const historyNotice = assistantHistoryNotice?.tabId === assistantSelectedTab && assistantHistoryNotice.route === (current?.route ?? snapshot?.route) ? assistantHistoryNotice.text : "";
+    const note = refusal ? refusal.notice ?? "Conversation actions could not be opened. Try again after the sidebar refreshes." : historyNotice || (!pendingHistory?.outcome && pendingHistory ? "Loading more conversations…" : "") || (projectOperationBlocked(assistantSelectedTab) ? "Sidebar navigation could not be verified. Close this tab and reopen it to continue." : !snapshot ? (current?.status === "provider" ? "The conversation list is currently unavailable in Assistant." : "Loading conversations…") : search && !shownRows ? "No matching displayed chats." : (snapshot.sidebar?.partial || diagnostic) ? "Only the sidebar content currently available from ChatGPT is displayed." : !position ? "No chats available in this view." : "");
     $("assistant-native-history-note").hidden = !note;
     setText("assistant-native-history-note", note);
-    const diagnosticParts = [diagnostic, refusal?.reason, !snapshot && current?.status === "provider" ? sidebarSafeProjectionReason(current.eligibilityReason) || sidebarSafeProjectionReason(current.reason) : ""].filter(Boolean);
+    const projectDiagnostic = assistantSelectedTab ? assistantProjectDiagnostics.get(assistantSelectedTab) : undefined;
+    const diagnosticParts = [diagnostic, refusal?.reason, projectDiagnostic?.code, verifiedProjectReason(current?.eligibilityReason) || verifiedProjectReason(current?.reason), !snapshot && current?.status === "provider" ? sidebarSafeProjectionReason(current.eligibilityReason) || sidebarSafeProjectionReason(current.reason) : ""].filter(Boolean);
     const details = $("assistant-native-sidebar-diagnostic");
     details.hidden = diagnosticParts.length === 0;
     details.textContent = diagnosticParts.length ? localizeUiText("Sidebar diagnostic") + ": " + diagnosticParts.join("; ") : "";
@@ -1714,7 +1840,7 @@ function transcriptActionAvailable(item) {
 }
 function verifiedTranscriptMenu(menu) {
     return menu && transcriptBoundId(menu.token) && (menu.kind === undefined || ["message", "response", "more", "feedback", "fork"].includes(menu.kind)) && typeof menu.title === "string" && menu.title.length <= 160 && Array.isArray(menu.items) && menu.items.length <= 30 &&
-        menu.items.every(row => row && transcriptBoundId(row.id) && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 160 && ["edit", "more", "feedback", "fork", "copy", "unavailable", "information"].includes(row.kind) && typeof row.disabled === "boolean") && new Set(menu.items.map(row => row.id)).size === menu.items.length ? menu : null;
+        menu.items.every(row => row && transcriptBoundId(row.id) && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 160 && ["edit", "more", "feedback", "fork", "copy", "retry", "unavailable", "information"].includes(row.kind) && typeof row.disabled === "boolean") && new Set(menu.items.map(row => row.id)).size === menu.items.length ? menu : null;
 }
 function transcriptMenuMatchesRole(menu, role) {
     return menu.kind === undefined || role === "user" && menu.kind === "message" || role === "assistant" && ["response", "more", "feedback", "fork"].includes(menu.kind);
@@ -1722,15 +1848,19 @@ function transcriptMenuMatchesRole(menu, role) {
 function verifiedTranscriptEditor(editor) {
     return editor && transcriptBoundId(editor.token) && typeof editor.text === "string" && Number.isInteger(editor.maxLength) && editor.maxLength > 0 && editor.maxLength <= 12000 && editor.text.length <= editor.maxLength && typeof editor.canSubmit === "boolean" ? editor : null;
 }
+function verifiedTranscriptConfirmation(confirmation) {
+    return confirmation && confirmation.kind === "retry" && confirmation.label === "Regenerate response" && transcriptBoundId(confirmation.token) ? confirmation : null;
+}
 function forgetAssistantTranscriptAction() { if (assistantTranscriptAction) {
     assistantTranscriptAction.text = undefined;
     assistantTranscriptAction.editor = undefined;
+    assistantTranscriptAction.retryConfirmation = undefined;
     assistantTranscriptAction = null;
 } }
 function restoreAssistantTranscriptAction(result) {
     const observed = result.snapshot.transcriptAction;
     if (observed && observed.route === result.snapshot.route && transcriptRoute(observed.route) && transcriptBoundId(observed.messageId) && transcriptBoundId(observed.token) &&
-        (observed.role === "user" || observed.role === "assistant") && (observed.turnId === undefined || transcriptBoundId(observed.turnId)) && ["menu", "more", "feedback", "fork", "editing", "uncertain"].includes(observed.phase)) {
+        (observed.role === "user" || observed.role === "assistant") && (observed.turnId === undefined || transcriptBoundId(observed.turnId)) && ["menu", "more", "feedback", "fork", "retry-confirm", "editing", "uncertain"].includes(observed.phase)) {
         const previous = assistantTranscriptAction;
         if (previous && previous.tabId === result.tabId && previous.route === observed.route && previous.messageId === observed.messageId && previous.role === observed.role && previous.turnId === observed.turnId) {
             previous.token = observed.token;
@@ -1765,23 +1895,35 @@ async function invokeAssistantTranscript(state, operation) {
         return;
     if (operation === "open-fork" && (state.role !== "assistant" || state.menu?.kind !== "more" || !state.menu.items.some(row => row.kind === "fork" && !row.disabled)))
         return;
+    if (operation === "prepare-retry" && (state.role !== "assistant" || state.menu?.kind !== "more" || state.retryAttempted || !state.menu.items.some(row => row.kind === "retry" && !row.disabled)))
+        return;
+    if (operation === "confirm-retry" && (state.role !== "assistant" || state.retryAttempted || !state.retryConfirmation))
+        return;
+    if (operation === "cancel-retry" && !state.retryConfirmation)
+        return;
+    if (state.retryConfirmation && operation !== "confirm-retry" && operation !== "cancel-retry" && operation !== "recover")
+        return;
     if (operation === "copy" && (!rootMenu || state.copyAttempted || !state.menu?.items.some(row => row.kind === "copy" && !row.disabled)))
         return;
     if (operation === "submit-edit" && !assistantTranscriptCanSubmit(state))
         return;
     if (operation === "cancel-edit" && !state.editor)
         return;
+    if (operation === "abandon-edit" && (!state.editor || state.submitted || (state.text ?? state.editor.text) !== state.editor.text))
+        return;
     if (operation === "close" && !state.menu)
         return;
     const base = { tabId: state.tabId, route: state.route };
     const request = operation === "menu" ? { ...base, operation, messageId: state.messageId, role: state.role, ...(state.turnId ? { turnId: state.turnId } : {}) } :
-        operation === "submit-edit" ? { ...base, operation, token: state.token, text: state.text } : { ...base, operation, token: state.token };
+        operation === "submit-edit" ? { ...base, operation, token: state.token, text: state.text } : operation === "confirm-retry" || operation === "cancel-retry" ? { ...base, operation, token: state.token, confirmationToken: state.retryConfirmation.token } : { ...base, operation, token: state.token };
     state.busy = true;
     state.notice = "";
     if (operation === "submit-edit")
         state.submitted = true;
     if (operation === "copy")
         state.copyAttempted = true;
+    if (operation === "confirm-retry")
+        state.retryAttempted = true;
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
     renderAssistantPresentation();
@@ -1793,11 +1935,21 @@ async function invokeAssistantTranscript(state, operation) {
     if (assistantTranscriptAction !== state)
         return;
     state.busy = false;
-    const menu = verifiedTranscriptMenu(receipt?.menu), editor = verifiedTranscriptEditor(receipt?.editor);
-    if (receipt?.outcome === "confirmed" && menu && !editor && transcriptMenuMatchesRole(menu, state.role) && (operation === "menu" && (menu.kind === undefined || menu.kind === "message" || menu.kind === "response") || operation === "open-more" && (menu.kind === undefined || menu.kind === "more") || operation === "open-feedback" && menu.kind === "feedback" || operation === "open-fork" && menu.kind === "fork" || operation === "close" && menu.kind === "more" || operation === "recover")) {
+    const menu = verifiedTranscriptMenu(receipt?.menu), editor = verifiedTranscriptEditor(receipt?.editor), confirmation = verifiedTranscriptConfirmation(receipt?.confirmation);
+    if (receipt?.outcome === "confirmed" && confirmation && !menu && !editor && state.role === "assistant" && (operation === "prepare-retry" || operation === "recover")) {
+        state.retryConfirmation = confirmation;
+        state.menu = undefined;
+        state.editor = undefined;
+        state.uncertain = false;
+        state.needsMeta = false;
+        if (state.retryAttempted)
+            state.notice = "Previous retry could not be verified. No action was repeated.";
+    }
+    else if (receipt?.outcome === "confirmed" && menu && !editor && !confirmation && transcriptMenuMatchesRole(menu, state.role) && (operation === "menu" && (menu.kind === undefined || menu.kind === "message" || menu.kind === "response") || operation === "open-more" && (menu.kind === undefined || menu.kind === "more") || operation === "open-feedback" && menu.kind === "feedback" || operation === "open-fork" && menu.kind === "fork" || (operation === "close" || operation === "cancel-retry") && menu.kind === "more" || operation === "recover")) {
         state.menu = menu;
         state.token = menu.token;
         state.editor = undefined;
+        state.retryConfirmation = undefined;
         if (!state.submitted)
             state.text = undefined;
         state.uncertain = false;
@@ -1807,8 +1959,10 @@ async function invokeAssistantTranscript(state, operation) {
             state.notice = "Previous edit could not be verified. No action was repeated.";
         if (state.copyAttempted)
             state.notice = "Copy could not be verified. No action was repeated.";
+        if (state.retryAttempted)
+            state.notice = "Previous retry could not be verified. No action was repeated.";
     }
-    else if (receipt?.outcome === "confirmed" && editor && !menu && state.role === "user" && (operation === "begin-edit" || operation === "recover")) {
+    else if (receipt?.outcome === "confirmed" && editor && !menu && !confirmation && state.role === "user" && (operation === "begin-edit" || operation === "recover")) {
         state.menu = undefined;
         state.token = editor.token;
         state.editor = editor;
@@ -1818,16 +1972,23 @@ async function invokeAssistantTranscript(state, operation) {
         if (state.submitted)
             state.notice = "Previous edit could not be verified. No action was repeated.";
     }
-    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && receipt.copied === true && (operation === "copy" || operation === "recover")) {
+    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && !receipt.confirmation && receipt.retried === true && transcriptBoundId(receipt.responseMessageId) && receipt.responseMessageId.endsWith(":assistant") && (operation === "confirm-retry" || operation === "recover")) {
+        forgetAssistantTranscriptAction();
+        assistantNativeNotice = "A regenerated response was received.";
+        invalidateAssistantPresentation(true);
+        syncEmbeddedChatLayout();
+        return;
+    }
+    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && !receipt.confirmation && receipt.copied === true && (operation === "copy" || operation === "recover")) {
         forgetAssistantTranscriptAction();
         assistantNativeNotice = "Message copied.";
         invalidateAssistantPresentation(true);
         syncEmbeddedChatLayout();
         return;
     }
-    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor &&
+    else if (receipt?.outcome === "confirmed" && !receipt.menu && !receipt.editor && !receipt.confirmation &&
         ((operation === "submit-edit" || operation === "recover" && state.submitted) && transcriptBoundId(receipt.deliveredMessageId) && receipt.deliveredMessageId !== state.messageId ||
-            (operation === "close" || operation === "cancel-edit" || operation === "recover" && !state.submitted))) {
+            (operation === "close" || operation === "cancel-edit" || operation === "abandon-edit" || operation === "recover" && !state.submitted && !state.retryAttempted))) {
         forgetAssistantTranscriptAction();
         if (state.copyAttempted)
             assistantNativeNotice = "Copy could not be verified. No action was repeated.";
@@ -1850,12 +2011,15 @@ async function invokeAssistantTranscript(state, operation) {
             state.submitted = false;
         if (operation === "copy")
             state.copyAttempted = false;
-        state.notice = "The message action was not accepted.";
+        if (operation === "confirm-retry")
+            state.retryAttempted = false;
+        const code = receipt.reason && /^(?:transcript|prompt|assistant|message|provider|copy|edit|more|fork|feedback|retry)-[a-z0-9-]{1,100}$/u.test(receipt.reason) ? receipt.reason : null;
+        state.notice = code ? localizeUiText("The message action was not accepted.") + " (" + code + ")" : "The message action was not accepted.";
     }
     else {
         state.uncertain = true;
         state.needsMeta = true;
-        state.notice = "The message action could not be verified. Your edit is preserved and no action was repeated.";
+        state.notice = state.retryAttempted ? "Previous retry could not be verified. No action was repeated." : "The message action could not be verified. Your edit is preserved and no action was repeated.";
     }
     renderAssistantPresentation();
     syncEmbeddedChatLayout();
@@ -1881,10 +2045,10 @@ function renderAssistantTranscriptPanel(host, state) {
             return;
         event.preventDefault();
         event.stopPropagation();
-        void invokeAssistantTranscript(state, state.editor ? "cancel-edit" : "close");
+        void invokeAssistantTranscript(state, state.editor ? "cancel-edit" : state.retryConfirmation ? "cancel-retry" : "close");
     });
     const title = document.createElement("h3");
-    title.textContent = localizeUiText(state.editor ? "Edit message" : state.menu?.title ?? "Message actions");
+    title.textContent = localizeUiText(state.editor ? "Edit message" : state.retryConfirmation ? "Regenerate response" : state.menu?.title ?? "Message actions");
     panel.append(title);
     if (state.notice) {
         const note = document.createElement("p");
@@ -1910,7 +2074,17 @@ function renderAssistantTranscriptPanel(host, state) {
             void invokeAssistantTranscript(state, operation); });
         return node;
     }
-    if (state.editor) {
+    if (state.retryConfirmation) {
+        const explanation = document.createElement("p");
+        explanation.className = "assistant-native-inline-note";
+        explanation.textContent = localizeUiText("Regenerating this response may change the conversation from this point.");
+        panel.append(explanation);
+        const footer = document.createElement("div");
+        footer.className = "assistant-native-transcript-footer";
+        footer.append(button("Cancel", "cancel-retry", state.uncertain), button("Regenerate response", "confirm-retry", state.uncertain || !!state.retryAttempted, true));
+        panel.append(footer);
+    }
+    else if (state.editor) {
         const input = document.createElement("textarea");
         input.value = state.text ?? state.editor.text;
         input.maxLength = state.editor.maxLength;
@@ -1920,6 +2094,9 @@ function renderAssistantTranscriptPanel(host, state) {
         input.addEventListener("input", event => { if (event.isTrusted && !input.readOnly && assistantTranscriptAction === state) {
             state.text = input.value;
             send.disabled = !assistantTranscriptCanSubmit(state);
+            const abandon = panel.querySelector('[data-transcript-operation="abandon-edit"]');
+            if (abandon)
+                abandon.disabled = state.text !== state.editor?.text;
         } });
         panel.append(input);
         const explanation = document.createElement("p");
@@ -1929,6 +2106,8 @@ function renderAssistantTranscriptPanel(host, state) {
         const footer = document.createElement("div");
         footer.className = "assistant-native-transcript-footer";
         footer.append(button("Cancel", "cancel-edit", state.uncertain), send);
+        if (!state.uncertain && !state.submitted && (state.text ?? state.editor.text) === state.editor.text)
+            footer.append(button("Close tab without sending", "abandon-edit"));
         panel.append(footer);
     }
     else if (state.menu) {
@@ -1943,7 +2122,7 @@ function renderAssistantTranscriptPanel(host, state) {
             const root = state.menu.kind === undefined || state.menu.kind === "message" || state.menu.kind === "response";
             const operation = root && item.kind === "edit" && state.role === "user" && !state.submitted ? "begin-edit" :
                 root && item.kind === "more" && state.role === "assistant" ? "open-more" : root && item.kind === "feedback" && state.role === "assistant" ? "open-feedback" :
-                    state.menu.kind === "more" && item.kind === "fork" && state.role === "assistant" ? "open-fork" : root && item.kind === "copy" && !state.copyAttempted ? "copy" : null;
+                    state.menu.kind === "more" && item.kind === "fork" && state.role === "assistant" ? "open-fork" : state.menu.kind === "more" && item.kind === "retry" && state.role === "assistant" && !state.retryAttempted ? "prepare-retry" : root && item.kind === "copy" && !state.copyAttempted ? "copy" : null;
             if (operation) {
                 panel.append(button(item.label, operation, item.disabled || state.uncertain));
             }
@@ -2496,7 +2675,7 @@ function renderAssistantPresentation() {
     nativeMain.hidden = assistantProviderOpen;
     $("assistant-provider-panel").hidden = !assistantProviderOpen;
     $("assistant-native-title").textContent = display?.title || snapshot?.title || localizeUiText("New chat");
-    const progress = assistantNativeAction ? (assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : "Opening conversation…") :
+    const progress = assistantNativeAction ? (assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : assistantNativeAction.kind === "history-more" ? "Loading more conversations…" : "Opening conversation…") :
         snapshot?.working ? "Agent is responding…" : assistantAwaitingRefresh;
     const unsupported = snapshot?.status === "provider" && !assistantProviderOpen;
     const signedOut = snapshot?.reason === "sign-in";
@@ -2650,10 +2829,12 @@ function clearAssistantAccountText(menu) {
         delete menu.editor;
         delete menu.privacy;
         delete menu.shortcut;
+        delete menu.pluginTool;
     }
     $("assistant-native-account-shortcut-editor").hidden = true;
     $("assistant-native-account-shortcut-capture").value = "";
     $("assistant-native-account-privacy-confirmation").hidden = true;
+    $("assistant-native-account-plugin-tool-confirmation").hidden = true;
     for (const id of instructionFieldIds) {
         const input = assistantTextInput(id);
         input.value = "";
@@ -2717,7 +2898,7 @@ async function recoverAssistantAccountText(menu, restoreFocus = true) {
 }
 async function invokeAssistantAccountText(menu, operation, restoreFocus = true) {
     const bridge = window.equinoxShell;
-    if (!bridge?.assistantAccountText || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.accountTextRecovery || menu.privacy || menu.shortcut)
+    if (!bridge?.assistantAccountText || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.accountTextRecovery || menu.privacy || menu.shortcut || menu.pluginTool)
         return false;
     const editor = menu.editor, token = operation === "open" ? menu.menu?.token : editor?.token;
     if (!token || operation === "open" && (editor || !menu.menu?.items.some(isCustomInstructionsItem)))
@@ -2855,7 +3036,7 @@ function renderAssistantShortcut(menu) {
 }
 async function invokeAssistantShortcut(menu, operation, option, restoreFocus = true) {
     const bridge = window.equinoxShell, editor = menu.shortcut, token = operation === "open" ? menu.menu?.token : editor?.token;
-    if (!bridge?.assistantAccountShortcut || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.editor || menu.privacy || menu.accountTextRecovery || !token ||
+    if (!bridge?.assistantAccountShortcut || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.editor || menu.privacy || menu.pluginTool || menu.accountTextRecovery || !token ||
         (operation === "open" ? !option || !isAccountShortcutItem(option) || !menu.menu?.items.some(item => item.id === option.id && isAccountShortcutItem(item)) : !editor || editor.failed || operation === "apply" && !editor.chord))
         return false;
     menu.busy = true;
@@ -2911,6 +3092,81 @@ async function invokeAssistantShortcut(menu, operation, option, restoreFocus = t
 }
 function modelImprovementItem(item) {
     return item.id === "model-improvement" && item.label === "Improve the model for everyone" && item.kind === "choice" && item.control === "privacy-switch" && typeof item.selected === "boolean" && !item.disabled;
+}
+function pluginToolItem(item) {
+    return /^plugin-tool:\d+$/u.test(item.id) && item.kind === "choice" && item.control === "plugin-tool-switch" && typeof item.selected === "boolean" && !item.disabled;
+}
+function renderAssistantPluginTool(menu) {
+    const confirmation = menu.pluginTool;
+    if (!confirmation)
+        return;
+    $("assistant-native-account-plugin-tool-app").textContent = confirmation.app;
+    $("assistant-native-account-plugin-tool-name").textContent = confirmation.tool;
+    setText("assistant-native-account-plugin-tool-from", confirmation.from ? "On" : "Off");
+    setText("assistant-native-account-plugin-tool-to", confirmation.to ? "On" : "Off");
+    setText("assistant-native-account-plugin-tool-consequence", confirmation.to ?
+        "This makes this tool available to ChatGPT through the connected app. Existing permissions and approvals still apply." :
+        "This makes this tool unavailable to ChatGPT through the connected app. The app stays connected.");
+    setText("assistant-native-account-plugin-tool-confirm", confirmation.to ? "Turn on" : "Turn off");
+    $("assistant-native-account-plugin-tool-confirm").disabled = menu.busy;
+    $("assistant-native-account-plugin-tool-cancel").disabled = menu.busy;
+}
+async function invokeAssistantPluginTool(menu, operation, option, restoreFocus = true) {
+    const bridge = window.equinoxShell, confirmation = menu.pluginTool, token = operation === "prepare" ? menu.menu?.token : confirmation?.token, app = menu.menu?.title;
+    if (!bridge?.assistantAccountPluginTool || !sameAssistantMenu(menu) || menu.kind !== "account" || menu.busy || menu.editor || menu.privacy || menu.shortcut || menu.accountTextRecovery || !token ||
+        (operation === "prepare" ? !app || !option || !pluginToolItem(option) || !menu.menu?.items.some(item => item.id === option.id && pluginToolItem(item)) : !confirmation))
+        return false;
+    menu.busy = true;
+    menu.notice = "";
+    delete menu.reasonCode;
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    let pending;
+    try {
+        pending = bridge.assistantAccountPluginTool({ tabId: menu.tabId, route: menu.route, operation, token, ...(operation === "prepare" ? { id: option.id } : {}) });
+    }
+    catch { /* Never repeat an uncertain consent action. */ }
+    renderAssistantMenu();
+    renderAssistantPresentation();
+    let receipt = { outcome: "uncertain" };
+    try {
+        if (pending)
+            receipt = await pending;
+    }
+    catch { /* Never repeat an uncertain consent action. */ }
+    if (!sameAssistantMenu(menu))
+        return false;
+    menu.busy = false;
+    const observed = receipt?.confirmation;
+    if (receipt?.outcome === "confirmed" && operation === "prepare" && observed && typeof observed.token === "string" && observed.token !== token && observed.token.length > 0 && observed.token.length <= 256 && observed.app === app && observed.tool === option.label && observed.from === option.selected && observed.to === !option.selected) {
+        menu.pluginTool = { token: observed.token, app: observed.app, tool: observed.tool, from: observed.from, to: observed.to };
+        delete menu.menu;
+        renderAssistantMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    if (receipt?.outcome === "confirmed" && operation !== "prepare" && !observed) {
+        const fresh = freshAccountTextMenu(receipt.menu, token);
+        const matching = fresh?.items.filter(item => /^plugin-tool:\d+$/u.test(item.id) && item.label === confirmation.tool && item.kind === "choice" && typeof item.selected === "boolean");
+        if (operation === "cancel" || fresh?.title === confirmation.app && matching?.length === 1 && matching[0].selected === confirmation.to) {
+            clearAssistantAccountText(menu);
+            if (operation === "confirm")
+                showToast("Connected app tool setting updated.");
+            if (fresh) {
+                menu.menu = fresh;
+                menu.notice = "";
+                renderAssistantMenu(true);
+                renderAssistantPresentation();
+                return false;
+            }
+            forgetAssistantMenu(restoreFocus, true);
+            invalidateAssistantPresentation(true);
+            return true;
+        }
+    }
+    clearAssistantAccountText(menu);
+    menu.accountRecoveryNotice = "The connected app tool setting could not be verified. No change was repeated.";
+    return recoverAssistantAccountText(menu, restoreFocus);
 }
 function renderAssistantPrivacyConfirmation(menu) {
     const confirmation = menu.privacy;
@@ -3048,7 +3304,24 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
     privacyPanel.hidden = !menu.privacy;
     const shortcutPanel = $("assistant-native-account-shortcut-editor");
     shortcutPanel.hidden = !menu.shortcut;
-    items.hidden = !!menu.editor || !!menu.privacy || !!menu.shortcut;
+    const pluginToolPanel = $("assistant-native-account-plugin-tool-confirmation");
+    pluginToolPanel.hidden = !menu.pluginTool;
+    items.hidden = !!menu.editor || !!menu.privacy || !!menu.shortcut || !!menu.pluginTool;
+    if (menu.pluginTool) {
+        categories.replaceChildren();
+        categories.hidden = true;
+        items.replaceChildren();
+        $("assistant-native-account-empty").hidden = true;
+        $("assistant-native-account-partial").hidden = true;
+        renderAssistantPluginTool(menu);
+        positionAssistantMenu();
+        if (menu.busy)
+            popup.focus();
+        else if (focus)
+            requestAnimationFrame(() => { if (sameAssistantMenu(menu) && menu.pluginTool)
+                $("assistant-native-account-plugin-tool-cancel").focus(); });
+        return;
+    }
     if (menu.shortcut) {
         categories.replaceChildren();
         categories.hidden = true;
@@ -3100,7 +3373,8 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         button.type = "button";
         button.className = "assistant-native-menu-item";
         const privacySwitch = account && !categoryRow && modelImprovementItem(option) && !!window.equinoxShell?.assistantAccountPrivacy;
-        const accountSwitch = account && !categoryRow && (option.control === "switch" && typeof option.selected === "boolean" || privacySwitch);
+        const pluginSwitch = account && !categoryRow && pluginToolItem(option) && !!window.equinoxShell?.assistantAccountPluginTool;
+        const accountSwitch = account && !categoryRow && (option.control === "switch" && typeof option.selected === "boolean" || privacySwitch || pluginSwitch);
         if (account) {
             if (categoryRow)
                 button.classList.add("assistant-native-account-category");
@@ -3123,7 +3397,7 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
         const accountText = account && isCustomInstructionsItem(option) && !!window.equinoxShell?.assistantAccountText;
         const accountShortcut = account && isAccountShortcutItem(option) && !!window.equinoxShell?.assistantAccountShortcut;
         const attachmentOption = isAssistantAttachmentOption(menu, option);
-        button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText && !attachmentOption && !accountShortcut || option.control === "privacy-switch" && !privacySwitch;
+        button.disabled = menu.busy || option.disabled === true || option.kind === "dialog" && !accountText && !attachmentOption && !accountShortcut || option.control === "privacy-switch" && !privacySwitch || option.control === "plugin-tool-switch" && !pluginSwitch;
         const content = document.createElement("span");
         content.className = "assistant-native-menu-content";
         const label = document.createElement("strong");
@@ -3159,6 +3433,11 @@ function renderAssistantMenu(focus = false, focusHistorySearch = false) {
             if (privacySwitch) {
                 if (event.isTrusted)
                     void invokeAssistantAccountPrivacy(menu, "prepare");
+                return;
+            }
+            if (pluginSwitch) {
+                if (event.isTrusted)
+                    void invokeAssistantPluginTool(menu, "prepare", option);
                 return;
             }
             if (accountText) {
@@ -3327,6 +3606,14 @@ async function dismissAssistantMenu(restoreFocus = true) {
         return false;
     if (menu.accountTextRecovery)
         return recoverAssistantAccountText(menu, restoreFocus);
+    if (menu.pluginTool) {
+        const closed = await invokeAssistantPluginTool(menu, "cancel", undefined, restoreFocus);
+        if (closed)
+            return true;
+        if (menu.pluginTool || menu.accountTextRecovery)
+            return false;
+        return dismissAssistantMenu(restoreFocus);
+    }
     if (menu.privacy) {
         const closed = await invokeAssistantAccountPrivacy(menu, "cancel", restoreFocus);
         if (closed)
@@ -3444,6 +3731,10 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
     assistantPresentationSnapshot = result;
     const snap = result.snapshot, code = snap.eligibilityReason;
     reconcileSidebarProject(result);
+    reconcileAssistantHistory(result);
+    const projectDiagnostic = assistantProjectDiagnostics.get(result.tabId);
+    if (projectDiagnostic && !projectOperationBlocked(result.tabId) && snap.route !== null && snap.route !== projectDiagnostic.route)
+        assistantProjectDiagnostics.delete(result.tabId);
     if (assistantAttachmentReceiptView?.tabId === result.tabId)
         assistantAttachmentReceiptView = null;
     const attachment = verifiedAssistantAttachment(snap.attachment), ownedAttachment = attachment?.route === snap.route ? attachment : null;
@@ -3521,6 +3812,9 @@ function observeAssistantTabSelection(value) {
     for (const tabId of assistantProjectPending.keys())
         if (!wanted.has(tabId))
             assistantProjectPending.delete(tabId);
+    for (const tabId of assistantProjectDiagnostics.keys())
+        if (!wanted.has(tabId))
+            assistantProjectDiagnostics.delete(tabId);
     for (const tabId of assistantExternalDraftTabs)
         if (!wanted.has(tabId))
             assistantExternalDraftTabs.delete(tabId);
@@ -3566,6 +3860,8 @@ function observeAssistantTabSelection(value) {
         forgetAssistantTranscriptAction();
     assistantSelectedTab = value.activeId;
     assistantSidebarRowRefusal = null;
+    assistantHistoryLoad = null;
+    assistantHistoryNotice = null;
     assistantAttachmentReceiptView = null;
     lastEmbeddedLayout = "";
     if (assistantMenuState)
@@ -3734,6 +4030,8 @@ function syncAssistantPresentation() {
 }
 function disposeAssistantPresentation() {
     assistantPresentationDisposed = true;
+    assistantHistoryLoad = null;
+    assistantHistoryNotice = null;
     assistantSidebarRowMenu = null;
     renderSidebarRowMenu();
     forgetAssistantTranscriptAction();
@@ -3745,6 +4043,7 @@ function disposeAssistantPresentation() {
     assistantDrafts.clear();
     assistantUncertain.clear();
     assistantProjectPending.clear();
+    assistantProjectDiagnostics.clear();
     assistantExternalDraftTabs.clear();
     assistantAttachmentPresence.clear();
     assistantAttachmentPending.clear();
@@ -4032,6 +4331,10 @@ function bindAssistantPresentation() {
     } });
     $("assistant-native-account-text-save").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.editor)
         void invokeAssistantAccountText(menu, "save"); });
+    $("assistant-native-account-plugin-tool-confirm").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.pluginTool)
+        void invokeAssistantPluginTool(menu, "confirm"); });
+    $("assistant-native-account-plugin-tool-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.pluginTool)
+        void invokeAssistantPluginTool(menu, "cancel"); });
     $("assistant-native-account-privacy-confirm").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.privacy)
         void invokeAssistantAccountPrivacy(menu, "confirm"); });
     $("assistant-native-account-privacy-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.privacy)
@@ -4127,7 +4430,7 @@ function bindAssistantPresentation() {
             (next ?? $("assistant-native-menu")).focus();
             return;
         }
-        if (assistantMenuState?.editor || assistantMenuState?.privacy || assistantMenuState?.shortcut)
+        if (assistantMenuState?.editor || assistantMenuState?.privacy || assistantMenuState?.shortcut || assistantMenuState?.pluginTool)
             return;
         const rows = [...(account ? $("assistant-native-menu") : $("assistant-native-menu-items")).querySelectorAll(account ? ".assistant-native-menu-item:not(:disabled)" : "button:not(:disabled)")];
         if (!rows.length)
@@ -4264,7 +4567,35 @@ function bindAssistantTabs() {
         if (pending || assistantNativeAction || assistantReconcileBusy || assistantMenuState?.busy || assistantSidebarRowMenu?.busy || assistantTranscriptAction?.busy)
             return;
         if (assistantTranscriptAction) {
-            if (action !== "close" || id !== assistantTranscriptAction.tabId || !assistantTranscriptAction.uncertain || !window.confirm(localizeUiText("Close this tab with an unverified message action?")))
+            const session = assistantTranscriptAction;
+            if (action !== "close" || id !== session.tabId)
+                return;
+            if (!session.uncertain) {
+                // Offer an explicit escape only for an untouched native edit. Main
+                // independently proves the exact provider editor still unchanged.
+                if (!session.editor || session.submitted || session.busy || !session.token || (session.text ?? session.editor.text) !== session.editor.text || !bridge?.assistantTranscriptActions ||
+                    !window.confirm(localizeUiText("Close this tab without sending the unchanged edit?")))
+                    return;
+                pending = true;
+                try {
+                    const receipt = await bridge.assistantTranscriptActions({ tabId: session.tabId, route: session.route, operation: "abandon-edit", token: session.token });
+                    if (receipt.outcome === "confirmed") {
+                        forgetAssistantTranscriptAction();
+                        render(await bridge.assistantTabs({ action: "list" }));
+                    }
+                    else if (assistantTranscriptAction === session) {
+                        const code = receipt.reason && /^edit-[a-z0-9-]{1,100}$/u.test(receipt.reason) ? receipt.reason : null;
+                        session.notice = code ? localizeUiText("The message action was not accepted.") + " (" + code + ")" : "The message action was not accepted.";
+                        renderAssistantPresentation();
+                    }
+                }
+                catch { /* No provider action is dispatched by this close preflight. */ }
+                finally {
+                    pending = false;
+                }
+                return;
+            }
+            if (!window.confirm(localizeUiText("Close this tab with an unverified message action?")))
                 return;
         }
         if (assistantSidebarRowMenu) {

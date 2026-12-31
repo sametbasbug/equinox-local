@@ -1489,6 +1489,9 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-project-icon { flex:none;font-size:16px;color:var(--muted); }
 .assistant-native-conversation[style*="--sidebar-depth: 1"] { padding-inline-start:31px; }
 .assistant-native-conversation span { overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0; }
+.assistant-native-history-more { flex:none;min-height:31px;margin:6px 5px 2px;padding:6px 9px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--text-2);font:inherit;font-size:12px;font-weight:550;cursor:pointer;text-align:center; }
+.assistant-native-history-more:hover:not(:disabled) { background:var(--workspace-hover);color:var(--text); }
+.assistant-native-history-more:disabled { opacity:.6;cursor:default; }
 .assistant-native-sidebar-empty { color:var(--muted);font-size:11px;line-height:1.4;padding:3px 9px 5px;margin:0;flex:none; }
 .assistant-native-sidebar-diagnostic:not([hidden]) { position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;margin:0;padding:0;border:0; }
 .assistant-native-sidebar-note { color:var(--muted);font-size:12px;line-height:1.5;padding:8px 9px;margin:0; }

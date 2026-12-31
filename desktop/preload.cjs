@@ -93,6 +93,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
                 return Promise.resolve({ outcome: "refused", reason: "sidebar-user-gesture" });
             return ipcRenderer.invoke("equinox-shell:assistant-sidebar-action", value);
         },
+        assistantSidebarLoadMore: (value) => navigator.userActivation?.isActive ? ipcRenderer.invoke("equinox-shell:assistant-sidebar-load-more", value) : Promise.resolve({ outcome: "refused", reason: "sidebar-history-user-gesture" }),
         assistantSidebarProject: (value) => navigator.userActivation?.isActive ? ipcRenderer.invoke("equinox-shell:assistant-sidebar-project", value) : Promise.resolve({ outcome: "refused", reason: "sidebar-project-user-gesture" }),
         assistantTranscriptActions: (value) => {
             if (!navigator.userActivation?.isActive)
@@ -111,6 +112,8 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
             ipcRenderer.invoke("equinox-shell:assistant-account-shortcut", value) : Promise.resolve({ outcome: "refused", reason: "account-shortcut-user-activation-required" }),
         assistantAccountText: (value) => navigator.userActivation?.isActive ?
             ipcRenderer.invoke("equinox-shell:assistant-account-text", value) : Promise.resolve({ outcome: "refused", reason: "account-text-user-activation-required" }),
+        assistantAccountPluginTool: (value) => navigator.userActivation?.isActive ?
+            ipcRenderer.invoke("equinox-shell:assistant-account-plugin-tool", value) : Promise.resolve({ outcome: "refused", reason: "account-plugin-tool-user-activation-required" }),
         assistantAccountPrivacy: (value) => ipcRenderer.invoke("equinox-shell:assistant-account-privacy", value),
         assistantSignIn: (value) => ipcRenderer.invoke("equinox-shell:assistant-sign-in", value),
         assistantDraftPresence: (value) => ipcRenderer.invoke("equinox-shell:assistant-draft-presence", value),

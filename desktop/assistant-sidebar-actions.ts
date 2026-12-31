@@ -2,7 +2,7 @@ import {randomUUID} from "node:crypto";
 import type {WebContents} from "electron";
 
 export type AssistantSidebarAction="pin"|"unpin"|"rename"|"archive"|"share"|"copy-link"|"lock"|"move-project"|"delete";
-export type AssistantSidebarActionItem={id:AssistantSidebarAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean};
+export type AssistantSidebarActionItem={id:AssistantSidebarAction;label:string;disabled:boolean;confirmation?:boolean;text?:boolean;detail?:string};
 export type AssistantSidebarProjectTarget={id:string;label:string;disabled:boolean};
 export type AssistantSidebarActionReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantSidebarActionItem[];projectTargets?:AssistantSidebarProjectTarget[]};pending?:boolean;menuClosed?:boolean};
 type Probe={status:"open"|"closed"|"dispatched"|"confirmed"|"refused"|"waiting";reason?:string;items?:AssistantSidebarActionItem[];projectTargets?:AssistantSidebarProjectTarget[];restoredParent?:boolean;document?:string};
@@ -223,7 +223,7 @@ function sidebarOperation(input:Input):Probe{
       const copy=collection&&id==="copy-link"&&safeAction(item)&&!item.hasAttribute("aria-haspopup")&&exactNamed(item,/^(?:Copy link|Bağlantıyı kopyala)$/iu);
       const allow=move||copy||collection&&["pin","unpin","rename"].includes(id)&&safeAction(item)&&!item.hasAttribute("aria-haspopup")&&exactNamed(item,match[0]![1]);
       if(allow)choices.set(id,item);
-      items.push({id,label:copy?"Copy conversation link":raw,disabled:!allow,...(id==="archive"?{confirmation:true}:{}),...(id==="rename"?{text:true}:{})});
+      items.push({id,label:copy?"Copy conversation link":raw,disabled:!allow,...(!allow&&(id==="pin"||id==="unpin")?{detail:"sidebar-pin-menu-control"}:{}),...(id==="archive"?{confirmation:true}:{}),...(id==="rename"?{text:true}:{})});
     }
     if(choices.has("pin")&&choices.has("unpin"))return null;
     return {items,choices};
@@ -241,23 +241,31 @@ function sidebarOperation(input:Input):Probe{
   const historySections=()=>{
     const nav=historyNav(),sections:Array<{kind:HistoryGroup;content:Element;expanded:boolean}>=[];
     if(!nav)return sections;
-    const headings=shown(nav,"h2").filter(heading=>!heading.closest('[data-sidebar-archive-chatgpt-id],[data-sidebar-project-container-id]'));
-    if(headings.length>48)return sections;
-    for(const heading of headings){
-      const name=label(heading),kind=category(name);if(!kind||headings.filter(node=>category(label(node))===kind).length!==1)continue;
-      const inside=shown(heading,'button[aria-expanded]'),button=heading.closest('button[aria-expanded]')??(inside.length===1?inside[0]:null);
-      if(!(button instanceof HTMLButtonElement)||!["true","false"].includes(button.getAttribute("aria-expanded")??"")||
-        label(button)!==name||[button.getAttribute("aria-label"),button.getAttribute("title")].filter(value=>Boolean(value?.trim())).some(value=>tidy(value!)!==name))continue;
+    const candidates=Array.from(nav.querySelectorAll('section[data-app-action-sidebar-section][data-app-action-sidebar-section-heading][data-app-action-sidebar-section-collapsed][data-sidebar-recents]'));
+    if(candidates.length>16)return sections;
+    for(const section of candidates){
+      const internal=section.getAttribute("data-app-action-sidebar-section-heading"),kind:HistoryGroup|null=internal==="Pinned"?"pinned":internal==="Recents"?"recent":internal==="Projects"?"projects":null;
+      if(!kind||!visible(section)||section.getAttribute("data-app-action-sidebar-section")!==""||section.getAttribute("data-sidebar-recents")!==(kind==="recent"?"true":"false")||
+        candidates.filter(candidate=>candidate.getAttribute("data-app-action-sidebar-section-heading")===internal).length!==1)continue;
+      const headings=shown(section,"h2").filter(heading=>!heading.closest('[data-sidebar-archive-chatgpt-id],[data-sidebar-project-container-id]')&&heading.closest('section[data-app-action-sidebar-section]')===section);
+      if(headings.length!==1)continue;
+      const heading=headings[0]!;
+      const toggles=shown(section,'button[data-app-action-sidebar-section-toggle][aria-expanded]').filter(button=>button.closest('section[data-app-action-sidebar-section]')===section);
+      if(toggles.length!==1||!(toggles[0] instanceof HTMLButtonElement))continue;
+      const button=toggles[0];if(!button.contains(heading)&&!heading.contains(button))continue;
+      const ownHeading=label(heading),ownToggle=label(button),name=ownHeading||ownToggle;
+      if(!name||category(name)!==kind||ownHeading&&ownHeading!==name||ownToggle&&ownToggle!==name||
+        [heading.getAttribute("aria-label"),button.getAttribute("aria-label"),heading.getAttribute("title"),button.getAttribute("title")].filter(value=>Boolean(value?.trim())).some(value=>tidy(value!)!==name))continue;
       const expanded=button.getAttribute("aria-expanded")==="true";
+      if(!["true","false"].includes(button.getAttribute("aria-expanded")??"")||section.getAttribute("data-app-action-sidebar-section-collapsed")!==String(!expanded))continue;
       let content:Element|null=null;
-      for(let owner=heading.parentElement,depth=0;owner&&owner!==nav&&depth<6;owner=owner.parentElement,depth++){
-        if(headings.filter(candidate=>owner!.contains(candidate)&&category(label(candidate))!==null).length!==1)break;
+      for(let owner=heading.parentElement,depth=0;owner&&section.contains(owner)&&depth<6;owner=owner.parentElement,depth++){
         const headingChild=Array.from(owner.children).find(child=>child===heading||child.contains(heading));
-        const candidates=Array.from(owner.children).filter(child=>child!==headingChild&&child.matches('div[aria-hidden]'));
-        if(candidates.length===1){content=candidates[0]!;break;}
-        if(candidates.length>1)break;
+        const contentCandidates=Array.from(owner.children).filter(child=>child!==headingChild&&child.matches('div[aria-hidden]'));
+        if(contentCandidates.length===1){content=contentCandidates[0]!;break;}
+        if(contentCandidates.length>1||owner===section)break;
       }
-      if(!content||content.getAttribute("aria-hidden")!==(expanded?"false":"true"))continue;
+      if(!content||content.getAttribute("aria-hidden")!==(expanded?"false":"true")||content.contains(button))continue;
       sections.push({kind,content,expanded});
     }
     return sections;
@@ -267,14 +275,21 @@ function sidebarOperation(input:Input):Probe{
     const owners=historySections().filter(section=>section.expanded&&section.content.contains(row.row));
     return owners.length===1?owners[0]!.kind:"";
   };
-  const pinEligible=(state:State,action:AssistantSidebarAction)=>{
-    if(action!=="pin"&&action!=="unpin")return true;
+  const pinGate=(state:State,action:AssistantSidebarAction):string|null=>{
+    if(action!=="pin"&&action!=="unpin")return null;
     const row=current(state),source=action==="pin"?"recent":"pinned",destination=action==="pin"?"pinned":"recent";
-    return Boolean(row&&state.group===source&&groupOf(row)===source&&historySections().some(section=>section.kind===destination&&section.expanded));
+    if(!row)return "sidebar-pin-row-owner";
+    if(state.group!==source||groupOf(row)!==source)return "sidebar-pin-source-section";
+    const target=historySections().find(section=>section.kind===destination);
+    if(!target)return "sidebar-pin-destination-section";
+    return target.expanded?null:"sidebar-pin-destination-collapsed";
   };
   const parentMenu=(state:State,found:HTMLElement)=>{
     const parsed=parse(found);if(!parsed)return null;
-    for(const item of parsed.items)if((item.id==="pin"||item.id==="unpin")&&!pinEligible(state,item.id)){item.disabled=true;parsed.choices.delete(item.id);}
+    for(const item of parsed.items){
+      const gate=pinGate(state,item.id);
+      if(gate&&!item.disabled){item.disabled=true;item.detail=gate;parsed.choices.delete(item.id);}
+    }
     return parsed;
   };
   const restoreParent=(state:State):Probe|null=>{
