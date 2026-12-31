@@ -265,7 +265,7 @@ function pageSettings(input) {
         const sections = Array.from(detail.children).filter(n => n.matches("section") && visible(n));
         const skills = sections.filter(section => section.children.length === 2 && section.children[0] instanceof HTMLDivElement &&
             section.children[1] instanceof HTMLDivElement && ["Beceriler", "Skills"].includes(display(section.children[0])));
-        const counts = { sections: sections.length, skills: skills.length, rows: 0, verified: 0, ambiguous: 0 };
+        const counts = { sections: sections.length, skills: skills.length, rows: 0, verified: 0, ambiguous: 0, rowShape: 0, titleShape: 0, titleText: 0, titleProof: 0, switchShape: 0, switchLabel: 0, mutable: 0, permissionShape: 0, permissionLabel: 0, permissionValue: 0, permissionAction: 0 };
         const toolEvidence = [];
         if (skills.length === 1) {
             const grid = skills[0].children[1], candidates = Array.from(grid.children).filter(visible);
@@ -283,11 +283,28 @@ function pageSettings(input) {
                         counts.ambiguous++;
                         continue;
                     }
-                    const titleNode = action.children[0], name = display(titleNode);
+                    counts.rowShape++;
+                    // Real provider skill rows have a primary/description pair
+                    // nested in the left copy wrapper, with a separate icon slot.
+                    // Reading the entire wrapper would concatenate description and
+                    // fail the independent switch label check for every skill.
+                    const left = action.children[0], right = action.children[1];
+                    const copy = left.children.length === 1 && left.children[0] instanceof HTMLDivElement && left.children[0].children.length === 2 ? left.children[0] : null;
+                    const nestedTitle = copy?.children[0], nestedDescription = copy?.children[1];
+                    const pair = Boolean(nestedTitle instanceof HTMLDivElement && nestedDescription instanceof HTMLDivElement &&
+                        nestedTitle.classList.contains("text-default") && nestedTitle.classList.contains("font-medium") && nestedTitle.classList.contains("break-words") &&
+                        nestedDescription.classList.contains("text-secondary") && nestedDescription.classList.contains("text-xs") && nestedDescription.classList.contains("leading-4") &&
+                        right.children.length === 1 && right.children[0].matches("svg") && !nestedTitle.querySelector("button,a,input,textarea,select,[role=button],[role=link],[contenteditable]"));
+                    // Retain the already proved simpler direct title/description
+                    // layout only when its direct title matches the actual switch.
+                    const titleNode = pair ? nestedTitle : left, name = display(titleNode);
+                    if (pair)
+                        counts.titleShape++;
                     if (!name || !visible(titleNode) || !bounded(name)) {
                         counts.ambiguous++;
                         continue;
                     }
+                    counts.titleText++;
                     // Same detached-layout rule as verified catalog names: exact
                     // title DIV under the actual tool row, positive own innerText,
                     // bounded matching raw text, no hidden/foreign text.
@@ -322,16 +339,19 @@ function pageSettings(input) {
                         counts.ambiguous++;
                         continue;
                     }
+                    counts.titleProof++;
                     const switches = shown(control, 'button[role="switch"]');
                     if (switches.length !== 1 || shown(control, 'button,input,select,textarea,[role="button"],[role="switch"],[role="checkbox"]').some(n => n !== switches[0])) {
                         counts.ambiguous++;
                         continue;
                     }
+                    counts.switchShape++;
                     const node = switches[0], aria = node.getAttribute("aria-label"), checked = node.getAttribute("aria-checked");
                     if (seen.has(node) || ![`${name} kullan`, `Use ${name}`].includes(aria || "") || checked !== "true" && checked !== "false") {
                         counts.ambiguous++;
                         continue;
                     }
+                    counts.switchLabel++;
                     const selected = checked === "true", visibleState = display(node);
                     const stateNames = selected ? ["On", "Açık"] : ["Off", "Kapalı"];
                     const allowedNames = [aria, name, ...stateNames];
@@ -348,6 +368,8 @@ function pageSettings(input) {
                     const mutable = node.type === "button" && !node.form && localAction(node) && !node.disabled && node.getAttribute("aria-disabled") !== "true" && !node.hasAttribute("data-disabled") &&
                         node.getAttribute("aria-busy") !== "true" && !node.hasAttribute("aria-expanded") && (!node.getAttribute("aria-haspopup") || node.getAttribute("aria-haspopup") === "false") &&
                         (!visibleState || stateNames.includes(visibleState)) && (explicitTitle === null || allowedNames.includes(explicitTitle)) && linkedSafe;
+                    if (mutable)
+                        counts.mutable++;
                     seen.add(node);
                     proposed.push({ name, selected, node, row, mutable });
                 }
@@ -368,11 +390,25 @@ function pageSettings(input) {
         const permissionNames = ["İzin", "Permission"], permissionDetails = ["ChatGPT'nin bu eklentiyi kullanırken ne zaman izin istemesi gerektiğini seç", "Choose when ChatGPT should ask for permission when using this plugin"];
         const permissionValues = ["Her zaman sor", "Salt okunurlara izin ver", "Salt okunur araçlara izin ver", "Düşük riskli araçlara izin ver", "Tümüne izin ver", "Tüm araçlara izin ver", "Always ask", "Allow read-only tools", "Allow low-risk tools", "Allow all", "Allow all tools"];
         const permissionRows = shown(detail, "button").filter(n => {
-            if (!(n instanceof HTMLButtonElement) || n.type !== "button" || n.form || !localAction(n) || n.disabled || n.getAttribute("aria-disabled") === "true" || n.hasAttribute("data-disabled") || n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby") || n.hasAttribute("title") || n.children.length !== 2)
+            if (!(n instanceof HTMLButtonElement) || n.type !== "button" || n.form || n.children.length !== 2)
                 return false;
             const left = n.children[0], right = n.children[1], copy = left?.children[1], value = right?.children[0];
-            return left instanceof HTMLDivElement && right instanceof HTMLDivElement && left.children.length === 2 && right.children.length === 2 && copy instanceof HTMLDivElement && copy.children.length === 2 &&
-                permissionNames.includes(display(copy.children[0])) && permissionDetails.includes(display(copy.children[1])) && value instanceof HTMLSpanElement && visible(value) && permissionValues.includes(display(value));
+            const shape = left instanceof HTMLDivElement && right instanceof HTMLDivElement && left.children.length === 2 && right.children.length === 2 && copy instanceof HTMLDivElement && copy.children.length === 2 && value instanceof HTMLSpanElement;
+            if (!shape)
+                return false;
+            if (!permissionNames.includes(display(copy.children[0])))
+                return false;
+            counts.permissionShape++;
+            if (!permissionDetails.includes(display(copy.children[1])))
+                return false;
+            counts.permissionLabel++;
+            if (!visible(value) || !permissionValues.includes(display(value)))
+                return false;
+            counts.permissionValue++;
+            if (!localAction(n) || n.disabled || n.getAttribute("aria-disabled") === "true" || n.hasAttribute("data-disabled") || n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby") || n.hasAttribute("title"))
+                return false;
+            counts.permissionAction++;
+            return true;
         });
         if (permissionRows.length === 1) {
             const permission = permissionRows[0];
@@ -384,7 +420,7 @@ function pageSettings(input) {
         const details = shown(header, 'button').filter(n => ["Ayrıntıları görüntüle", "View details"].includes(display(n)));
         if (details.length === 1)
             rows.push({ node: null, action: "unavailable", item: { id: "plugin-view-details", label: "View details", disabled: true, kind: "dialog" } });
-        rows.push({ node: null, action: "unavailable", item: { id: "plugin-detail-diagnostic", label: "Other connected app settings are read-only", detail: `plugin-detail: sections=${counts.sections}; skills=${counts.skills}; rows=${counts.rows}; verified=${counts.verified}; ambiguous=${counts.ambiguous}; disconnect=${disconnect.length}; details=${details.length}`, disabled: true, kind: "dialog" } });
+        rows.push({ node: null, action: "unavailable", item: { id: "plugin-detail-diagnostic", label: "Other connected app settings are read-only", detail: `plugin-detail: sections=${counts.sections}; skills=${counts.skills}; rows=${counts.rows}; verified=${counts.verified}; ambiguous=${counts.ambiguous}; disconnect=${disconnect.length}; details=${details.length}; toolGates=${counts.rowShape}/${counts.titleShape}/${counts.titleText}/${counts.titleProof}/${counts.switchShape}/${counts.switchLabel}/${counts.mutable}; permissionGates=${counts.permissionShape}/${counts.permissionLabel}/${counts.permissionValue}/${counts.permissionAction}`, disabled: true, kind: "dialog" } });
         const fingerprint = JSON.stringify([state.document, route, target.label, rows.map(r => r.item)]);
         const view = { route, document: state.document, category: "Plugins", title: target.label, fingerprint, items: rows.map(r => r.item), popup: false, partial: true, popupPage: null, popupDiagnostic: "plugin-detail-readonly", pluginDetailOpen: true, navigation: [] };
         if (input.operation.startsWith("plugin-tool-")) {
