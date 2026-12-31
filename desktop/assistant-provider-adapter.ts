@@ -9,7 +9,7 @@ export type AssistantSidebarProject={id:string;title:string;kind:"project";activ
 export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean;actionable?:boolean};
 type ProjectTabId="project-tab:chats"|"project-tab:sources";
 type ProjectTab={id:ProjectTabId;label:string;selected:boolean};
-export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean}}};
+export type AssistantSidebar={groups:AssistantSidebarGroup[];partial:boolean;diagnostic?:string;historyDiagnostic?:string;pagination?:{state:"available"|"at-end"|"limit"};projectPage?:{id:string;title:string;canCompose?:boolean;composeReason?:string;tabs?:ProjectTab[];sourceCatalogue?:{state:"empty"|"unavailable";addAvailable:boolean;menuAvailable?:true}}};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
   route: string | null;
@@ -1265,14 +1265,39 @@ function providerOperation(input:ProbeInput):ProbeResult {
             if(!navigation.links.has(id)){navigation.links.set(id,node);navigation.conversations.push(child);}
           }else navigation.sidebar.partial=true;
         }else{
-          // Only report an empty visible catalogue when the exact selected
-          // panel contains no other visible text or interactive content.
-          // Do not claim source files/links are absent from other panels.
+          // Actual Sources panel has one exact local Add source trigger.
+          // Open only the verified source menu; source creation, upload
+          // and connectors remain unavailable until separately proven.
           const controls=boundedShown(tabs.panel,'button,a[href],input,textarea,[role="button"],[role="link"],[role="listitem"],[role="menuitem"],[contenteditable="true"],iframe',120);
           const add=controls?.filter(node=>node instanceof HTMLButtonElement&&node.getAttribute("type")==="button"&&node.getAttribute("aria-haspopup")==="menu"&&/^(?:Add source|Kaynak ekle)$/iu.test(ownedCompactText(node,100)));
-          const addText=add?.length===1?ownedCompactText(add[0]!,100):"";
-          const empty=Boolean(controls?.length===1&&addText&&textOf(tabs.panel).replace(/\s+/gu," ").trim()===addText);
-          project.sourceCatalogue={state:empty?"empty":"unavailable",addAvailable:false};
+          const trigger=add?.length===1&&add[0] instanceof HTMLButtonElement?add[0]:null;
+          const addText=trigger?ownedCompactText(trigger,100):"";
+          const menuAvailable=Boolean(trigger&&addText&&safeSidebarButton(trigger)&&trigger.id&&document.querySelectorAll('#'+CSS.escape(trigger.id)).length===1&&
+            trigger.getAttribute("aria-expanded")==="false"&&trigger.getAttribute("data-state")==="closed"&&
+            [trigger.getAttribute("aria-label"),trigger.getAttribute("title")].filter(value=>Boolean(value?.trim())).every(value=>value!.replace(/\s+/gu," ").trim()===addText)&&!trigger.hasAttribute("aria-labelledby"));
+          // A detached panel may return empty innerText despite a visible
+          // Add button. Only report visible-empty after bounded inspection
+          // proves no other rendered text/control outside this exact trigger.
+          let foreignText=false,visited=0;
+          const check=(node:Node,depth:number)=>{
+            if(foreignText||node===trigger)return;
+            if(++visited>128||depth>12){foreignText=true;return;}
+            if(node.nodeType===Node.TEXT_NODE){
+              if(!node.nodeValue?.trim())return;
+              const parent=node.parentElement;
+              if(parent&&!parent.closest('[hidden],[inert],[aria-hidden="true"],.sr-only')&&paintedIsland(parent))foreignText=true;
+              return;
+            }
+            if(!(node instanceof Element))return;
+            if(node!==tabs.panel){const css=getComputedStyle(node);
+              if(node.matches('[hidden],[inert],[aria-hidden="true"],.sr-only')||css.display==="none"||css.visibility!=="visible"||css.opacity==="0"||css.clip!=="auto"||/^(?:inset\(50%|circle\(0)/u.test(css.clipPath))return;
+            }
+            if(node.tagName.toLowerCase()==="svg"){if(node.querySelector("text"))foreignText=true;return;}
+            for(const child of node.childNodes)check(child,depth+1);
+          };
+          check(tabs.panel,0);
+          const empty=Boolean(controls?.length===1&&trigger&&addText&&!foreignText);
+          project.sourceCatalogue={state:empty?"empty":"unavailable",addAvailable:false,...(menuAvailable?{menuAvailable:true as const}:{})};
         }
       }else navigation.sidebar.partial=true;
     }
