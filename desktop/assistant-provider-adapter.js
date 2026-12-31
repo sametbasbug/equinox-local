@@ -1477,6 +1477,71 @@ function providerOperation(input) {
                     break;
                 }
             }
+        // Project child pagination is a separate actual list-owned control,
+        // not recent-history scrolling. Only the observed pinned-project
+        // archive-list marker is admitted; do not guess other provider keys.
+        for (const owner of projectOwners.values()) {
+            const { item, outer } = owner;
+            if (owner.group !== "pinned" || item.expanded !== true || item.actionable === false || !item.children?.length ||
+                projectRouteOf(originRoute) && projectIdOf(originRoute) === item.projectId)
+                continue;
+            const lists = boundedShown(outer, '[data-sidebar-archive-list][role="list"]', 8);
+            if (lists?.length !== 1)
+                continue;
+            const list = lists[0], marker = "chatgpt:pinned:" + item.projectId + ":threads";
+            if (list.getAttribute("data-sidebar-archive-list") !== marker || list.closest('[data-sidebar-project-container-id][data-sidebar-project-kind]') !== outer ||
+                ![item.title + " içindeki sohbetler", "Chats in " + item.title].includes(list.getAttribute("aria-label") ?? "") ||
+                all(nav, '[data-sidebar-archive-list]').filter(candidate => candidate.getAttribute("data-sidebar-archive-list") === marker).length !== 1)
+                continue;
+            const children = boundedShown(list, 'a[data-interactive-row-link][href]', 120);
+            if (!children?.length)
+                continue;
+            const ids = [];
+            let valid = true;
+            for (const node of children) {
+                const route = node instanceof HTMLAnchorElement ? routeOf(node.href) : null;
+                if (!route || projectIdOf(route) !== item.projectId || node.closest('[data-sidebar-project-container-id][data-sidebar-project-kind]') !== outer ||
+                    node.closest('[data-sidebar-archive-list]') !== list || !(node instanceof HTMLAnchorElement) || node.hasAttribute("download") || node.target && node.target !== "_self") {
+                    valid = false;
+                    break;
+                }
+                const id = new URL(route).pathname, chat = /\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1], row = node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
+                if (!chat || !row || !list.contains(row) || !node.closest('[data-thread-title-trigger]') || row.getAttribute("data-sidebar-archive-chatgpt-id") !== chat ||
+                    links.get(id) !== node || ids.includes(id)) {
+                    valid = false;
+                    break;
+                }
+                ids.push(id);
+            }
+            if (!valid || ids.length !== item.children.length || !ids.every((id, i) => item.children[i]?.id === id))
+                continue;
+            const buttons = all(list, 'button.sidebar-page-button');
+            if (buttons.length > 1)
+                continue;
+            let button = null, state = "at-end";
+            if (buttons.length === 1) {
+                const candidate = buttons[0], name = ownedCompactText(candidate, 100);
+                if (!(candidate instanceof HTMLButtonElement) || !visible(candidate) || candidate.parentElement?.getAttribute("role") !== "listitem" ||
+                    candidate.closest('[data-sidebar-archive-list]') !== list || candidate.getAttribute("type") !== "button" || candidate.getAttribute("data-color") !== "secondary" ||
+                    candidate.getAttribute("data-variant") !== "ghost" || candidate.getAttribute("data-size") !== "xl" || candidate.getAttribute("data-optically-align") !== "start" ||
+                    !["Daha fazla göster", "Show more"].includes(name) || [candidate.getAttribute("aria-label"), candidate.getAttribute("title")].filter(value => value !== null).some(value => clean(value, 100) !== name) ||
+                    candidate.hasAttribute("aria-labelledby") || candidate.querySelector('a,area,[href],[xlink\\:href],button,input,select,textarea,form,[role="button"],[role="link"],[contenteditable="true"]') ||
+                    candidate.closest('form,a,[href],[role="link"]') || ["form", "formaction", "formtarget", "formmethod", "formenctype", "formnovalidate", "target"].some(attr => candidate.hasAttribute(attr)))
+                    continue;
+                button = candidate;
+                if (candidate.getAttribute("aria-disabled") === "false" && candidate.getAttribute("aria-busy") === "false" && safeSidebarButton(candidate))
+                    state = "available";
+                else if (candidate.getAttribute("aria-busy") === "true" || candidate.getAttribute("aria-disabled") === "true" || candidate.disabled)
+                    state = "busy";
+                else
+                    continue;
+            }
+            if (conversations.length >= 120 || ids.length >= 120)
+                state = "limit";
+            owner.childPage = { list, button, ids, state };
+            if (state !== "busy")
+                item.childPagination = { state };
+        }
         // Keep actual provider row order in each group (pinned may mix project
         // and chat rows). No alphabetical sorting or invented recency.
         for (const group of groups)
@@ -1966,7 +2031,43 @@ function providerOperation(input) {
                     frameUnavailable: !action.frame && action.observer === 0 && action.trusted === 0 } : {}), ...(notifyAvailable ? { notifyAvailable: true } : {}) }, documentNonce: docNonce });
         if (input.expectedRoute !== originRoute || request.document !== docNonce || !input.expiresAt || Date.now() >= input.expiresAt)
             return result("refused");
-        const sidebar = sidebarContext(), fresh = sidebar ? sidebarProjection(sidebar).history : undefined;
+        const sidebar = sidebarContext(), projection = sidebar ? sidebarProjection(sidebar) : null;
+        if (request.projectId !== undefined) {
+            const id = request.projectId;
+            if (!/^project:g-p-[a-f0-9]{32}$/u.test(id) || !projection)
+                return result("refused");
+            const fresh = projection.projectOwners.get(id), page = fresh?.childPage;
+            const sameProject = (owner) => Boolean(fresh && fresh.outer === owner.outer && fresh.row === owner.row && fresh.button === owner.button &&
+                fresh.group === owner.group && fresh.item.title === owner.item.title && fresh.item.expanded === true);
+            const sameOwner = (owner, old) => Boolean(sameProject(owner) && page?.list === old.list);
+            if (request.operation === "verify") {
+                const pending = world.__equinoxAssistantProjectChildAction;
+                if (!pending || pending.route !== originRoute || pending.document !== docNonce || pending.id !== id || !sameProject(pending.owner) ||
+                    navigationRouteOf(location.href) !== originRoute || Date.now() >= input.expiresAt)
+                    return result("refused");
+                if (!page)
+                    return pending.page.list.isConnected && fresh.outer.contains(pending.page.list) ? result("waiting") : result("refused");
+                if (!sameOwner(pending.owner, pending.page))
+                    return result("refused");
+                const previous = pending.page.ids;
+                if (page.ids.length > previous.length && previous.every((value, index) => page.ids[index] === value) && new Set(page.ids).size === page.ids.length)
+                    return result("confirmed");
+                if (page.ids.length !== previous.length || !previous.every((value, index) => page.ids[index] === value))
+                    return result("refused");
+                return page.state === "at-end" ? result("at-end") : result("waiting");
+            }
+            const prior = world.__equinoxAssistantSidebarProjection, original = prior?.owners.get(id), old = original?.childPage;
+            if (request.operation !== "scroll" || !prior || prior.route !== originRoute || prior.document !== docNonce || !original || !old || !fresh || !page || !sameOwner(original, old) ||
+                old.state !== "available" || page.state !== "available" || !page.button || page.button !== old.button || !safeSidebarButton(page.button) ||
+                old.ids.length !== page.ids.length || !old.ids.every((value, index) => page.ids[index] === value) || (routeOf(location.href) ?? projectRouteOf(location.href)) !== originRoute ||
+                Date.now() >= input.expiresAt || world.__equinoxAssistantAdapterDocument !== docNonce)
+                return result("refused");
+            world.__equinoxAssistantProjectChildAction = { route: originRoute, document: docNonce, id, owner: fresh, page };
+            delete original.childPage; // consume exact admission; no replay
+            page.button.click();
+            return result("dispatched");
+        }
+        const fresh = projection?.history;
         const same = (owner) => Boolean(fresh && owner.scroller === fresh.scroller && owner.section === fresh.section && owner.heading === fresh.heading && owner.content === fresh.content);
         if (request.operation === "verify" || request.operation === "notify") {
             const admitted = world.__equinoxAssistantSidebarHistoryAction;
@@ -5015,7 +5116,7 @@ export function createAssistantProviderAdapter(contents) {
         const ready = projection.status === "ready" && identity && projection.route && typeof raw.documentNonce === "string";
         const token = ready ? (admitted?.identity === identity ? admitted.token : randomUUID()) : null;
         const value = { ...projection, token };
-        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, ...(value.toolRemovable && value.toolMode ? { toolMode: value.toolMode, toolRemovable: true } : {}), conversationIds: new Set(value.conversations.map(c => c.id)), historyAvailable: value.sidebar?.pagination?.state === "available", ...(value.sidebar?.projectCreateAvailable ? { projectCreateAvailable: true } : {}), projectIds: new Set([...(value.sidebar?.groups.flatMap(group => [...group.items.filter(item => item.kind === "project" && item.actionable !== false).map(item => item.id), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? ["group:" + group.id] : [])]) ?? []), ...(value.sidebar?.projectPage?.tabs?.map(tab => tab.id) ?? [])]) } : null;
+        admitted = ready && token ? { token, identity, route: projection.route, documentNonce: raw.documentNonce, lastUser, canSend: value.canSend, canStop: value.canStop, ...(value.toolRemovable && value.toolMode ? { toolMode: value.toolMode, toolRemovable: true } : {}), conversationIds: new Set(value.conversations.map(c => c.id)), historyAvailable: value.sidebar?.pagination?.state === "available", childHistoryIds: new Set(value.sidebar?.groups.flatMap(group => group.items.filter(item => item.kind === "project" && item.childPagination?.state === "available").map(item => item.id)) ?? []), ...(value.sidebar?.projectCreateAvailable ? { projectCreateAvailable: true } : {}), projectIds: new Set([...(value.sidebar?.groups.flatMap(group => [...group.items.filter(item => item.kind === "project" && item.actionable !== false).map(item => item.id), ...(typeof group.expanded === "boolean" && group.kind !== "other" && group.actionable !== false ? ["group:" + group.id] : [])]) ?? []), ...(value.sidebar?.projectPage?.tabs?.map(tab => tab.id) ?? [])]) } : null;
         if (value.status === "ready")
             cached = { epoch, at: Date.now(), value };
         return value;
@@ -5296,10 +5397,10 @@ export function createAssistantProviderAdapter(contents) {
             cached = null;
         }
     }
-    async function sidebarLoadMore(route, token, stillSelected) {
+    async function sidebarLoadMore(route, token, stillSelected, projectId) {
         const previous = admitted, start = epoch, selected = () => alive() && stillSelected();
         const sameDocument = () => selected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route;
-        if (!previous || previous.token !== token || previous.route !== route || !previous.historyAvailable || busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !sameDocument())
+        if (!previous || previous.token !== token || previous.route !== route || !(projectId === undefined ? previous.historyAvailable : /^project:g-p-[a-f0-9]{32}$/u.test(projectId) && previous.childHistoryIds.has(projectId)) || busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !sameDocument())
             return { outcome: "refused", reason: "sidebar-history-stale" };
         projectMenuTerminal = null;
         busy = true;
@@ -5311,7 +5412,7 @@ export function createAssistantProviderAdapter(contents) {
         const probe = async (operation) => {
             if (!sameDocument() || Date.now() >= deadline)
                 return null;
-            const receipt = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), sidebarHistory: { operation, document: previous.documentNonce } });
+            const receipt = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), sidebarHistory: { operation, document: previous.documentNonce, ...(projectId !== undefined ? { projectId } : {}) } });
             return receipt?.documentNonce === previous.documentNonce ? receipt.sidebarHistory ?? null : null;
         };
         try {

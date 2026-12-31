@@ -7,7 +7,7 @@ export type AssistantProviderBlock={kind:"paragraph"|"heading"|"code"|"quote"|"l
 export type AssistantHistoryCatalogueRow={id:string;title:string};
 export type AssistantHistoryCatalogueRead={rows:AssistantHistoryCatalogueRow[];state:"available"|"at-end"|"limit"};
 export type AssistantSidebarChat={id:string;title:string;kind:"chat";active:boolean;projectId?:string};
-export type AssistantSidebarProject={id:string;title:string;kind:"project";active:boolean;projectId:string;children?:AssistantSidebarChat[];expanded?:boolean;actionable?:boolean;projectMenuOwner?:true};
+export type AssistantSidebarProject={id:string;title:string;kind:"project";active:boolean;projectId:string;children?:AssistantSidebarChat[];expanded?:boolean;actionable?:boolean;projectMenuOwner?:true;childPagination?:{state:"available"|"at-end"|"limit"}};
 export type AssistantSidebarGroup={id:string;kind:"pinned"|"recent"|"projects"|"other";label:string;items:Array<AssistantSidebarChat|AssistantSidebarProject>;expanded?:boolean;actionable?:boolean};
 type ProjectTabId="project-tab:chats"|"project-tab:sources";
 type ProjectTab={id:ProjectTabId;label:string;selected:boolean};
@@ -80,15 +80,16 @@ type NativeAttachmentWorld={document:string;route:string;identity:string;form:HT
   insertion?:{text:string;userIdentity:string|null;observationIdentity:string};clicked?:boolean};
 type NativeAttachmentProbe={status:"admitted"|"confirmed"|"waiting"|"refused"|"dispatched"|"inserted";identity?:string;userIdentity?:string|null};
 type NativeSidebarGroupOwner={heading:Element;content:Element;button:HTMLButtonElement;item:AssistantSidebarGroup};
+type NativeProjectChildPage={list:Element;button:HTMLButtonElement|null;ids:string[];state:"available"|"at-end"|"limit"|"busy"};
 type NativeProjectCreateOwner={button:HTMLButtonElement;sidebar:Element;nav:Element};
 type NativeProjectCreateInput={document:string;operation:"open"|"read"|"prepare-save"|"verify-save"|"submit"|"cancel"|"verify-close";text?:string};
 type NativeProjectCreateProbe={status:"confirmed"|"inserted"|"dispatched"|"waiting"|"refused";reason?:string;baselineIds?:string[]};
 type NativeProjectCreateIdle={sidebar:Element;scope:ParentNode;form:HTMLFormElement|null;editor:HTMLElement|null;project?:ProjectComposerOwner};
 type NativeProjectCreateState={route:string;document:string;owner:NativeProjectCreateOwner;baselineIds:string[];idle:NativeProjectCreateIdle;dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;submit?:HTMLButtonElement;close?:HTMLButtonElement;icon?:HTMLButtonElement;memory?:HTMLButtonElement;typed?:string;submitted?:boolean;cancelled?:boolean};
-type NativeSidebarProjectOwner={outer:Element;row:Element;button:HTMLButtonElement;overflow:HTMLButtonElement|null;item:AssistantSidebarProject;group?:"pinned"|"projects"};
+type NativeSidebarProjectOwner={outer:Element;row:Element;button:HTMLButtonElement;overflow:HTMLButtonElement|null;item:AssistantSidebarProject;group?:"pinned"|"projects";childPage?:NativeProjectChildPage};
 type NativeProjectTabOwner={projectId:string;main:Element;button:HTMLButtonElement;panelId:string;item:ProjectTab};
 type NativeSidebarHistoryOwner={scroller:HTMLDivElement;section:Element;heading:Element;content:Element;ids:string[];state:"available"|"at-end"|"limit";top:number;max:number;lastAnchor?:Element};
-type NativeSidebarHistoryInput={operation:"scroll"|"verify"|"notify";document:string};
+type NativeSidebarHistoryInput={operation:"scroll"|"verify"|"notify";document:string;projectId?:string};
 type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused";notifyAvailable?:boolean;diagnostic?:string;frameUnavailable?:boolean};
 type NativeSidebarHistoryAction={route:string;document:string;owner:NativeSidebarHistoryOwner;started:number;events:number;trusted:number;observer:number;hit:boolean;frame:boolean;notified:boolean;cleanup:()=>void};
 type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"read-menu"|"read-menu-owner"|"choose-home"|"choose-rename"|"choose-pin"|"choose-unpin"|"read-rename"|"rename-save"|"rename-cancel"|"verify-rename"|"verify-transfer"|"close-menu"|"verify-close";expanded?:boolean;menuOnly?:boolean;text?:string};
@@ -792,7 +793,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantProjectComposer?:ProjectComposerOwner;__equinoxAssistantProjectInsertion?:ProjectComposerInsertion;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>;history?:NativeSidebarHistoryOwner;create?:NativeProjectCreateOwner};__equinoxAssistantProjectCreate?:NativeProjectCreateState;__equinoxAssistantSidebarHistoryAction?:NativeSidebarHistoryAction;__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string;projectId?:string}};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantNativeMenu?:NativeMenuWorld;__equinoxAssistantNativeAttachment?:NativeAttachmentWorld;__equinoxAssistantProjectComposer?:ProjectComposerOwner;__equinoxAssistantProjectInsertion?:ProjectComposerInsertion;__equinoxAssistantSidebarProjection?:{route:string;document:string;owners:Map<string,NativeSidebarProjectOwner>;groups:Map<string,NativeSidebarGroupOwner>;tabs?:Map<string,NativeProjectTabOwner>;history?:NativeSidebarHistoryOwner;create?:NativeProjectCreateOwner};__equinoxAssistantProjectCreate?:NativeProjectCreateState;__equinoxAssistantSidebarHistoryAction?:NativeSidebarHistoryAction;__equinoxAssistantProjectChildAction?:{route:string;document:string;id:string;owner:NativeSidebarProjectOwner;page:NativeProjectChildPage};__equinoxAssistantProjectTabAction?:{route:string;document:string;id:string;projectId:string;title:string};__equinoxAssistantSidebarGroupAction?:{route:string;document:string;id:string;title:string;expanded:boolean};__equinoxAssistantSidebarAction?:NativeSidebarProjectAction;__equinoxAssistantOwnedHint?:OwnedHint;__equinoxAssistantHintObservation?:HintObservation;__equinoxAssistantHintRemoval?:HintRemoval;__equinoxAssistantHintInsertion?:HintInsertion;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null};__equinoxAssistantAliasAdmission?:{document:string;expiresAt:number;alias?:string;route?:string;expectedText?:string;expectedToolLabel?:string;projectId?:string}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
   if(world.__equinoxAssistantAliasAdmission&&!world.__equinoxAssistantAliasAdmission.route&&Date.now()>=world.__equinoxAssistantAliasAdmission.expiresAt)delete world.__equinoxAssistantAliasAdmission;
@@ -1182,6 +1183,52 @@ function providerOperation(input:ProbeInput):ProbeResult {
       }
       if(conversations.length>=120){partial=true;break;}
     }
+    // Project child pagination is a separate actual list-owned control,
+    // not recent-history scrolling. Only the observed pinned-project
+    // archive-list marker is admitted; do not guess other provider keys.
+    for(const owner of projectOwners.values()){
+      const {item,outer}=owner;
+      if(owner.group!=="pinned"||item.expanded!==true||item.actionable===false||!item.children?.length||
+        projectRouteOf(originRoute)&&projectIdOf(originRoute)===item.projectId)continue;
+      const lists=boundedShown(outer,'[data-sidebar-archive-list][role="list"]',8);
+      if(lists?.length!==1)continue;
+      const list=lists[0]!,marker="chatgpt:pinned:"+item.projectId+":threads";
+      if(list.getAttribute("data-sidebar-archive-list")!==marker||list.closest('[data-sidebar-project-container-id][data-sidebar-project-kind]')!==outer||
+        ![item.title+" içindeki sohbetler","Chats in "+item.title].includes(list.getAttribute("aria-label")??"")||
+        all(nav,'[data-sidebar-archive-list]').filter(candidate=>candidate.getAttribute("data-sidebar-archive-list")===marker).length!==1)continue;
+      const children=boundedShown(list,'a[data-interactive-row-link][href]',120);
+      if(!children?.length)continue;
+      const ids:string[]=[];let valid=true;
+      for(const node of children){
+        const route=node instanceof HTMLAnchorElement?routeOf(node.href):null;
+        if(!route||projectIdOf(route)!==item.projectId||node.closest('[data-sidebar-project-container-id][data-sidebar-project-kind]')!==outer||
+          node.closest('[data-sidebar-archive-list]')!==list||!(node instanceof HTMLAnchorElement)||node.hasAttribute("download")||node.target&&node.target!=="_self"){valid=false;break;}
+        const id=new URL(route).pathname,chat=/\/c\/([A-Za-z0-9_-]{8,160})$/u.exec(route)?.[1],row=node.closest('[role="group"][data-sidebar-archive-chatgpt-id][data-sidebar-cycle-item]');
+        if(!chat||!row||!list.contains(row)||!node.closest('[data-thread-title-trigger]')||row.getAttribute("data-sidebar-archive-chatgpt-id")!==chat||
+          links.get(id)!==node||ids.includes(id)){valid=false;break;}
+        ids.push(id);
+      }
+      if(!valid||ids.length!==item.children.length||!ids.every((id,i)=>item.children![i]?.id===id))continue;
+      const buttons=all(list,'button.sidebar-page-button');
+      if(buttons.length>1)continue;
+      let button:HTMLButtonElement|null=null,state:NativeProjectChildPage["state"]="at-end";
+      if(buttons.length===1){
+        const candidate=buttons[0]!,name=ownedCompactText(candidate,100);
+        if(!(candidate instanceof HTMLButtonElement)||!visible(candidate)||candidate.parentElement?.getAttribute("role")!=="listitem"||
+          candidate.closest('[data-sidebar-archive-list]')!==list||candidate.getAttribute("type")!=="button"||candidate.getAttribute("data-color")!=="secondary"||
+          candidate.getAttribute("data-variant")!=="ghost"||candidate.getAttribute("data-size")!=="xl"||candidate.getAttribute("data-optically-align")!=="start"||
+          !["Daha fazla göster","Show more"].includes(name)||[candidate.getAttribute("aria-label"),candidate.getAttribute("title")].filter(value=>value!==null).some(value=>clean(value!,100)!==name)||
+          candidate.hasAttribute("aria-labelledby")||candidate.querySelector('a,area,[href],[xlink\\:href],button,input,select,textarea,form,[role="button"],[role="link"],[contenteditable="true"]')||
+          candidate.closest('form,a,[href],[role="link"]')||["form","formaction","formtarget","formmethod","formenctype","formnovalidate","target"].some(attr=>candidate.hasAttribute(attr)))continue;
+        button=candidate;
+        if(candidate.getAttribute("aria-disabled")==="false"&&candidate.getAttribute("aria-busy")==="false"&&safeSidebarButton(candidate))state="available";
+        else if(candidate.getAttribute("aria-busy")==="true"||candidate.getAttribute("aria-disabled")==="true"||candidate.disabled)state="busy";
+        else continue;
+      }
+      if(conversations.length>=120||ids.length>=120)state="limit";
+      owner.childPage={list,button,ids,state};
+      if(state!=="busy")item.childPagination={state};
+    }
     // Keep actual provider row order in each group (pinned may mix project
     // and chat rows). No alphabetical sorting or invented recency.
     for(const group of groups)group.items.sort((a,b)=>{
@@ -1556,7 +1603,35 @@ function providerOperation(input:ProbeInput):ProbeResult {
       ({observation:base("provider","sidebar-history",originRoute),sidebarHistory:{status,...(action?{diagnostic:historyWakeDiagnostic(action),
         frameUnavailable:!action.frame&&action.observer===0&&action.trusted===0}:{}),...(notifyAvailable?{notifyAvailable:true}:{})},documentNonce:docNonce});
     if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt)return result("refused");
-    const sidebar=sidebarContext(),fresh=sidebar?sidebarProjection(sidebar).history:undefined;
+    const sidebar=sidebarContext(),projection=sidebar?sidebarProjection(sidebar):null;
+    if(request.projectId!==undefined){
+      const id=request.projectId;
+      if(!/^project:g-p-[a-f0-9]{32}$/u.test(id)||!projection)return result("refused");
+      const fresh=projection.projectOwners.get(id),page=fresh?.childPage;
+      const sameProject=(owner:NativeSidebarProjectOwner)=>Boolean(fresh&&fresh.outer===owner.outer&&fresh.row===owner.row&&fresh.button===owner.button&&
+        fresh.group===owner.group&&fresh.item.title===owner.item.title&&fresh.item.expanded===true);
+      const sameOwner=(owner:NativeSidebarProjectOwner,old:NativeProjectChildPage)=>Boolean(sameProject(owner)&&page?.list===old.list);
+      if(request.operation==="verify"){
+        const pending=world.__equinoxAssistantProjectChildAction;
+        if(!pending||pending.route!==originRoute||pending.document!==docNonce||pending.id!==id||!sameProject(pending.owner)||
+          navigationRouteOf(location.href)!==originRoute||Date.now()>=input.expiresAt)return result("refused");
+        if(!page)return pending.page.list.isConnected&&fresh!.outer.contains(pending.page.list)?result("waiting"):result("refused");
+        if(!sameOwner(pending.owner,pending.page))return result("refused");
+        const previous=pending.page.ids;
+        if(page.ids.length>previous.length&&previous.every((value,index)=>page.ids[index]===value)&&new Set(page.ids).size===page.ids.length)return result("confirmed");
+        if(page.ids.length!==previous.length||!previous.every((value,index)=>page.ids[index]===value))return result("refused");
+        return page.state==="at-end"?result("at-end"):result("waiting");
+      }
+      const prior=world.__equinoxAssistantSidebarProjection,original=prior?.owners.get(id),old=original?.childPage;
+      if(request.operation!=="scroll"||!prior||prior.route!==originRoute||prior.document!==docNonce||!original||!old||!fresh||!page||!sameOwner(original,old)||
+        old.state!=="available"||page.state!=="available"||!page.button||page.button!==old.button||!safeSidebarButton(page.button)||
+        old.ids.length!==page.ids.length||!old.ids.every((value,index)=>page.ids[index]===value)||(routeOf(location.href)??projectRouteOf(location.href))!==originRoute||
+        Date.now()>=input.expiresAt||world.__equinoxAssistantAdapterDocument!==docNonce)return result("refused");
+      world.__equinoxAssistantProjectChildAction={route:originRoute,document:docNonce,id,owner:fresh,page};
+      delete original.childPage; // consume exact admission; no replay
+      page.button.click();return result("dispatched");
+    }
+    const fresh=projection?.history;
     const same=(owner:NativeSidebarHistoryOwner)=>Boolean(fresh&&owner.scroller===fresh.scroller&&owner.section===fresh.section&&owner.heading===fresh.heading&&owner.content===fresh.content);
     if(request.operation==="verify"||request.operation==="notify"){
       const admitted=world.__equinoxAssistantSidebarHistoryAction;
@@ -3807,7 +3882,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   let projectMenuTerminal:{id:string;originRoute:string;route:string;epoch:number}|null=null;
   let projectMenuSession:{route:string;id:string;epoch:number;document:string;title?:string;token?:string;items?:AssistantProjectMenuItem[];phase:"opening"|"open"|"rename-opening"|"editing"|"acting"|"closing"|"uncertain";editorToken?:string;pendingChoice?:"pin"|"unpin"|"rename"|"home";expectedTitle?:string}|null=null;
   let nativeSession:{kind:AssistantNativeMenuKind;route:string;id:string;epoch:number;token:string|null;document?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];destinations?:Record<string,string>;allowAttachment?:boolean}|null=null;
-  let admitted:{token:string;identity:string;route:string;documentNonce:string;lastUser:string|null;canSend:boolean;canStop:boolean;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean;conversationIds:Set<string>;projectIds:Set<string>;projectCreateAvailable?:true;historyAvailable:boolean}|null=null;
+  let admitted:{token:string;identity:string;route:string;documentNonce:string;lastUser:string|null;canSend:boolean;canStop:boolean;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean;conversationIds:Set<string>;projectIds:Set<string>;projectCreateAvailable?:true;historyAvailable:boolean;childHistoryIds:Set<string>}|null=null;
   let cached:{epoch:number;at:number;value:AssistantProviderSnapshot}|null=null;
   let capture:{epoch:number;revision:number;promise:Promise<AssistantProviderSnapshot>}|null=null;
   const owner=randomUUID(),runnerKey="__equinoxAssistantAdapterRunnerV3";
@@ -3919,7 +3994,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     const ready=projection.status==="ready"&&identity&&projection.route&&typeof raw.documentNonce==="string";
     const token=ready?(admitted?.identity===identity?admitted.token:randomUUID()):null;
     const value:AssistantProviderSnapshot={...projection,token};
-    admitted=ready&&token?{token,identity,route:projection.route!,documentNonce:raw.documentNonce!,lastUser,canSend:value.canSend,canStop:value.canStop,...(value.toolRemovable&&value.toolMode?{toolMode:value.toolMode,toolRemovable:true}:{}),conversationIds:new Set(value.conversations.map(c=>c.id)),historyAvailable:value.sidebar?.pagination?.state==="available",...(value.sidebar?.projectCreateAvailable?{projectCreateAvailable:true as const}:{}),projectIds:new Set([...(value.sidebar?.groups.flatMap(group=>[...group.items.filter(item=>item.kind==="project"&&item.actionable!==false).map(item=>item.id),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?["group:"+group.id]:[])])??[]),...(value.sidebar?.projectPage?.tabs?.map(tab=>tab.id)??[])])}:null;
+    admitted=ready&&token?{token,identity,route:projection.route!,documentNonce:raw.documentNonce!,lastUser,canSend:value.canSend,canStop:value.canStop,...(value.toolRemovable&&value.toolMode?{toolMode:value.toolMode,toolRemovable:true}:{}),conversationIds:new Set(value.conversations.map(c=>c.id)),historyAvailable:value.sidebar?.pagination?.state==="available",childHistoryIds:new Set(value.sidebar?.groups.flatMap(group=>group.items.filter(item=>item.kind==="project"&&item.childPagination?.state==="available").map(item=>item.id))??[]),...(value.sidebar?.projectCreateAvailable?{projectCreateAvailable:true as const}:{}),projectIds:new Set([...(value.sidebar?.groups.flatMap(group=>[...group.items.filter(item=>item.kind==="project"&&item.actionable!==false).map(item=>item.id),...(typeof group.expanded==="boolean"&&group.kind!=="other"&&group.actionable!==false?["group:"+group.id]:[])])??[]),...(value.sidebar?.projectPage?.tabs?.map(tab=>tab.id)??[])])}:null;
     if(value.status==="ready")cached={epoch,at:Date.now(),value};
     return value;
   }
@@ -4107,15 +4182,15 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return null;
     }finally{busy=false;admitted=null;cached=null;}
   }
-  async function sidebarLoadMore(route:string,token:string,stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
+  async function sidebarLoadMore(route:string,token:string,stillSelected:()=>boolean,projectId?:string):Promise<AssistantProviderReceipt>{
     const previous=admitted,start=epoch,selected=()=>alive()&&stillSelected();
     const sameDocument=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
-    if(!previous||previous.token!==token||previous.route!==route||!previous.historyAvailable||busy||nativeSession||projectMenuSession||projectCreateSession||attachmentAdmission||ownedAttachment||!sameDocument())return{outcome:"refused",reason:"sidebar-history-stale"};
+    if(!previous||previous.token!==token||previous.route!==route||!(projectId===undefined?previous.historyAvailable:/^project:g-p-[a-f0-9]{32}$/u.test(projectId)&&previous.childHistoryIds.has(projectId))||busy||nativeSession||projectMenuSession||projectCreateSession||attachmentAdmission||ownedAttachment||!sameDocument())return{outcome:"refused",reason:"sidebar-history-stale"};
     projectMenuTerminal=null;busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
     const deadline=Date.now()+6500;
     const probe=async(operation:NativeSidebarHistoryInput["operation"])=>{
       if(!sameDocument()||Date.now()>=deadline)return null;
-      const receipt=await evaluate({nonce:randomUUID(),expectedRoute:route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),sidebarHistory:{operation,document:previous.documentNonce}});
+      const receipt=await evaluate({nonce:randomUUID(),expectedRoute:route,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),sidebarHistory:{operation,document:previous.documentNonce,...(projectId!==undefined?{projectId}:{})}});
       return receipt?.documentNonce===previous.documentNonce?receipt.sidebarHistory??null:null;
     };
     try{
