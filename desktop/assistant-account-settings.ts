@@ -852,8 +852,13 @@ function pageSettings(input:PageInput):PageResult {
     // and custom ARIA controls retain their proven keyboard path. Dispatch
     // exactly once, then observe rather than guessing a second action.
     const dispatch=node.getAttribute("aria-haspopup")==="dialog"||node instanceof HTMLButtonElement&&!node.hasAttribute("data-state")?"click":"key";
+    const voiceSnapshot=()=>({field:fieldLabel(node,region),name:label(node),value:controlValue(node,row.item.label),
+      semantics:["role","aria-haspopup","aria-controls","aria-owns","aria-expanded","data-state"].map(attr=>node.getAttribute(attr))});
+    const beforeVoice=category==="Voice"?voiceSnapshot():null;
+    if(beforeVoice&&beforeVoice.field!==row.item.label)return refuse("control-unavailable");
     node.focus({preventScroll:true});
-    if(!localAction(node)||!visible(node)||disabled(node)||livePopups().length||!voicePreferencePopup(node,row.item.label)||node.getAttribute("aria-expanded")==="true")return refuse("control-unavailable");
+    if(!localAction(node)||!visible(node)||disabled(node)||livePopups().length||!popupControl(node)||!voicePreferencePopup(node,row.item.label)||node.getAttribute("aria-expanded")==="true")return refuse("control-unavailable");
+    if(beforeVoice){const fresh=voiceSnapshot();if(fresh.field!==row.item.label||fresh.name!==beforeVoice.name||fresh.value!==beforeVoice.value||!fresh.semantics.every((value,i)=>value===beforeVoice.semantics[i]))return refuse("control-unavailable");}
     state.drop={node,heading,label:row.item.label,route,category,page:0,opened:false,dispatch};
     if(dispatch==="click")node.click();
     else node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
