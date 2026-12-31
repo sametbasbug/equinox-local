@@ -81,7 +81,8 @@ type NativeSidebarGroupOwner={heading:Element;content:Element;button:HTMLButtonE
 type NativeProjectCreateOwner={button:HTMLButtonElement;sidebar:Element;nav:Element};
 type NativeProjectCreateInput={document:string;operation:"open"|"read"|"prepare-save"|"verify-save"|"submit"|"cancel"|"verify-close";text?:string};
 type NativeProjectCreateProbe={status:"confirmed"|"inserted"|"dispatched"|"waiting"|"refused";reason?:string;baselineIds?:string[]};
-type NativeProjectCreateState={route:string;document:string;owner:NativeProjectCreateOwner;baselineIds:string[];dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;submit?:HTMLButtonElement;close?:HTMLButtonElement;icon?:HTMLButtonElement;memory?:HTMLButtonElement;typed?:string;submitted?:boolean;cancelled?:boolean};
+type NativeProjectCreateIdle={sidebar:Element;scope:ParentNode;form:HTMLFormElement|null;editor:HTMLElement|null;project?:ProjectComposerOwner};
+type NativeProjectCreateState={route:string;document:string;owner:NativeProjectCreateOwner;baselineIds:string[];idle:NativeProjectCreateIdle;dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;submit?:HTMLButtonElement;close?:HTMLButtonElement;icon?:HTMLButtonElement;memory?:HTMLButtonElement;typed?:string;submitted?:boolean;cancelled?:boolean};
 type NativeSidebarProjectOwner={outer:Element;row:Element;button:HTMLButtonElement;overflow:HTMLButtonElement|null;item:AssistantSidebarProject;group?:"pinned"|"projects"};
 type NativeProjectTabOwner={projectId:string;main:Element;button:HTMLButtonElement;panelId:string;item:ProjectTab};
 type NativeSidebarHistoryOwner={scroller:HTMLDivElement;section:Element;heading:Element;content:Element;ids:string[];state:"available"|"at-end"|"limit";top:number;max:number;lastAnchor?:Element};
@@ -1556,6 +1557,72 @@ function providerOperation(input:ProbeInput):ProbeResult {
     fresh.scroller.scrollTop=fresh.max;
     return result("dispatched",action);
   }
+  // Preserve the actual idle composer/transcript owner at admission.
+  // A provider modal may apply aria-hidden to its background; that is not
+  // authority to ignore newly appeared working, draft or approval controls.
+  const createIdleCapture=(sidebar:Element):NativeProjectCreateIdle|null=>{
+    if(sidebarContext()!==sidebar)return null;
+    const scope=transcriptOwner(originRoute).scope,forms=boundedShown(document,'form[data-chatgpt-composer]',8);
+    if(!scope||!forms||forms.length>1)return null;
+    const form=forms[0] instanceof HTMLFormElement?forms[0]:null;
+    if(projectRouteOf(originRoute)){
+      const context=projectPageContext();if(!context)return null;
+      if(form){const project=projectComposer(context);if(!project||project.form!==form)return null;return{sidebar,scope,form,editor:project.composer,project};}
+      return context.tabs?.selected.item.id==="project-tab:sources"?{sidebar,scope,form:null,editor:null}:null;
+    }
+    if(!form||routeOf(form.action)!==originRoute||form.target&&form.target!=="_self")return null;
+    const editors=boundedShown(form,'#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]',8);
+    if(editors?.length!==1||!(editors[0] instanceof HTMLElement)||!emptyEditor(editors[0]))return null;
+    return{sidebar,scope,form,editor:editors[0]};
+  };
+  const createIdleStill=(proof:NativeProjectCreateIdle,ownDialog:HTMLElement|null)=>{
+    if(!proof.sidebar.isConnected||proof.scope instanceof Element&&!proof.scope.isConnected||document.querySelector('form[data-logged-out]'))return false;
+    const own=(node:Element)=>Boolean(ownDialog&&(node===ownDialog||ownDialog.contains(node)));
+    // Geometrically present background controls remain relevant even when
+    // the verified modal temporarily aria-hides/inerts its siblings.
+    const painted=(node:Element)=>{
+      if(!node.isConnected||node.closest('[hidden],.sr-only'))return false;
+      const rect=node.getBoundingClientRect();if(rect.width<=0||rect.height<=0)return false;
+      for(let p:Element|null=node,depth=0;p&&depth<18;p=p.parentElement,depth++){
+        const style=getComputedStyle(p);if(style.display==="none"||style.visibility!=="visible"||Number(style.opacity)===0)return false;
+      }
+      return true;
+    };
+    const popupNodes=document.querySelectorAll('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-homepage-takeover]:not([data-homepage-takeover="false"]),[data-composer-expanded]:not([data-composer-expanded="false"])');
+    if(popupNodes.length>128||Array.from(popupNodes).some(n=>!own(n)&&painted(n)))return false;
+    const forms=Array.from(document.querySelectorAll<HTMLFormElement>('form[data-chatgpt-composer]')).filter(n=>!own(n));
+    if(forms.length!==(proof.form?1:0)||proof.form&&forms[0]!==proof.form)return false;
+    const {form,editor,project}=proof;
+    const editorNodes=Array.from(document.querySelectorAll('[contenteditable="true"],textarea')).filter(n=>!own(n)&&painted(n));
+    if(editorNodes.length>64||editorNodes.some(n=>n!==editor&&!editor?.contains(n)&&!form?.contains(n)))return false;
+    if(form){
+      const editors=form.querySelectorAll('#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+      if(!editor||!form.isConnected||!editor.isConnected||!form.contains(editor)||editors.length!==1||editors[0]!==editor||!emptyEditor(editor)||
+        navigationRouteOf(form.action)!==originRoute||form.target&&form.target!=="_self"||document.querySelector('base[target]:not([target="_self"])')||
+        form.querySelector(attachmentSelector+', [data-system-hint-type], [data-prompt-link-href], [aria-busy="true"]')||
+        all(form,'input[type="file"]').some(node=>Boolean((node as HTMLInputElement).files?.length)))return false;
+      if(project&&(project.route!==originRoute||project.document!==docNonce||project.form!==form||project.composer!==editor||!project.main.isConnected||!project.main.contains(form)||
+        !project.row.isConnected||projectRouteOf(form.action)!==originRoute||form.getAttribute("data-composer-placement")!=="home"||form.getAttribute("data-thread-find-composer")!=="true"||
+        editor.getAttribute("aria-multiline")!=="true"||!editor.closest('[data-composer-input][data-composer-input-variant="home"]')||
+        ![project.title+" içinde Yeni sohbet",project.title+" içinde yeni sohbet","New chat in "+project.title].includes(editor.getAttribute("aria-label")??"")))return false;
+      const controls=form.querySelectorAll('button,[role="button"],[role="switch"],[role="checkbox"]');
+      if(controls.length>128||Array.from(controls).some(n=>{
+        if(!painted(n))return false;
+        if(n.matches('button[data-testid="stop-button"],button[data-testid="stop-generating-button"]')||stopLabel.test(label(n))||
+          ["aria-pressed","aria-selected","aria-checked"].some(attr=>n.getAttribute(attr)==="true")||
+          /^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu.test(label(n)))return true;
+        if(n.matches('[data-composer-body] button.bg-composer-primary')&&!n.matches(sendSelector)&&!sendLabel.test(label(n))&&!voiceLabel.test(label(n))&&!n.hasAttribute("aria-haspopup")&&!label(n)){
+          const path=n.querySelector('svg[viewBox="0 0 20 20"] path') as SVGGraphicsElement|null;
+          if(path)try{const r=path.getBBox();if(r.x>=4&&r.x<=5.5&&r.y>=4&&r.y<=5.5&&r.width>=10&&r.width<=12&&r.height>=10&&r.height<=12&&Math.abs(r.width-r.height)<=1)return true;}catch{return true;}
+        }
+        return false;
+      }))return false;
+    }else if(editor||editorNodes.length)return false;
+    const controls=document.querySelectorAll('button,[role="button"],[role="menuitem"],[data-testid*="approval"],iframe,input:not([type="hidden"]),select,textarea');
+    if(controls.length>4096||Array.from(controls).some(n=>!own(n)&&!proof.sidebar.contains(n)&&!form?.contains(n)&&painted(n)&&
+      (approvalLabel.test(label(n))||n.matches('[data-testid*="approval"],iframe,input:not([type="hidden"]),select,textarea'))))return false;
+    return true;
+  };
   if(input.projectCreate){
     const request=input.projectCreate,result=(status:NativeProjectCreateProbe["status"],reason?:string,baselineIds?:string[]):ProbeResult=>({observation:base("provider","project-create",originRoute),projectCreate:{status,...(reason?{reason}:{}),...(baselineIds?{baselineIds}:{})},documentNonce:docNonce});
     if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt)return result("refused","project-create-document");
@@ -1564,11 +1631,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const sidebar=sidebarContext(),original=prior?.create,fresh=sidebar?projectCreateOwner(sidebar):null;
       if(!sidebar||!prior||prior.route!==originRoute||prior.document!==docNonce||!original||!fresh||original.button!==fresh.button||original.sidebar!==fresh.sidebar||original.nav!==fresh.nav||
         stored&&!stored.cancelled&&!stored.submitted||shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]').length)return result("refused","project-create-owner");
+      const idle=createIdleCapture(sidebar);if(!idle||!createIdleStill(idle,null))return result("refused","project-create-idle");
       const baseline=Array.from(sidebar.querySelectorAll('[data-sidebar-project-container-id][data-sidebar-project-kind="local"]'));
       if(baseline.length>96)return result("refused","project-create-catalogue");
       const ids=baseline.map(n=>n.getAttribute("data-sidebar-project-container-id")??"");
       if(ids.some(id=>!/^project:g-p-[a-f0-9]{32}$/u.test(id))||new Set(ids).size!==ids.length)return result("refused","project-create-catalogue");
-      world.__equinoxAssistantProjectCreate={route:originRoute,document:docNonce,owner:fresh,baselineIds:ids};
+      world.__equinoxAssistantProjectCreate={route:originRoute,document:docNonce,owner:fresh,baselineIds:ids,idle};
       fresh.button.click();return result("dispatched",undefined,ids);
     }
     if(!stored||stored.route!==originRoute||stored.document!==docNonce||!stored.owner.button.isConnected||!stored.owner.sidebar.contains(stored.owner.button)||
@@ -1586,22 +1654,36 @@ function providerOperation(input:ProbeInput):ProbeResult {
       !d.id||document.querySelectorAll('#'+CSS.escape(d.id)).length!==1||stored.dialog&&stored.dialog!==d)return result("refused","project-create-dialog");
     const ref=d.getAttribute("aria-labelledby")??"",headings=ref&&!/\s/u.test(ref)?document.querySelectorAll('#'+CSS.escape(ref)):[];
     const h=headings[0];if(headings.length!==1||!h||!d.contains(h)||h.tagName!=="H2"||!visible(h)||!["Proje oluştur","Create project"].includes(ownedCompactText(h,100)))return result("refused","project-create-heading");
+    const normalizeLabel=(x:string)=>x.replace(/\s+/gu," ").trim();
+    const labelAgrees=(node:Element,expected:string)=>{
+      if(!expected)return false;
+      for(const attr of ["aria-label","title"]){const value=node.getAttribute(attr);if(value!==null&&normalizeLabel(value)!==expected)return false;}
+      const linked=node.getAttribute("aria-labelledby");if(linked!==null){
+        const ids=linked.trim().split(/\s+/u).filter(Boolean);if(!ids.length||ids.length>4||new Set(ids).size!==ids.length)return false;
+        const texts:string[]=[];
+        for(const id of ids){const found=document.querySelectorAll("#"+CSS.escape(id));if(found.length!==1||!d.contains(found[0]!)||!visible(found[0]!))return false;
+          const value=normalizeLabel(ownedCompactText(found[0]!,100)||found[0]!.textContent||"");if(!value)return false;texts.push(value);}
+        if(texts.join(" ")!==expected)return false;
+      }
+      return true;
+    };
     const forms=d.querySelectorAll("form"),form=forms[0],fields=d.querySelectorAll("input,textarea,select,[contenteditable=true]"),field=fields[0];
     const safeForm=()=>form instanceof HTMLFormElement&&!["action","method","target","enctype","name","novalidate"].some(attr=>form.hasAttribute(attr))&&!form.noValidate&&form.method==="get"&&!form.target&&
       form.enctype==="application/x-www-form-urlencoded"&&navigationRouteOf(form.action)===originRoute&&!document.querySelector('base[target]:not([target="_self"])')&&
       !form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]');
     if(forms.length!==1||!(form instanceof HTMLFormElement)||!safeForm()||fields.length!==1||!(field instanceof HTMLInputElement)||field.form!==form||
       field.getAttribute("type")!=="text"||field.getAttribute("name")!=="project-name"||!field.id||document.querySelectorAll('#'+CSS.escape(field.id)).length!==1||field.maxLength!==-1||
-      field.disabled||field.readOnly||!controlShown(field)||field.parentElement?.tagName!=="DIV"||field.hasAttribute("aria-label")||field.hasAttribute("aria-labelledby")||
+      field.disabled||field.readOnly||!controlShown(field)||field.parentElement?.tagName!=="DIV"||
       stored.form&&stored.form!==form||stored.field&&stored.field!==field)return result("refused","project-create-form");
     const labels=Array.from(field.labels??[]),associated=labels[0];
-    if(labels.length!==1||!associated||associated.control!==field||associated.htmlFor!==field.id||!form.contains(associated)||!visible(associated)||!["Project name","Proje adı"].includes(ownedCompactText(associated,100)||(!associated.children.length&&associated.childNodes.length===1&&associated.firstChild?.nodeType===Node.TEXT_NODE?(associated.firstChild.nodeValue??"").trim():"")))return result("refused","project-create-name");
+    const fieldLabel=associated?ownedCompactText(associated,100)||(!associated.children.length&&associated.childNodes.length===1&&associated.firstChild?.nodeType===Node.TEXT_NODE?normalizeLabel(associated.firstChild.nodeValue??""):""):"";
+    if(labels.length!==1||!associated||associated.control!==field||associated.htmlFor!==field.id||!form.contains(associated)||!visible(associated)||!["Project name","Proje adı"].includes(fieldLabel)||!labelAgrees(associated,fieldLabel)||!labelAgrees(field,fieldLabel))return result("refused","project-create-name");
     const buttons=shown(d,"button").filter(n=>n instanceof HTMLButtonElement) as HTMLButtonElement[];
     const actionSafe=(b:HTMLButtonElement)=>!b.matches('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!b.closest('a,area,[href],[role=link]')&&!b.querySelector('button,a[href],input,select,textarea,[role=button]');
-    const icon=buttons.filter(b=>b.form===form&&b.type==="button"&&b.getAttribute("aria-haspopup")==="dialog"&&["Yeni proje için simgeyi ve rengi değiştir","Change icon and color for new project","Change icon and color for the new project"].includes(b.getAttribute("aria-label")??"")&&actionSafe(b));
-    const memory=buttons.filter(b=>b.form===form&&b.type==="button"&&b.getAttribute("aria-haspopup")==="menu"&&b.getAttribute("aria-expanded")==="false"&&b.getAttribute("data-state")==="closed"&&["Default memory","Varsayılan bellek"].includes(ownedCompactText(b,100))&&actionSafe(b));
-    const submit=buttons.filter(b=>b.form===form&&b.type==="submit"&&["Create project","Proje oluştur"].includes(ownedCompactText(b,100))&&!b.hasAttribute("aria-haspopup")&&actionSafe(b));
-    const close=buttons.filter(b=>!b.form&&b.type==="button"&&!form.contains(b)&&["Close dialog","İletişim kutusunu kapat"].includes(label(b))&&!b.hasAttribute("aria-haspopup")&&actionSafe(b));
+    const icon=buttons.filter(b=>b.form===form&&b.type==="button"&&b.getAttribute("aria-haspopup")==="dialog"&&["Yeni proje için simgeyi ve rengi değiştir","Change icon and color for new project","Change icon and color for the new project"].includes(b.getAttribute("aria-label")??"")&&labelAgrees(b,b.getAttribute("aria-label")??"")&&actionSafe(b));
+    const memory=buttons.filter(b=>b.form===form&&b.type==="button"&&b.getAttribute("aria-haspopup")==="menu"&&b.getAttribute("aria-expanded")==="false"&&b.getAttribute("data-state")==="closed"&&["Default memory","Varsayılan bellek"].includes(ownedCompactText(b,100))&&labelAgrees(b,ownedCompactText(b,100))&&actionSafe(b));
+    const submit=buttons.filter(b=>b.form===form&&b.type==="submit"&&["Create project","Proje oluştur"].includes(ownedCompactText(b,100))&&!b.hasAttribute("aria-haspopup")&&labelAgrees(b,ownedCompactText(b,100))&&actionSafe(b));
+    const close=buttons.filter(b=>!b.form&&b.type==="button"&&!form.contains(b)&&["Close dialog","İletişim kutusunu kapat"].includes(label(b))&&labelAgrees(b,label(b))&&!b.hasAttribute("aria-haspopup")&&actionSafe(b));
     if(buttons.length!==4||icon.length!==1||memory.length!==1||submit.length!==1||close.length!==1||stored.icon&&stored.icon!==icon[0]||stored.memory&&stored.memory!==memory[0]||
       stored.submit&&stored.submit!==submit[0]||stored.close&&stored.close!==close[0])return result("refused","project-create-controls");
     const create=submit[0]!,dismiss=close[0]!;
@@ -1614,6 +1696,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(field.value!==""||!enabled(dismiss))return result("refused","project-create-draft");
       stored.cancelled=true;dismiss.click();return result("dispatched");
     }
+    if(!createIdleStill(stored.idle,d))return result("refused","project-create-idle-changed");
     const text=request.text;
     if(typeof text!=="string"||!text||text.length>200||text.trim()!==text||/[\u0000-\u001f\u007f]/u.test(text))return result("refused","project-create-text");
     if(request.operation==="prepare-save"){
@@ -1634,7 +1717,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       memory[0]!.form!==form||memory[0]!.getAttribute("aria-expanded")!=="false"||memory[0]!.getAttribute("data-state")!=="closed"||!["Default memory","Varsayılan bellek"].includes(ownedCompactText(memory[0]!,100))||
       icon[0]!.form!==form||!icon[0]!.isConnected||!dismiss.isConnected)return result("refused","project-create-draft-changed");
     if(request.operation==="verify-save")return enabled(create)?result("confirmed"):result("waiting","project-create-submit-disabled");
-    if(request.operation!=="submit"||!enabled(create))return result("refused","project-create-submit-disabled");
+    if(request.operation!=="submit"||!enabled(create)||!createIdleStill(stored.idle,d)||!labelAgrees(create,ownedCompactText(create,100))||!labelAgrees(field,fieldLabel)||!labelAgrees(associated,fieldLabel))return result("refused","project-create-submit-disabled");
     stored.submitted=true;create.click();return result("dispatched",undefined,stored.baselineIds);
   }
   if(input.sidebarProject){

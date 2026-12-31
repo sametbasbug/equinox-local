@@ -1728,7 +1728,7 @@ ipcMain.handle("equinox-shell:assistant-project-sources", async (event, value) =
     const requiresIdle = operation === "open" || operation === "choose-files" || operation === "upload-files";
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.actionUncertain && (!requiresIdle || !tab.providerDraftPresent && !tab.working) && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !view.assistantProvider.hasProjectMenu() && !tab.transcriptSession &&
+        !tab.worker && !tab.actionUncertain && (!requiresIdle || !tab.providerDraftPresent && !tab.working) && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && !tab.transcriptSession &&
         !view.assistantProvider.hasNativeMenu() && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
     if (!shape || !compatible() || !id || !tab || !view || typeof route !== "string" || typeof projectId !== "string" || !/^project:g-p-[a-f0-9]{32}$/u.test(projectId) ||
         (/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9][a-z0-9-]{0,126})?\/project$/u.exec(route)?.[1] !== projectId.slice(8)) || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
@@ -1787,9 +1787,10 @@ ipcMain.handle("equinox-shell:assistant-project-create", async (event, value) =>
     const shape = operation === "open" || operation === "cancel" ? Object.keys(input).length === 4 && bounded(token) && text === undefined :
         operation === "save" ? Object.keys(input).length === 5 && bounded(token) && typeof text === "string" && text.length > 0 && text.length <= 200 && text.trim() === text && !/[\u0000-\u001f\u007f]/u.test(text) :
             operation === "recover" ? Object.keys(input).length === 3 && token === undefined && text === undefined : false;
+    const requiresIdle = operation === "open" || operation === "save";
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && !view.assistantProvider.hasProjectMenu() && assistantBounds === null && !view.isProviderPresented());
+        !tab.worker && (!requiresIdle || !tab.actionUncertain && !tab.working && !tab.providerDraftPresent && !tab.nativeDraftPresent) && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && !view.assistantProvider.hasProjectMenu() && assistantBounds === null && !view.isProviderPresented());
     const terminal = view?.assistantProvider.observeProjectCreateTerminal();
     const terminalRecovery = () => Boolean(operation === "recover" && terminal && (route === terminal.originRoute || route === terminal.route) && view && restorableAssistantUrl(view.contents.getURL()) === terminal.route);
     const routeMatches = () => Boolean(view && (restorableAssistantUrl(view.contents.getURL()) === route || terminalRecovery()));
@@ -1800,7 +1801,7 @@ ipcMain.handle("equinox-shell:assistant-project-create", async (event, value) =>
     if (operation === "open" && (tab.actionUncertain || tab.providerDraftPresent || tab.nativeDraftPresent || tab.working || tab.readyEvidence?.route !== route ||
         tab.readyEvidence.token !== token || tab.readyEvidence.working || tab.readyEvidence.projectCreateAvailable !== true || view.assistantProvider.hasNativeMenu()) ||
         operation !== "open" && !terminalRecovery() && (!before || before.route !== route) ||
-        operation === "save" && (tab.actionUncertain || tab.providerDraftPresent || tab.nativeDraftPresent))
+        operation === "save" && (tab.actionUncertain || tab.working || tab.providerDraftPresent || tab.nativeDraftPresent))
         return refuse("project-create-stale");
     if (operation !== "recover")
         view.assistantProvider.retireProjectMenuTerminal();
@@ -1958,7 +1959,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
                     action === "archive" && Object.keys(input).length === 7 && confirmed === true && text === undefined && projectId === undefined : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && !tab.projectSources?.isOpen() && !view.assistantProvider.hasProjectMenu() && assistantBounds === null && !view.isProviderPresented() &&
+        !tab.worker && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && !tab.projectSources?.isOpen() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && assistantBounds === null && !view.isProviderPresented() &&
         typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
     if (!shape || !id || !tab || !view || typeof route !== "string" || typeof rowId !== "string" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId) || !compatible() || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor || accountSettingsView?.pluginToolConfirmation)
         return refuse("sidebar-selection-changed");
