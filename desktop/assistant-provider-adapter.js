@@ -2036,11 +2036,21 @@ function providerOperation(input) {
         if (forms.length !== (proof.form ? 1 : 0) || proof.form && forms[0] !== proof.form)
             return false;
         const { form, editor, project } = proof;
-        const editorNodes = Array.from(document.querySelectorAll('[contenteditable="true"],textarea')).filter(n => !own(n) && painted(n));
-        if (editorNodes.length > 64 || editorNodes.some(n => n !== editor && !editor?.contains(n) && !form?.contains(n)))
+        // Every editor can carry a draft even while CSS/aria-hidden or a
+        // modal hides it. The sole positively admitted editor is the ONLY
+        // exempt nonfile editor; containment in the composer is not blanket
+        // authority for additional textareas/contenteditable fields.
+        const editorNodes = Array.from(document.querySelectorAll('[contenteditable="true"],[contenteditable="plaintext-only"],textarea,[role="textbox"]')).filter(n => !own(n));
+        if (editorNodes.length > 64 || editorNodes.some(n => n !== editor))
+            return false;
+        const draftMarkers = Array.from(document.querySelectorAll('[data-composer-markdown],[data-composer-draft],[data-provider-draft],[data-chatgpt-draft],[data-draft-text],[data-inline-selection-pill],[app-mention-name],[data-system-hint-type],[data-prompt-link-href]')).filter(n => !own(n));
+        if (draftMarkers.length > 128 || draftMarkers.some(n => n !== editor || n.matches('[data-composer-draft],[data-provider-draft],[data-chatgpt-draft],[data-draft-text],[data-inline-selection-pill],[app-mention-name],[data-system-hint-type],[data-prompt-link-href]')))
             return false;
         if (form) {
             const editors = form.querySelectorAll('#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+            const inputs = form.querySelectorAll('input,textarea,select,[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"]');
+            if (inputs.length > 64 || Array.from(inputs).some(n => n !== editor && (!(n instanceof HTMLInputElement) || n.type !== "file" || n.files === null || n.files.length !== 0)))
+                return false;
             if (!editor || !form.isConnected || !editor.isConnected || !form.contains(editor) || editors.length !== 1 || editors[0] !== editor || !emptyEditor(editor) ||
                 navigationRouteOf(form.action) !== originRoute || form.target && form.target !== "_self" || document.querySelector('base[target]:not([target="_self"])') ||
                 form.querySelector(attachmentSelector + ', [data-system-hint-type], [data-prompt-link-href], [aria-busy="true"]') ||
