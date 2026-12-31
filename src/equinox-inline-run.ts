@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 
 export const INLINE_RUN_URI = "ui://equinox-local/run/v3.html";
 const PREVIOUS_INLINE_RUN_URI = "ui://equinox-local/run/v2.html";

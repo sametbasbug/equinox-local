@@ -3,8 +3,8 @@ import {createTaskScheduleController} from "./task-schedule-controller.js";
 import {createWorkspaceSkills} from "./workspace-skills.js";
 import {createWorkspaceTerminalDock} from "./workspace-terminal-dock.js";
 import {createWorkspaceReview} from "./workspace-review.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { McpServer } from "@modelcontextprotocol/server";
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { recordMcpRegistrations, startMcpHttpIngress, MCP_HTTP_TOKEN_ENV } from "./mcp-http-ingress.js";
 import { createMcpLatencyMetrics } from "./mcp-latency-metrics.js";
 import * as z from "zod/v4";
@@ -4152,11 +4152,10 @@ async function start({ transport = new StdioServerTransport(), httpToken }: {tra
       if (!httpToken) return server.connect(transport);
       if (!process.send) throw new Error("Private HTTP MCP requires its owned supervisor.");
       httpIngress = await startMcpHttpIngress(createMcpSession,httpToken,issue=>{
-        const legacyProbe=issue.reason==="legacy_discovery_probe"&&issue.httpStatus===400&&issue.status==="http_error";
         return runtimeObservability.record({
-          component:"mcp-transport",type:legacyProbe?"mcp.legacy_discovery_probe":"mcp.http_transport_issue",
-          severity:legacyProbe?"info":"warn",status:issue.status,
-          message:legacyProbe?"Modern MCP discovery rejected; legacy initialization remains available":"Private HTTP MCP response did not complete normally",details:issue,
+          component:"mcp-transport",type:"mcp.http_transport_issue",
+          severity:"warn",status:issue.status,
+          message:"Private HTTP MCP response did not complete normally",details:issue,
         });
       },mcpLatencyMetrics.recordHttp);
       process.send({type:"equinox-mcp-http-ready",port:httpIngress.port});
