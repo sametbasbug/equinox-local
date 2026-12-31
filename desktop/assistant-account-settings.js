@@ -302,6 +302,54 @@ function pageSettings(input) {
         return null;
     } };
     let textDiagnostic = "field=0; associated=0; form=0; save=0";
+    // Structural diagnostics only: distinguish a field outside the ranked
+    // section, an alternative editor type and a closed owned editor trigger.
+    // Never read a text-field value, preview, accessible description or
+    // arbitrary button content to diagnose the unavailable editor.
+    const textStructureDiagnostic = () => {
+        if (category !== "Personalization" || route !== "https://chatgpt.com/settings/personalization" || popup)
+            return "";
+        const clamp = (n) => Math.min(n, 99);
+        const count = (selector, scope = document) => {
+            const all = Array.from(scope.querySelectorAll(selector)).filter(outsideNav);
+            return `${clamp(all.filter(visible).length)}/${clamp(all.length)}`;
+        };
+        const native = 'textarea,input[type="text"],input:not([type])';
+        const editor = '[role="textbox"],[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"]';
+        const triggers = Array.from(document.querySelectorAll('button,[role="button"]')).filter(n => outsideNav(n) && visible(n));
+        if (triggers.length > 350)
+            return "; structure=over-budget";
+        // XPath returns only exact matching static label elements; no account
+        // instruction or preview string is projected into this diagnostic.
+        const result = document.evaluate(".//*[not(*) and normalize-space(text())='Custom Instructions']", document.body, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+        if (result.snapshotLength > 40)
+            return "; structure=over-budget";
+        const labels = [];
+        for (let i = 0; i < result.snapshotLength; i++) {
+            const n = result.snapshotItem(i);
+            if (n instanceof Element && visible(n) && outsideNav(n) && !n.closest('textarea,input,[contenteditable],[role="textbox"]'))
+                labels.push(n);
+        }
+        const exactTrigger = triggers.filter(n => n.getAttribute("aria-label") === "Custom Instructions" ||
+            labels.some(labelNode => n.contains(labelNode) || Boolean(labelNode.id && document.querySelectorAll('#' + CSS.escape(labelNode.id)).length === 1 &&
+                (n.getAttribute("aria-labelledby") || "").split(/\s+/u).includes(labelNode.id))));
+        const dialogTrigger = exactTrigger.filter(n => n.getAttribute("aria-haspopup") === "dialog" || [...(n.getAttribute("aria-controls") || "").split(/\s+/u), ...(n.getAttribute("aria-owns") || "").split(/\s+/u)].some(id => id && document.querySelectorAll('#' + CSS.escape(id)).length === 1 && document.getElementById(id)?.matches('[role="dialog"]')));
+        const closedTriggers = dialogTrigger.filter(n => n.getAttribute("aria-expanded") === "false" || n.getAttribute("data-state") === "closed");
+        // Generic sibling buttons are counted only as possible row evidence;
+        // they are NOT eligible for activation or owner promotion here.
+        const rowButtons = new Set();
+        for (const labelNode of labels)
+            for (let ancestor = labelNode.parentElement, depth = 0; ancestor && ancestor !== document.body && depth < 5 && outsideNav(ancestor); ancestor = ancestor.parentElement, depth++) {
+                const buttons = triggers.filter(n => ancestor.contains(n));
+                if (buttons.length === 1) {
+                    rowButtons.add(buttons[0]);
+                    break;
+                }
+                if (buttons.length > 1)
+                    break;
+            }
+        return `; structure: native=${count(native)}; scoped=${region ? count(native, region) : "0/0"}; alt=${count(editor)}; labels=${clamp(labels.length)}; scoped-labels=${clamp(labels.filter(n => region?.contains(n)).length)}; triggers=${clamp(exactTrigger.length)}; dialog=${clamp(dialogTrigger.length)}; closed=${clamp(closedTriggers.length)}; row=${clamp(rowButtons.size)}`;
+    };
     const textEvidence = () => {
         if (category !== "Personalization" || popup || route !== "https://chatgpt.com/settings/personalization" || !region ||
             Date.now() >= input.expiresAt || canonicalSettingsAction(location.href) !== route || !heading.isConnected || !region.isConnected ||
@@ -810,7 +858,7 @@ function pageSettings(input) {
                 rows.push({ node: editor.field, action: "edit-text", item: { id: "custom-instructions", label: "Custom Instructions", kind: "dialog", control: "text" } });
             else {
                 partial = true;
-                rows.push({ node: null, action: "unavailable", item: { id: "custom-instructions", label: "Custom Instructions", detail: `Explicit text field and Save ownership not verified (${textDiagnostic})`, kind: "dialog", control: "text", disabled: true } });
+                rows.push({ node: null, action: "unavailable", item: { id: "custom-instructions", label: "Custom Instructions", detail: `Explicit text field and Save ownership not verified (${textDiagnostic}${textStructureDiagnostic()})`, kind: "dialog", control: "text", disabled: true } });
             }
         }
         if (rows.length === contentStart) {
