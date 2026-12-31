@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import {z as schemaZ} from "zod/v4";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { providerRequestIdFromExtra } from "./native-request-correlation.js";
+import { normalizeMcpCallbackExtra, providerRequestIdFromExtra } from "./native-request-correlation.js";
 import type { McpExecutionTiming } from "./mcp-latency-metrics.js";
 import { projectAgentResult, withAgentExecution } from "./agent-presentation.js";
 import { McpInvocationKeyConflict } from "./mcp-tool-replay-guard.js";
@@ -369,7 +369,8 @@ function wrapAtMcpBoundary({
   if (!exposeToMcp) return handler;
   return async (...args: unknown[]) => {
     const entered=performance.now();
-    const providerRequestId=providerRequestIdFromExtra(args[1]);
+    const replayExtra=normalizeMcpCallbackExtra(args[1]);
+    const providerRequestId=providerRequestIdFromExtra(replayExtra);
     let delivery:ReturnType<typeof mcpDeliveryInput>;
     try{delivery=mcpDeliveryInput(name,args[0]);}
     catch(error){return errorResult(error);}
@@ -395,7 +396,7 @@ function wrapAtMcpBoundary({
         // canonical execution input and the original normalized receipt in
         // the existing replay guard, not the agent-facing representation.
         input:canonicalInput,
-        extra:args[1],
+        extra:replayExtra,
         ...(delivery.invocationKey?{invocationKey:delivery.invocationKey}:{}),
         onSuppressed:mode=>{suppressed=mode;},
         readOnly:readOnly||resolveReplayReadOnly?.(name,canonicalInput)===true,

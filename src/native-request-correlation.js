@@ -1,6 +1,22 @@
 import { normalizeProviderRequestId } from "./mcp-http-ingress.js";
 const TTL = 2 * 60 * 60_000;
 const MAX = 512;
+/** Normalize the SDK v2 callback's actual transport context once, before
+ * the existing admission and replay boundaries. Never take identity from
+ * tool parameters or the client-owned per-request envelope. */
+export function normalizeMcpCallbackExtra(extra) {
+    if (!extra || typeof extra !== "object")
+        return extra;
+    const context = extra;
+    if (!context.mcpReq || typeof context.mcpReq !== "object")
+        return extra;
+    const request = context.http?.req;
+    // Presence of HTTP context must fail closed if no authentic header is
+    // available; a missing header cannot be treated as a stdio scope.
+    return { requestId: context.mcpReq.id, signal: context.mcpReq.signal, sessionId: context.sessionId,
+        ...(context.http !== undefined ? { requestInfo: { headers: request instanceof Request
+                    ? { "x-request-id": request.headers.get("x-request-id") ?? undefined } : {} } } : {}) };
+}
 export function providerRequestIdFromExtra(extra) {
     const headers = extra?.requestInfo?.headers;
     // Only the SDK's authenticated HTTP request context supplies this field.

@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { McpServer, createMcpHandler, isLegacyRequest } from "@modelcontextprotocol/server";
+import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from "@modelcontextprotocol/node";
 // Register tools once against the shared runtime. Each HTTP request gets
 // a short-lived SDK protocol instance, not another Local process or task executor.
 export function recordMcpRegistrations(primary, create) {
@@ -168,6 +168,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue, on
         const server = createMcp();
         sdkCreationMs = Math.max(0, performance.now() - sdkStarted);
         let transport;
+        let modernHandler;
         let closing;
         let resolveDisconnected = () => { };
         const disconnected = new Promise(resolve => { resolveDisconnected = resolve; });
@@ -176,6 +177,7 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue, on
                 return closing ??= (async () => {
                     // Closing the protocol aborts its in-flight tool signal. Close the
                     // transport as well if disconnect happened before connect completed.
+                    await modernHandler?.close().catch(() => { });
                     await server.close().catch(() => { });
                     await transport?.close().catch(() => { });
                 })();
@@ -197,39 +199,49 @@ export async function startMcpHttpIngress(createMcp, token, onTransportIssue, on
                 return;
             }
             bodyMs = Math.max(0, performance.now() - bodyStarted);
-            // The official tunnel's Go SDK 1.7 tries the 2026-07-28
-            // server/discover handshake before falling back to 2025-11-25.
-            // Keep the SDK's rejection intact, but identify only this known
-            // non-mutating probe in diagnostics, not ordinary bad-version calls.
-            const discovery = body !== null && typeof body === "object" && !Array.isArray(body)
-                ? body : null;
-            const legacyDiscovery = oneHeader(req, "mcp-protocol-version") === "2026-07-28" &&
-                discovery?.jsonrpc === "2.0" && discovery.method === "server/discover" &&
-                (typeof discovery.id === "string" || typeof discovery.id === "number");
             const transportStarted = performance.now();
-            transport = new StreamableHTTPServerTransport({
-                enableJsonResponse: true,
-            });
             if (closed || res.destroyed || closing)
                 return;
             phase = "connect";
-            transport.onerror = error => {
-                reason = sdkTransportReason(error);
-                if (reason === "unsupported_protocol_version" && legacyDiscovery)
-                    reason = "legacy_discovery_probe";
-            };
-            await server.connect(transport);
+            // Classify using the official SDK's wire-version and envelope checks.
+            // Legacy clients retain the original JSON response behavior, while
+            // the modern stateless entry can serve discovery and calls directly.
+            const nodeRequest = req;
+            const probe = await toWebRequest(nodeRequest, body, { maxRequestBodySize: MAX_BODY });
+            const legacy = await isLegacyRequest(probe, body, { maxRequestBodySize: MAX_BODY });
+            if (closing || closed || res.destroyed)
+                return;
+            if (legacy) {
+                transport = new NodeStreamableHTTPServerTransport({ enableJsonResponse: true });
+                transport.onerror = error => { reason = sdkTransportReason(error); };
+                await server.connect(transport);
+            }
+            else {
+                modernHandler = createMcpHandler(() => server, {
+                    legacy: "reject", responseMode: "json", maxRequestBodySize: MAX_BODY,
+                    // The runtime has no long-lived subscription delivery contract.
+                    // Keep the same bounded independent POST lifecycle on both eras.
+                    maxSubscriptions: 0,
+                    onerror: error => { reason = sdkTransportReason(error); },
+                    // The JSON mode intentionally preserves the existing terminal
+                    // response-only contract; it needs no per-request SDK warning.
+                    logger: { warn: () => { } },
+                });
+            }
             transportConnectMs = Math.max(0, performance.now() - transportStarted);
             if (closing || closed || res.destroyed) {
                 await server.close().catch(() => { });
                 return;
             }
-            // The SDK JSON response promise may remain pending after a peer
-            // disconnect. Race it with our explicit close, not a wall-clock tool
-            // deadline that would interrupt legitimate long-running operations.
             phase = "dispatch";
             dispatchStarted = performance.now();
-            await Promise.race([transport.handleRequest(req, res, body), disconnected]);
+            const responding = transport
+                ? transport.handleRequest(req, res, body)
+                : toNodeHandler(modernHandler, { maxRequestBodySize: MAX_BODY,
+                    onerror: error => { reason = sdkTransportReason(error); } })(nodeRequest, res, body);
+            // The SDK response promise may remain pending after peer disconnect.
+            // Race explicit closure rather than imposing a tool execution timeout.
+            await Promise.race([responding, disconnected]);
         }
         finally {
             // With JSON responses the SDK resolves only after the response is
