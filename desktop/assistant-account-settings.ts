@@ -1469,7 +1469,7 @@ function pageSettings(input:PageInput):PageResult {
     const info={groups:clamp(sets.length),fieldset:Number(group instanceof HTMLFieldSetElement),region:Number(Boolean(group&&region.contains(group))),visible:Number(Boolean(group&&visible(group))),outsideNav:Number(Boolean(group&&outsideNav(group))),inputs:0,radios:0,globalRadios:0,checked:0,
       radioId:0,radioForm:0,radioHidden:0,radioOwnHidden:0,radioAncestorAction:0,radioAncestorTabOnly:0,radioAncestorTabOutside:0,radioVisible:0,
       tabDiv:0,tabFieldset:0,tabOther:0,tabGroup:0,tabZero:0,tabMinusOne:0,tabOtherValue:0,tabRole:0,tabRoleGroup:0,tabRoleRadio:0,tabAria:0,tabHandler:0,nearestAllowed:0,blockedTab:0,blockedAction:0,blockedGroup:0,blockedOutside:0,
-      labelCount:0,labelOwner:0,labelAction:0,labelRole:0,labelAncestor:0,labelAncestorTabOnly:0,labelAncestorTabOutside:0,labelVisible:0,labelNamed:0,labelUnsafe:0,labelNames:0,childAction:0,admitted:0,uniqueNames:0};
+      labelCount:0,labelOwner:0,labelAction:0,labelRole:0,labelAncestor:0,labelAncestorTabOnly:0,labelAncestorTabOutside:0,labelVisible:0,labelNamed:0,labelUnsafe:0,labelNames:0,childAction:0,admitted:0,uniqueNames:0,ariaNames:0,uniqueAria:0,radioAria:0,uniqueRadioAria:0,duplicateMax:0,duplicateGroups:0};
     const diagnostic=(gate:string)=>{petDiagnostic="pets:"+gate+"; "+Object.entries(info).map(([key,value])=>key+"="+clamp(value)).join(";");};
     if(sets.length!==1||!(group instanceof HTMLFieldSetElement)||!region.contains(group)||!visible(group)||!outsideNav(group)){diagnostic("group");return null;}
     const inputs=Array.from(group.querySelectorAll<HTMLInputElement>('input[type="radio"][name="chatgpt-pet"]'));
@@ -1477,6 +1477,7 @@ function pageSettings(input:PageInput):PageResult {
     if(inputs.length>40){diagnostic("budget");return null;}
     const groupExact=info.radios===15&&info.globalRadios===15&&info.inputs===15&&info.checked===1;
     const rows:Array<{radio:HTMLInputElement;target:HTMLLabelElement;name:string;selected:boolean;disabled:boolean}>=[];
+    const labelAriaNames:string[]=[],radioAriaNames:string[]=[];
     const withoutTab=petActionable.replace(/,\[tabindex\]$/u,"");
     const tabOnly=(node:Element|null)=>Boolean(node?.matches('[tabindex]')&&!node.matches(withoutTab));
     // The actual verified pet fieldset uses passive keyboard-focus wrappers.
@@ -1515,6 +1516,8 @@ function pageSettings(input:PageInput):PageResult {
       if(blockedAncestor){if(tabOnly(blockedAncestor))info.blockedTab++;else info.blockedAction++;if(blockedAncestor===group)info.blockedGroup++;if(!group.contains(blockedAncestor))info.blockedOutside++;}
       if(visible(radio))info.radioVisible++;
       const labels=Array.from(radio.labels??[]);
+      const explicit=labels.map(n=>bounded(n.getAttribute("aria-label")||"")).filter(Boolean);
+      labelAriaNames.push(...explicit);const radioName=bounded(radio.getAttribute("aria-label")||"");if(radioName)radioAriaNames.push(radioName);
       if(labels.length!==2)info.labelCount++;
       if(labels.length>8)continue;
       let labelsOkay=labels.length===2;
@@ -1542,6 +1545,9 @@ function pageSettings(input:PageInput):PageResult {
       rows.push({radio,target,name:named.name,selected:radio.checked,disabled:disabled(group)||disabled(radio)||radio.matches(":disabled")||disabled(target)});
     }
     info.admitted=rows.length;info.uniqueNames=new Set(rows.map(x=>x.name.toLowerCase())).size;
+    info.ariaNames=labelAriaNames.length;info.uniqueAria=new Set(labelAriaNames.map(x=>x.toLowerCase())).size;info.radioAria=radioAriaNames.length;info.uniqueRadioAria=new Set(radioAriaNames.map(x=>x.toLowerCase())).size;
+    const frequency=new Map<string,number>();for(const row of rows){const key=row.name.toLowerCase();frequency.set(key,(frequency.get(key)||0)+1);}
+    info.duplicateMax=Math.max(0,...frequency.values());info.duplicateGroups=Array.from(frequency.values()).filter(n=>n>1).length;
     diagnostic(!groupExact?"radio-group":rows.length!==inputs.length?"row":info.uniqueNames!==rows.length?"name-ambiguity":"confirmed");
     if(!groupExact||rows.length!==inputs.length||info.uniqueNames!==rows.length)return null;
     return {group,rows};
