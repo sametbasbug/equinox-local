@@ -31,6 +31,7 @@ type AssistantProviderSnapshot = {
 };
 type AssistantProviderAction = {kind:"send";token:string;text:string}|{kind:"stop";token:string}|{kind:"open";token:string;id:string};
 type AssistantProviderReceipt = {outcome:"confirmed"|"refused"|"uncertain";reason?:string};
+type AssistantReviewReceipt={outcome:"sent"|"not-sent"|"stopped"|"opened"|"refused"|"unresolved"};
 type AssistantTabSnapshot={activeId:string|null;tabs:Array<{id:string;title:string;working:boolean;worker:boolean}>};
 type AssistantDraftSelection = {
   id:string;
@@ -39,7 +40,7 @@ type AssistantDraftSelection = {
 };
 declare global {
   interface Window {
-    equinoxShell?: {assistantNativeMenu?:(value:AssistantNativeMenuRequest)=>Promise<AssistantNativeMenuReceipt>;assistantSignIn?:(value:{tabId:string})=>Promise<boolean>;assistantPresentationReconcile:(value:{tabId:string})=>Promise<boolean>;assistantDraftPresence:(value:{tabId:string;hasDraft:boolean})=>Promise<void>;assistantPresentation:(active?:boolean,readinessOnly?:boolean)=>Promise<{tabId:string;snapshot:AssistantProviderSnapshot}|null>;assistantPresentationAct:(value:{tabId:string;action:AssistantProviderAction})=>Promise<AssistantProviderReceipt>;assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<AssistantContextInsertion|false>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<AssistantContextInsertion|false>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null,expectedTabId?:string|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:(value?:{tabId:string;route:string|null})=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
+    equinoxShell?: {assistantNativeMenu?:(value:AssistantNativeMenuRequest)=>Promise<AssistantNativeMenuReceipt>;assistantSignIn?:(value:{tabId:string})=>Promise<boolean>;assistantPresentationReconcile:(value:{tabId:string;route:string;decision:"verify";actionToken?:string})=>Promise<AssistantReviewReceipt>;assistantDraftPresence:(value:{tabId:string;hasDraft:boolean})=>Promise<void>;assistantPresentation:(active?:boolean,readinessOnly?:boolean)=>Promise<{tabId:string;snapshot:AssistantProviderSnapshot}|null>;assistantPresentationAct:(value:{tabId:string;action:AssistantProviderAction})=>Promise<AssistantProviderReceipt>;assistantTabs:(value:{action:"list"|"new"|"select"|"close";id?:string})=>Promise<AssistantTabSnapshot>;onAssistantTabs:(callback:(value:AssistantTabSnapshot)=>void)=>()=>void;returnToTask:(taskId:string,checkpointRevision:number)=>Promise<boolean>;getCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;setCommandHistory:(value:boolean)=>Promise<{enabled:boolean;available:boolean;count:number}>;clearCommandHistory:()=>Promise<{enabled:boolean;available:boolean;count:number}>;getAssistantHome:()=>"portrait"|"type";setAssistantHome:(value:"portrait"|"type")=>Promise<"portrait"|"type">;getChatIdentity:()=>Promise<{name:string;avatar:string|null}>;setChatAgentName:(name:string)=>Promise<{name:string;avatar:string|null}>;chooseChatAvatar:()=>Promise<{name:string;avatar:string|null}>;removeChatAvatar:()=>Promise<{name:string;avatar:string|null}>;copyText:(text:string)=>Promise<boolean>;pickFolder:()=>Promise<{cancelled:boolean;path:string|null}>;openBrainVault:()=>Promise<boolean>;openBrainWeb:()=>Promise<boolean>;stopBrainWeb:()=>Promise<boolean>;prepareBrainReview:(value:{query:string;project?:string})=>Promise<{id:string;records:Array<{id:string;source:string;title:string;text:string}>;contextMode:string}>;appendBrainReview:(value:{id:string;records:string[]})=>Promise<AssistantContextInsertion|false>;cancelBrainReview:()=>Promise<void>;prepareAssistantDraft:(projectId?:string|null)=>Promise<AssistantDraftSelection>;appendAssistantDraft:(value:{id:string;skillId:string|null;includeProject:boolean})=>Promise<AssistantContextInsertion|false>;cancelAssistantDraft:()=>Promise<void>;setLanguage:(language:string)=>void;setAppearance:(theme:"system"|"light"|"dark")=>void;setChatAccent:(value:string)=>Promise<boolean>;getLanguage:()=>"en"|"tr"|null;getCompanionId:()=>"nyx"|"hemera"|"asteria"|"selene";setCompanionId:(id:"nyx"|"hemera"|"asteria"|"selene")=>Promise<boolean>;onCompanionChanged:(callback:(id:"nyx"|"hemera"|"asteria"|"selene")=>void)=>()=>void;onCompanionWorkspaceRequest:(callback:(destination:"chat"|"control-center")=>void)=>()=>void;setEmbeddedChatBounds:(bounds:{x:number;y:number;width:number;height:number}|null,expectedTabId?:string|null)=>Promise<ChatLoadState|undefined>;retryEmbeddedChat:()=>Promise<void>;onEmbeddedChatStatus:(callback:(value:ChatLoadState)=>void)=>()=>void;onNativeTurnBudget:(callback:(remainingMs:number|null)=>void)=>()=>void;onAssistantConversationChanged:(callback:(value?:{tabId:string;route:string|null})=>void)=>()=>void;requestEmbeddedChatMicrophone:()=>Promise<boolean>;requestJson:(request:{path:string;method:string;body?:string;backgroundRefresh:boolean;ownerReceipt?:string})=>Promise<{status:number;body:UiRemoteData}>};
   }
 }
 const $ = (id:string) => document.getElementById(id) as UiDomControl;
@@ -284,7 +285,7 @@ const DYNAMIC_TEXT_IDS = new Set([
   "assistant-native-title", "assistant-native-status", "assistant-native-history-note", "assistant-native-welcome",
   "assistant-native-empty-note", "assistant-native-notice", "assistant-native-home-avatar", "assistant-native-home-name",
   "assistant-native-account-name","assistant-native-account-avatar","assistant-native-account-caption",
-  "assistant-native-progress-label", "assistant-native-model-label","assistant-native-effort-label","assistant-provider-note", "assistant-provider-reconcile-note",
+  "assistant-native-progress-label", "assistant-native-model-label","assistant-native-effort-label","assistant-provider-note", "assistant-native-reconcile-note",
   "agent-control-badge", "agent-control-copy", "active-terminal-count", "active-process-count", "active-work-count",
   "turn-budget-badge", "turn-budget-copy", "turn-budget-elapsed", "turn-budget-remaining", "turn-budget-stage", "turn-budget-fallback-reset", "auto-continue-max-hops", "save-turn-budget-button",
   "local-execution-badge", "save-agent-access-button", "uninstall-badge",
@@ -609,7 +610,7 @@ function syncEmbeddedChatLayout() {
 }
 // First-party presentation state is local to the selected Assistant and
 // exact provider route. No transcript or draft is written to disk.
-type AssistantNativeAction = {tabId:string;key:string|null;kind:AssistantProviderAction["kind"];text?:string};
+type AssistantNativeAction = {tabId:string;key:string|null;kind:AssistantProviderAction["kind"];actionToken?:string;text?:string};
 type AssistantUncertainAction = Omit<AssistantNativeAction,"kind">&{kind:AssistantNativeAction["kind"]|"unknown"};
 let assistantPresentationActive=false,assistantPresentationDisposed=false;
 let assistantPresentationEpoch=0,assistantPresentationBusy=false;
@@ -663,7 +664,7 @@ function renderAssistantMenuDiagnostic(id:string,code:string|undefined){
 let assistantMenuState:AssistantNativeMenuState|null=null;
 let assistantAccountInertOwned=false;
 let assistantDraftPanelOpen=false;
-let assistantRequiredReview:"approval"|"uncertain"|"draft"|null=null;
+let assistantRequiredReview:"approval"|null=null;
 let assistantSignInBusy=false;
 let assistantSelectedTab:string|null=null;
 let assistantProviderOpen=false,assistantProviderReason="";
@@ -680,6 +681,7 @@ let assistantHomeComposition:"portrait"|"type"="portrait";
 try{assistantHomeComposition=window.equinoxShell?.getAssistantHome?.()??"portrait";}catch{/* Default until Settings is available. */}
 const assistantDrafts=new Map<string,string>();
 const assistantUncertain=new Map<string,AssistantUncertainAction>();
+const assistantExternalDraftTabs=new Set<string>();
 const assistantDraftPresence=new Map<string,boolean>();
 const assistantMessageBlocks=new WeakMap<HTMLElement,string>();
 const assistantMessageEvidence=new WeakMap<HTMLElement,AssistantProviderSnapshot["messages"][number]>();
@@ -1136,7 +1138,8 @@ function renderAssistantPresentation(){
   const canOpenMenu=assistantPresentationActive&&!!snapshot?.route&&!assistantProviderOpen&&!assistantNativeAction&&!uncertain&&!!window.equinoxShell?.assistantNativeMenu;
   for(const [kind,id] of Object.entries(assistantMenuAnchors)){
     const button=$(id);
-    button.disabled=!canOpenMenu&&assistantMenuState?.kind!==kind||!!assistantMenuState?.busy;
+    const providerDraftLocked=kind!=="account"&&!!assistantSelectedTab&&assistantExternalDraftTabs.has(assistantSelectedTab);
+    button.disabled=(!canOpenMenu||providerDraftLocked)&&assistantMenuState?.kind!==kind||!!assistantMenuState?.busy;
     button.setAttribute("aria-haspopup",kind==="account"?"dialog":"menu");
     button.setAttribute("aria-controls",kind==="account"?"assistant-native-menu":"assistant-native-menu-items");
     button.setAttribute("aria-expanded",String(assistantMenuState?.kind===kind));
@@ -1151,15 +1154,15 @@ function renderAssistantPresentation(){
   const diagnostic=assistantLastMenuDiagnostic;
   const diagnosticCode=diagnostic?.tabId===assistantSelectedTab&&diagnostic.route===(snapshot?.route??display?.route)?diagnostic.code:undefined;
   renderAssistantMenuDiagnostic("assistant-native-recovery-diagnostic",assistantMenuState?undefined:diagnosticCode);
-  const externalDraft=snapshot?.reason==="provider-draft"&&!assistantProviderOpen;
-  $("assistant-native-review-draft").hidden=!externalDraft;
-  $("assistant-native-review-draft").disabled=!!assistantNativeAction||!!assistantMenuState||!!uncertain;
-  const notice=assistantNativeNotice||(recovery&&!ready?"A menu needs recovery before conversation actions can continue.":externalDraft?"A prepared draft needs your review.":tool&&!snapshot?.toolOwned?"Confirm the selected tool in Files and tools before sending.":unsupported&&!assistantRequiredReview&&!signedOut?(assistantDisplayOnlySnapshot(display)?"Conversation actions are unavailable until the current state can be verified.":"This conversation cannot be verified for display in Assistant. Your draft is preserved."):"");
+  const externalDraft=!!assistantSelectedTab&&assistantExternalDraftTabs.has(assistantSelectedTab)&&!assistantProviderOpen;
+  $("assistant-native-external-draft").hidden=!externalDraft;
+  $("assistant-native-check-draft").disabled=!!assistantNativeAction||!!assistantMenuState||!!uncertain||assistantPresentationBusy;
+  const notice=assistantNativeNotice||(recovery&&!ready?"A menu needs recovery before conversation actions can continue.":externalDraft?"The provider draft is preserved.":tool&&!snapshot?.toolOwned?"Confirm the selected tool in Files and tools before sending.":unsupported&&!assistantRequiredReview&&!signedOut?(assistantDisplayOnlySnapshot(display)?"Conversation actions are unavailable until the current state can be verified.":"This conversation cannot be verified for display in Assistant. Your draft is preserved."):"");
   $("assistant-native-notice").hidden=!notice;
   setText("assistant-native-notice",notice);
   const draft=renderAssistantSavedDrafts();
   const reason=assistantProviderReason||"Complete the required interaction.";
-  setText("assistant-provider-title",assistantRequiredReview==="approval"?"Approval required":assistantRequiredReview==="uncertain"?"Confirm action outcome":"Review prepared draft");
+  setText("assistant-provider-title","Approval required");
   let providerNote=localizeUiText(reason);
   if(draft)providerNote+=" "+localizeUiText("Your Assistant draft is saved separately.");
   $("assistant-provider-note").textContent=providerNote;
@@ -1169,21 +1172,16 @@ function renderAssistantPresentation(){
   $("assistant-provider-discard-draft").hidden=!draft||!!uncertain;
   $("assistant-provider-close").disabled=!!assistantNativeAction||!!uncertain||assistantReconcileBusy;
   $("assistant-native-drafts-panel").hidden=!assistantDraftPanelOpen;
-  $("assistant-provider-reconcile").hidden=!uncertain;
-  $("assistant-provider-sent").hidden=uncertain?.kind!=="send";
-  $("assistant-provider-not-sent").hidden=uncertain?.kind!=="send";
-  $("assistant-provider-checked").hidden=!uncertain||uncertain.kind==="send";
-  const reconciliationDisabled=!!assistantNativeAction||assistantReconcileBusy||chatLoadState!=="ready"||!assistantPresentationActive;
-  $("assistant-provider-sent").disabled=reconciliationDisabled;
-  $("assistant-provider-not-sent").disabled=reconciliationDisabled;
-  $("assistant-provider-checked").disabled=reconciliationDisabled;
+  $("assistant-native-reconcile").hidden=!uncertain||assistantProviderOpen;
+  const reconciliationDisabled=!!assistantNativeAction||assistantReconcileBusy||chatLoadState!=="ready"||!assistantPresentationActive||!snapshot?.route;
+  $("assistant-native-verify-outcome").disabled=reconciliationDisabled;
   const reconcileNote=uncertain?.kind==="send"
-    ?"Delivery could not be confirmed. Check the genuine conversation before deciding whether the saved message was sent. It will not be retried automatically."
+    ?"Delivery could not be confirmed. Your local draft stays saved until a verified outcome is available."
     :uncertain?.kind==="open"
-      ?"The requested conversation may already be open. Inspect the current ChatGPT view before continuing. The navigation will not be replayed."
-      :"The last action could not be confirmed. Check the genuine conversation before continuing. It will not be retried automatically.";
-  const note=localizeUiText(reconcileNote)+(chatLoadState==="failed"||chatLoadState==="offline"?" "+localizeUiText("Use Try again to reload the current view, not to repeat the action."):"");
-  if($("assistant-provider-reconcile-note").textContent!==note)$("assistant-provider-reconcile-note").textContent=note;
+      ?"Conversation navigation could not be confirmed. It will not be repeated."
+      :"The last action could not be confirmed. It will not be repeated.";
+  setText("assistant-native-reconcile-note",reconcileNote);
+  setText("assistant-native-verify-outcome",assistantReconcileBusy?"Checking action outcome…":"Verify action outcome");
   positionAssistantMenu();
 }
 function sameAssistantMenu(menu:AssistantNativeMenuState){
@@ -1385,18 +1383,12 @@ async function openAssistantMenu(kind:AssistantNativeMenuKind){
   if(assistantMenuState&&!await dismissAssistantMenu(false))return;
   const value=assistantPresentationSnapshot??assistantDisplaySnapshot;
   if(!value?.snapshot.route||value.tabId!==assistantSelectedTab||!window.equinoxShell?.assistantNativeMenu)return;
+  if(kind!=="account"&&assistantExternalDraftTabs.has(value.tabId))return;
   if(kind==="history"&&hasAssistantTabDraft(value.tabId)){assistantNativeNotice="Finish this draft or start a new tab before switching chats.";renderAssistantPresentation();return;}
   saveAssistantDraft();
   assistantMenuState={tabId:value.tabId,route:value.snapshot.route,kind,busy:false,notice:"",...(kind==="history"?{query:""}:{})};
   renderAssistantMenu(true);
   await invokeAssistantMenu(assistantMenuState,"open");
-}
-function openAssistantRequiredReview(kind:NonNullable<typeof assistantRequiredReview>,reason:string){
-  if(assistantNativeAction||assistantMenuState)return;
-  saveAssistantDraft();
-  assistantRequiredReview=kind;assistantProviderOpen=true;assistantProviderReason=reason;
-  $("assistant-native-layout").classList.remove("is-sidebar-open");
-  invalidateAssistantPresentation(true);syncEmbeddedChatLayout();
 }
 function closeAssistantRequiredReview(){
   if(assistantUncertain.has(assistantSelectedTab??"")||assistantNativeAction||assistantReconcileBusy)return;
@@ -1435,6 +1427,8 @@ function invalidateAssistantPresentation(keepDisplay=false){
 function acceptAssistantPresentation(result:{tabId:string;snapshot:AssistantProviderSnapshot},readinessOnly=false){
   assistantPresentationSnapshot=result;
   const snap=result.snapshot,code=snap.eligibilityReason;
+  if(snap.reason==="provider-draft"||code==="provider-draft-text"||code==="provider-attachment")assistantExternalDraftTabs.add(result.tabId);
+  else if(assistantReadySnapshot(snap))assistantExternalDraftTabs.delete(result.tabId);
   if(!readinessOnly){
     assistantProviderDetail=snap.status==="provider"&&snap.route&&code&&/^[a-z0-9_-]{1,80}$/u.test(code)?{tabId:result.tabId,route:snap.route,code}:null;
   }else if(assistantProviderDetail&&(assistantProviderDetail.tabId!==result.tabId||assistantProviderDetail.route!==snap.route))assistantProviderDetail=null;
@@ -1467,6 +1461,7 @@ function observeAssistantTabSelection(value:AssistantTabSnapshot){
     if(!wanted.has(tabId))assistantDrafts.delete(key);
   }
   for(const tabId of assistantUncertain.keys())if(!wanted.has(tabId))assistantUncertain.delete(tabId);
+  for(const tabId of assistantExternalDraftTabs)if(!wanted.has(tabId))assistantExternalDraftTabs.delete(tabId);
   for(const tabId of assistantMenuRecoveryTargets.keys())if(!wanted.has(tabId))assistantMenuRecoveryTargets.delete(tabId);
   if(assistantLastMenuDiagnostic&&!wanted.has(assistantLastMenuDiagnostic.tabId))assistantLastMenuDiagnostic=null;
   for(const tabId of assistantDraftPresence.keys())if(!wanted.has(tabId))assistantDraftPresence.delete(tabId);
@@ -1511,7 +1506,7 @@ function deferInitialProviderPane(result:{tabId:string;snapshot:AssistantProvide
 async function pollAssistantPresentation(){
   const bridge=window.equinoxShell;
   if(!assistantPresentationActive||assistantPresentationDisposed||assistantNativeAction||!bridge?.assistantPresentation)return;
-  if(assistantMenuState)return;
+  if(assistantMenuState||assistantReconcileBusy)return;
   if(assistantPresentationBusy){scheduleAssistantPresentation(150);return;}
   assistantPresentationBusy=true;
   const revision=assistantPresentationEpoch;
@@ -1538,10 +1533,10 @@ async function pollAssistantPresentation(){
     }
     const deferPane=snap.status==="provider"&&deferInitialProviderPane(result);
     const uncertain=assistantUncertain.has(result.tabId),reason=snap.reason||"";
-    const mustReview=uncertain?"uncertain":reason==="active-interactive"&&snap.eligibilityReason==="provider-approval-button"?"approval":null;
+    const mustReview=!uncertain&&reason==="active-interactive"&&snap.eligibilityReason==="provider-approval-button";
     if(mustReview&&!assistantProviderOpen&&!deferPane){
-      assistantRequiredReview=mustReview;assistantProviderOpen=true;
-      assistantProviderReason=mustReview==="uncertain"?"Inspect the outcome before continuing. The action will not be repeated.":mustReview==="approval"?"Complete the required approval before continuing.":"Review the prepared draft before sending.";
+      assistantRequiredReview="approval";assistantProviderOpen=true;
+      assistantProviderReason="Complete the required approval before continuing.";
       $("assistant-native-layout").classList.remove("is-sidebar-open");
     }else if(assistantProviderOpen&&!uncertain&&snap.returnReady){
       // Security review finished. The ordinary workspace is not a manual
@@ -1586,7 +1581,7 @@ function disposeAssistantPresentation(){
   ++assistantPresentationEpoch;
   clearTimeout(assistantPresentationTimer);
   void window.equinoxShell?.assistantPresentation?.(false).catch(()=>{});
-  assistantDrafts.clear();assistantUncertain.clear();assistantMenuRecoveryTargets.clear();assistantLastMenuDiagnostic=null;
+  assistantDrafts.clear();assistantUncertain.clear();assistantExternalDraftTabs.clear();assistantMenuRecoveryTargets.clear();assistantLastMenuDiagnostic=null;
   // A destroyed renderer has no remaining local draft. Clear only the
   // presence bits owned by this presentation, not any provider composer.
   for(const tabId of assistantDraftPresence.keys())syncAssistantDraftPresence(tabId);
@@ -1611,7 +1606,7 @@ async function actAssistantPresentation(kind:AssistantProviderAction["kind"],id?
     action={kind,token,id};
   }
   saveAssistantDraft();
-  const pending:AssistantNativeAction={tabId:value.tabId,key,kind,...(text!==undefined?{text}:{})};
+  const pending:AssistantNativeAction={tabId:value.tabId,key,kind,actionToken:token,...(text!==undefined?{text}:{})};
   assistantNativeAction=pending;assistantNativeNotice="";
   ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
   renderAssistantPresentation();
@@ -1625,10 +1620,7 @@ async function actAssistantPresentation(kind:AssistantProviderAction["kind"],id?
       assistantDrafts.delete(key);syncAssistantDraftPresence(value.tabId);
       if(assistantVisibleDraftKey===key){($("assistant-native-input") as unknown as HTMLTextAreaElement).value="";resizeAssistantInput();}
     }
-    if(outcome==="uncertain"){
-      assistantUncertain.set(value.tabId,pending);
-      if(assistantSelectedTab===value.tabId){assistantProviderOpen=true;assistantRequiredReview="uncertain";assistantProviderReason="Inspect the outcome before continuing. The action will not be repeated.";}
-    }
+    if(outcome==="uncertain")assistantUncertain.set(value.tabId,pending);
     if(outcome==="refused"&&assistantSelectedTab===value.tabId)assistantNativeNotice="The action was not submitted. Review your conversation and try again.";
     if(kind==="open"&&assistantSelectedTab===value.tabId&&outcome!=="uncertain")closeCompactAssistantSidebar();
     assistantNativeAction=null;
@@ -1638,28 +1630,36 @@ async function actAssistantPresentation(kind:AssistantProviderAction["kind"],id?
     syncEmbeddedChatLayout();
   }
 }
-async function reconcileAssistantAction(sent:boolean|null){
-  const tabId=assistantSelectedTab;
-  const bridge=window.equinoxShell;
-  if(!bridge?.assistantPresentationReconcile||!assistantProviderOpen||!tabId||!assistantPresentationEligible()||assistantNativeAction||assistantReconcileBusy||chatLoadState!=="ready")return;
+async function reconcileAssistantAction(){
+  const tabId=assistantSelectedTab,value=assistantPresentationSnapshot,bridge=window.equinoxShell;
+  if(!bridge?.assistantPresentationReconcile||!tabId||value?.tabId!==tabId||!value.snapshot.route||
+    !assistantPresentationEligible()||assistantProviderOpen||assistantNativeAction||assistantReconcileBusy||assistantMenuState||chatLoadState!=="ready")return;
   const pending=assistantUncertain.get(tabId);
-  if(!pending||(pending.kind==="send"&&sent===null)||(pending.kind!=="send"&&sent!==null))return;
-  assistantReconcileBusy=true;renderAssistantPresentation();
+  if(!pending)return;
+  const route=value.snapshot.route;
+  assistantReconcileBusy=true;assistantNativeNotice="";renderAssistantPresentation();
+  ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
   try{
-    if(!await bridge.assistantPresentationReconcile({tabId}))return;
-    if(sent===true&&pending.key&&assistantDrafts.get(pending.key)===pending.text){
+    const result=await bridge.assistantPresentationReconcile({tabId,route,decision:"verify",...(pending.actionToken?{actionToken:pending.actionToken}:{})});
+    if(assistantSelectedTab!==tabId||assistantUncertain.get(tabId)!==pending)return;
+    if(!result||!["sent","not-sent","stopped","opened","refused"].includes(result.outcome)){
+      assistantNativeNotice="The outcome is still unverified. Your draft remains saved and no action was repeated.";
+      return;
+    }
+    if(result.outcome==="sent"&&pending.kind==="send"&&pending.key&&assistantDrafts.get(pending.key)===pending.text){
       assistantDrafts.delete(pending.key);syncAssistantDraftPresence(tabId);
       if(assistantVisibleDraftKey===pending.key)($("assistant-native-input") as unknown as HTMLTextAreaElement).value="";
     }
     assistantUncertain.delete(tabId);
-    assistantRequiredReview=null;assistantProviderOpen=false;assistantProviderReason="";syncEmbeddedChatLayout();
-    // Reconciliation is explicit user review. Never replay the original action,
-    // even if they confirm it was not sent.
-    if(assistantSelectedTab===tabId)assistantNativeNotice=sent===false?"Your unsent draft is saved. Send it only when you are ready.":"";
-  }catch{/* Keep the uncertainty fence if reconciliation itself failed. */}
-  finally{
+    // Only a positive local shell receipt releases quarantine. No old
+    // request is replayed and a retained draft is never submitted here.
+    assistantNativeNotice=result.outcome==="sent"?"Message delivery verified.":result.outcome==="not-sent"?"The message was not submitted. Your local draft remains saved.":
+      result.outcome==="stopped"?"The response is no longer running.":result.outcome==="opened"?"Conversation navigation verified.":"The action was not submitted.";
+  }catch{
+    if(assistantSelectedTab===tabId)assistantNativeNotice="The outcome is still unverified. Your draft remains saved and no action was repeated.";
+  }finally{
     assistantReconcileBusy=false;
-    invalidateAssistantPresentation();
+    invalidateAssistantPresentation(true);
   }
 }
 function discardAssistantDraftInProvider(){
@@ -1754,9 +1754,8 @@ function bindAssistantPresentation(){
     const menu=assistantMenuState,query=$("assistant-native-history-query").value;
     if(menu?.kind==="history"&&!menu.busy&&menu.menu?.token&&query.length<=160)void invokeAssistantMenu(menu,"query",undefined,true,query);
   });
-  $("assistant-native-review-draft").addEventListener("click",()=>{
-    if(assistantPresentationSnapshot?.snapshot.reason==="provider-draft")
-      openAssistantRequiredReview("draft","Review the prepared draft before sending.");
+  $("assistant-native-check-draft").addEventListener("click",()=>{
+    if(assistantSelectedTab&&assistantExternalDraftTabs.has(assistantSelectedTab))invalidateAssistantPresentation(true);
   });
   $("assistant-native-menu").addEventListener("keydown",event=>{
     if(event.key==="Escape"){event.preventDefault();event.stopPropagation();void dismissAssistantMenu();return;}
@@ -1803,9 +1802,7 @@ function bindAssistantPresentation(){
   });
   $("assistant-provider-close").addEventListener("click",closeAssistantRequiredReview);
   $("assistant-provider-discard-draft").addEventListener("click",discardAssistantDraftInProvider);
-  $("assistant-provider-sent").addEventListener("click",()=>reconcileAssistantAction(true));
-  $("assistant-provider-not-sent").addEventListener("click",()=>reconcileAssistantAction(false));
-  $("assistant-provider-checked").addEventListener("click",()=>reconcileAssistantAction(null));
+  $("assistant-native-verify-outcome").addEventListener("click",()=>void reconcileAssistantAction());
   renderAssistantPresentation();
 }
 function bindAssistantTabs(){
@@ -1857,10 +1854,11 @@ function bindAssistantTabs(){
     add.title=localizeUiText("New tab");add.setAttribute("aria-label",add.title);
   }
   async function action(action:"new"|"select"|"close",id?:string){
-    if(pending||assistantNativeAction||assistantMenuState?.busy)return;
+    if(pending||assistantNativeAction||assistantReconcileBusy||assistantMenuState?.busy)return;
     if(assistantMenuState&&!await dismissAssistantMenu(false))return;
     if(action==="close"&&id&&hasAssistantTabDraft(id)&&!window.confirm(localizeUiText("Close this tab and discard its saved draft?")))return;
     if(action==="close"&&id&&assistantUncertain.has(id)&&!window.confirm(localizeUiText("This tab has an unconfirmed action. Close it without verifying?")))return;
+    if(action==="close"&&id&&assistantExternalDraftTabs.has(id)&&!window.confirm(localizeUiText("This tab has a provider draft or attachment that may be lost when closed. Close it anyway?")))return;
     pending=true;
     try{render(await bridge!.assistantTabs({action,...(id?{id}:{})}));}
     catch{/* The selected native conversation remains intact. */}

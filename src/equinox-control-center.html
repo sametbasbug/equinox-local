@@ -859,7 +859,16 @@
                   <p class="assistant-native-notice" id="assistant-native-notice" role="status" hidden></p>
                   <span id="assistant-native-recovery-diagnostic" class="assistant-screen-reader-only" hidden></span>
                   <button id="assistant-native-recover-menu" class="button secondary compact" type="button" hidden>Recover menu</button>
-                  <button id="assistant-native-review-draft" class="button secondary compact" type="button" hidden>Review prepared draft</button>
+                  <section id="assistant-native-external-draft" class="assistant-native-review-card" aria-label="Prepared draft" hidden>
+                    <strong>Provider draft preserved</strong>
+                    <p>Assistant cannot safely inspect or change this prepared draft or attachment. It has been left untouched. You can check again or use another tab.</p>
+                    <button id="assistant-native-check-draft" class="button secondary compact" type="button">Check draft state</button>
+                  </section>
+                  <section id="assistant-native-reconcile" class="assistant-native-review-card" aria-label="Unconfirmed action" hidden>
+                    <strong>Confirm action outcome</strong>
+                    <p id="assistant-native-reconcile-note" role="alert"></p>
+                    <button id="assistant-native-verify-outcome" class="button secondary compact" type="button">Verify action outcome</button>
+                  </section>
                   <div class="assistant-native-composer">
                     <textarea id="assistant-native-input" rows="1" maxlength="12000" aria-label="Message" placeholder="Message your agent…" disabled></textarea>
                     <div class="assistant-native-toolbar">
@@ -886,7 +895,6 @@
                   <button id="assistant-provider-close" class="button secondary compact" type="button">Close</button>
                 </div>
               </header>
-              <div id="assistant-provider-reconcile" class="assistant-provider-reconcile" hidden><p id="assistant-provider-reconcile-note" role="alert"></p><div><button id="assistant-provider-sent" type="button" class="button secondary compact">Message was sent</button><button id="assistant-provider-not-sent" type="button" class="button secondary compact">Message was not sent</button><button id="assistant-provider-checked" type="button" class="button secondary compact">I checked the conversation</button></div></div>
               <div id="chat-provider-host" class="chat-provider-host">
                 <div id="chat-provider-fallback" class="chat-provider-fallback">
                   <p id="chat-provider-status" role="status">Loading ChatGPT…</p>
