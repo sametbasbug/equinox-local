@@ -56,7 +56,7 @@ type PageInput = {instructionQuery?:true;pluginDetail?:PluginDetailTarget;plugin
 function pageSettings(input:PageInput):PageResult {
   const refuse=(reason="page-unrecognized"):PageResult=>({status:"refused",reason});
   const waiting=(reason="page-hydrating"):PageResult=>({status:"waiting",reason});
-  const route=(()=>{try{const u=new URL(location.href);if(input.instructionQuery&&input.operation.startsWith("instruction-")&&u.href==="https://chatgpt.com/settings/personalization?instructions=chatgpt")return "https://chatgpt.com/settings/personalization";return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}})();
+  const route=(()=>{try{const u=new URL(location.href);if(input.instructionQuery&&input.operation.startsWith("instruction-")&&u.href==="https://chatgpt.com/settings/personalization?instructions=chatgpt")return "https://chatgpt.com/settings/personalization";return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}})();
   if(!route)return refuse("route-unrecognized");
   if(Date.now()>=input.expiresAt)return refuse("operation-expired");
   if(input.route&&input.route!==route)return refuse("route-changed");
@@ -153,7 +153,7 @@ function pageSettings(input:PageInput):PageResult {
   const state=world.__equinoxNativeAccountSettings;
   if(input.document&&state.document!==input.document)return refuse("document-changed");
   const livePopups=()=>shown(document,'[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
-  if(/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}\/permissions$/u.test(route)){
+  if(/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}\/permissions$/u.test(route)){
     // Explicitly opened from the exact active app detail. Merely landing on
     // another permission route must not authorize its content or actions.
     const target=input.pluginDetail;
@@ -230,7 +230,7 @@ function pageSettings(input:PageInput):PageResult {
     if(input.operation!=="choose"||input.id!=="plugin-permissions-back"||!state.last||state.last.fingerprint!==input.fingerprint||state.last.route!==route||fingerprint!==input.fingerprint)return refuse("plugin-permission-selection-stale");
     delete state.last;location.assign(target.route);return{status:"dispatched",action:"plugin-permissions-back",destination:target.route};
   }
-  if(/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(route)){
+  if(/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}$/u.test(route)){
     // A deep app settings page is never a generic settings route. It is
     // readable only following the exact previously offered native row.
     const target=input.pluginDetail;
@@ -1777,9 +1777,9 @@ function pageSettings(input:PageInput):PageResult {
     const exactPluginLink=(link:Element):link is HTMLAnchorElement=>{
       if(!(link instanceof HTMLAnchorElement)||link.hasAttribute("download")||link.target&&link.target!=="_self")return false;
       try{const u=new URL(link.href);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&
-        /^\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(u.pathname);}catch{return false;}
+        /^\/settings\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}$/u.test(u.pathname);}catch{return false;}
     };
-    const globalCandidates=shown(document,'a[href^="/settings/plugins-settings/plugin_asdk_app_"],a[href^="https://chatgpt.com/settings/plugins-settings/plugin_asdk_app_"]').filter(outsideNav).filter(exactPluginLink);
+    const globalCandidates=shown(document,'a[href^="/settings/plugins-settings/plugin_asdk_app_"],a[href^="https://chatgpt.com/settings/plugins-settings/plugin_asdk_app_"],a[href^="/settings/plugins-settings/plugin_connector_"],a[href^="https://chatgpt.com/settings/plugins-settings/plugin_connector_"]').filter(outsideNav).filter(exactPluginLink);
     counts.globalLinks=Math.min(globalCandidates.length,99);
     counts.regionLinks=Math.min(globalCandidates.filter(link=>region?.contains(link)).length,99);
     counts.outerLinks=Math.min(globalCandidates.filter(link=>!region?.contains(link)).length,99);
@@ -1813,7 +1813,7 @@ function pageSettings(input:PageInput):PageResult {
               if(region&&globalCandidates.every(link=>region!.contains(link))&&region.contains(cluster)){
                 const appName=(value:string)=>{
                   const name=bounded(value);
-                  if(!name||!/\p{L}/u.test(name)||/(?:plugin_asdk_app_|[a-f0-9]{24,}|(?:https?:\/\/|@))/iu.test(name)||
+                  if(!name||!/\p{L}/u.test(name)||/(?:plugin_(?:asdk_app_|connector_(?:1p_)?)|[a-f0-9]{24,}|(?:https?:\/\/|@))/iu.test(name)||
                     /^(?:Settings|Manage|Configure|Details|Open|Connect|Disconnect|Enable|Disable|Permission|Permissions|Connected|Installed|Enabled|Disabled|Active|Inactive|Allow|Deny|Always|Never|Automatic|Ask|Ayarlar|Yönet|Ayrıntılar|Bağla|Bağlantıyı kes|Bağlı|Yüklü|Etkin|Devre dışı)$/iu.test(name)||
                     /\b(?:always allow|always ask|ask each time|ask every time|never allow|permission|permissions|disconnect|grant access|revoke access|open settings|manage app)\b/iu.test(name)||
                     /^(?:Connected (?:to|with)|Installed (?:on|in)|Bağlı olduğu|Bağlantı kuruldu|Yüklendiği yer)\b/iu.test(name))return "";
@@ -2895,7 +2895,7 @@ function pageSettings(input:PageInput):PageResult {
   }
   if(row.action==="plugin-detail"&&!popup&&category==="Plugins"&&route==="https://chatgpt.com/settings/plugins-settings"){
     const catalog=pluginCatalogEvidence(),entry=catalog.entries.find(x=>x.link===node&&x.name===row.item.label&&x.link.href===row.destination);
-    if(!entry||!row.destination||!visible(entry.link)||!/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(row.destination))return refuse("plugin-detail-target-changed");
+    if(!entry||!row.destination||!visible(entry.link)||!/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}$/u.test(row.destination))return refuse("plugin-detail-target-changed");
     if(entry.link.hasAttribute("download")||entry.link.target&&entry.link.target!=="_self"||entry.link.href!==row.destination)return refuse("plugin-detail-target-changed");
     entry.link.click();return{status:"dispatched",action:"plugin-detail",label:row.item.label,destination:row.destination};
   }
@@ -2983,7 +2983,7 @@ function pageSettings(input:PageInput):PageResult {
   return refuse();
 }
 
-function canonicalSettingsRoute(value:string):string|null {try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}}
+function canonicalSettingsRoute(value:string):string|null {try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname)?u.origin+u.pathname.replace(/\/$/u,""):null;}catch{return null;}}
 const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
 export function createAssistantAccountSettings(contents:WebContents,petContext?:PetUploadContext) {

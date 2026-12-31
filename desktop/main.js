@@ -115,7 +115,7 @@ function accountSettingTargets(settings, receipt) {
 function accountSettingsRoute(value) {
     try {
         const u = new URL(value);
-        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]{1,80}|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname);
+        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]{1,80}|\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)[a-f0-9]{24,64}(?:\/permissions)?)?\/?$/u.test(u.pathname);
     }
     catch {
         return false;
@@ -141,7 +141,7 @@ async function openAccountSettingsView(tabId, source, route) {
     const contents = settings.webContents;
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
     const entry = { tabId, route, view: settings, adapter: createAssistantAccountSettings(contents, process.platform === "darwin" && window && assistantAttachmentStaging ? { parent: window, staging: assistantAttachmentStaging, language: language === "tr" ? "tr" : "en" } : undefined) };
-    const allowedRoute = (url) => entry.adapter.allowsInstructionRoute(url) || accountSettingsRoute(url) && (!/\/settings\/plugins-settings\/plugin_asdk_app_/u.test(new URL(url).pathname) || entry.adapter.allowsPluginRoute(url));
+    const allowedRoute = (url) => entry.adapter.allowsInstructionRoute(url) || accountSettingsRoute(url) && (!/\/settings\/plugins-settings\/plugin_(?:asdk_app_|connector_(?:1p_)?)/u.test(new URL(url).pathname) || entry.adapter.allowsPluginRoute(url));
     contents.on("will-navigate", event => { if (!allowedRoute(event.url))
         event.preventDefault(); });
     contents.on("will-redirect", event => { if (!allowedRoute(event.url))
