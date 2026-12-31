@@ -118,95 +118,111 @@ function pageSettings(input) {
         return true;
     };
     const instructionDisabled = (node) => node.disabled || node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled");
+    let instructionGate = "not-observed";
+    const instructionFail = (gate) => { instructionGate = gate; return null; };
     const instructionTrigger = () => {
         if (!instructionCurrent())
-            return null;
+            return instructionFail("route-or-popup");
         const heads = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => ["Personalization", "Kişiselleştirme"].includes(display(n)));
         if (heads.length !== 1)
-            return null;
+            return instructionFail("parent-heading");
         const sub = shown(document, 'h2,[role="heading"][aria-level="2"]').filter(n => ["Özel talimatlar", "Custom instructions", "Custom Instructions"].includes(display(n)));
         if (sub.length !== 1)
-            return null;
+            return instructionFail("section-heading");
         const section = sub[0].closest("section");
         if (!section || section.closest('nav,[role="navigation"],aside') || !visible(section))
-            return null;
+            return instructionFail("section-owner");
         const buttons = shown(section, "button");
         if (buttons.length > 20)
-            return null;
+            return instructionFail("section-button-budget");
         const chatgpt = buttons.filter(n => ["ChatGPT özel talimatlarını düzenle", "Edit ChatGPT custom instructions"].includes(n.getAttribute("aria-label") || ""));
-        if (chatgpt.length !== 1 || !instructionButton(chatgpt[0]) || instructionDisabled(chatgpt[0]))
-            return null;
+        if (chatgpt.length !== 1)
+            return instructionFail("edit-button-count");
+        if (!instructionButton(chatgpt[0]) || instructionDisabled(chatgpt[0]))
+            return instructionFail("edit-button-state");
         const button = chatgpt[0], entry = button.closest("[data-settings-search-entry]");
-        if (!entry || !section.contains(entry) || !visible(entry) || shown(entry, "button").length !== 1 || !instructionAction(button, "edit", entry))
-            return null;
+        if (!entry || !section.contains(entry) || !visible(entry) || shown(entry, "button").length !== 1)
+            return instructionFail("edit-entry-owner");
+        if (!instructionAction(button, "edit", entry))
+            return instructionFail("edit-label");
+        instructionGate = "trigger-verified";
         return button;
     };
     const instructionView = () => {
         if (!instructionCurrent())
-            return null;
+            return instructionFail("route-or-popup");
         const heads = shown(document, 'h1,[role="heading"][aria-level="1"]');
-        if (heads.length !== 1 || !["ChatGPT özel talimatları", "ChatGPT custom instructions", "ChatGPT Custom Instructions"].includes(display(heads[0])))
-            return null;
+        if (heads.length !== 1)
+            return instructionFail("editor-heading-count");
+        if (!["ChatGPT özel talimatları", "ChatGPT custom instructions", "ChatGPT Custom Instructions"].includes(display(heads[0])))
+            return instructionFail("editor-heading-label");
         const main = heads[0].closest("main,[role=main]");
         if (!(main instanceof HTMLElement) || !visible(main) || main.getAttribute("aria-busy") === "true")
-            return null;
+            return instructionFail("editor-main");
         const all = shown(main, 'textarea,input,select,[contenteditable],[role="textbox"],[role="combobox"]');
-        if (all.length !== 4 || all.some(n => !(n instanceof HTMLTextAreaElement)))
-            return null;
+        if (all.length !== 4)
+            return instructionFail(`field-count-${Math.min(all.length, 99)}`);
+        if (all.some(n => !(n instanceof HTMLTextAreaElement)))
+            return instructionFail("field-type");
         const fields = [];
         for (const spec of instructionFields) {
             const found = all.filter(n => n.name === spec.name);
             if (found.length !== 1)
-                return null;
+                return instructionFail(`field-name-${spec.id}`);
             const field = found[0];
             if (field.form || field.disabled || field.readOnly || field.getAttribute("aria-busy") === "true")
-                return null;
+                return instructionFail(`field-state-${spec.id}`);
             const aria = field.getAttribute("aria-label"), linked = field.getAttribute("aria-labelledby"), nativeLabels = Array.from(field.labels ?? []).filter(visible);
             let positive = false;
             if (aria !== null) {
                 if (!spec.labels.includes(aria))
-                    return null;
+                    return instructionFail(`field-aria-${spec.id}`);
                 positive = true;
             }
             if (linked !== null) {
                 const ids = linked.split(/\s+/u).filter(Boolean);
                 if (ids.length !== 1)
-                    return null;
+                    return instructionFail(`field-linked-${spec.id}`);
                 const matches = document.querySelectorAll('#' + CSS.escape(ids[0]));
                 if (matches.length !== 1 || !main.contains(matches[0]) || !visible(matches[0]) || !spec.labels.includes(display(matches[0])))
-                    return null;
+                    return instructionFail(`field-linked-${spec.id}`);
                 positive = true;
             }
             if (nativeLabels.length) {
                 if (nativeLabels.length !== 1 || !spec.labels.includes(display(nativeLabels[0])))
-                    return null;
+                    return instructionFail(`field-native-label-${spec.id}`);
                 positive = true;
             }
             if (!positive)
-                return null;
+                return instructionFail(`field-label-missing-${spec.id}`);
             fields.push(field);
         }
         if (new Set(fields).size !== 4)
-            return null;
+            return instructionFail("field-duplicate");
         const buttons = shown(main, "button"), save = buttons.filter(n => instructionAction(n, "save", main)), cancel = buttons.filter(n => instructionAction(n, "cancel", main)), back = buttons.filter(n => instructionAction(n, "back", main));
-        if (save.length !== 1 || cancel.length !== 1 || !instructionButton(save[0]) || !instructionButton(cancel[0]) || instructionDisabled(cancel[0]))
-            return null;
+        if (save.length !== 1 || cancel.length !== 1)
+            return instructionFail(`action-count-${Math.min(buttons.length, 99)}-${save.length}-${cancel.length}-${back.length}`);
+        if (!instructionButton(save[0]) || !instructionButton(cancel[0]) || instructionDisabled(cancel[0]))
+            return instructionFail("action-state");
         // Exact replacement editor owns four editable fields, two actions
         // and at most one exact Back control (never dispatched here). A
         // different physical structure is not a safe Save.
         if (back.length > 1 || back.some(n => !instructionButton(n)) || buttons.some(n => n !== save[0] && n !== cancel[0] && !back.includes(n)) || shown(main, 'a[href],[role="button"],[role="switch"],[role="checkbox"]').some(n => n !== save[0] && n !== cancel[0] && !back.includes(n)))
-            return null;
+            return instructionFail("extra-action");
         const maxima = fields.map(field => field.maxLength > 0 ? Math.min(field.maxLength, 8192) : 8192);
+        instructionGate = "editor-verified";
         return { main, fields, save: save[0], cancel: cancel[0], maxima };
     };
     const instructionValues = (fields) => Object.fromEntries(instructionFields.map((spec, i) => [spec.id, fields[i].value]));
     const sameInstructionValues = (a, b) => instructionFields.every(spec => a[spec.id] === b[spec.id]);
     if (input.operation.startsWith("instruction-")) {
         if (!instructionCurrent() || !input.editor)
-            return refuse("instruction-editor-unverified");
+            return refuse("instruction-gate-route-or-popup");
         if (input.operation === "instruction-open") {
             const trigger = instructionTrigger(), prior = state.last, row = prior?.rows.find(r => r.item.id === input.id);
-            if (!trigger || input.id !== "custom-instructions" || !prior || prior.fingerprint !== input.fingerprint || prior.route !== route || prior.category !== "Personalization" || row?.node !== trigger || row.action !== "edit-instruction-view")
+            if (!trigger)
+                return refuse(`instruction-gate-${instructionGate}`);
+            if (input.id !== "custom-instructions" || !prior || prior.fingerprint !== input.fingerprint || prior.route !== route || prior.category !== "Personalization" || row?.node !== trigger || row.action !== "edit-instruction-view")
                 return refuse("instruction-editor-stale");
             delete state.last;
             state.instructions = { token: input.editor, route, document: state.document, expires: Date.now() + 600_000, phase: "opening" };
@@ -229,8 +245,10 @@ function pageSettings(input) {
         }
         const proof = instructionView();
         if (input.operation === "instruction-read") {
-            if (!proof || editor.phase !== "opening" || !instructionDisabled(proof.save))
-                return waiting("instruction-editor-unverified");
+            if (!proof)
+                return waiting(`instruction-gate-${instructionGate}`);
+            if (editor.phase !== "opening" || !instructionDisabled(proof.save))
+                return waiting("instruction-gate-clean-state");
             const values = instructionValues(proof.fields);
             if (instructionFields.some((spec, i) => values[spec.id].length > proof.maxima[i]))
                 return refuse("instruction-editor-unverified");
@@ -945,44 +963,102 @@ function pageSettings(input) {
     // Pets is a closed radio group, not an arbitrary click catalogue.
     // Read only unique visible names from the two actual associated labels;
     // never expose the provider's input value or invent a fallback pet.
+    const petActionable = 'button,a,area,[href],[target],form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable],[tabindex]';
+    let petDiagnostic = "section-unverified";
     const petsEvidence = () => {
         if (category !== "Pets" || route !== "https://chatgpt.com/settings/pets" || !region || popup ||
             !["Choose your pet", "Maskotunu seç"].includes(display(heading)))
             return null;
         const sets = document.querySelectorAll('#pets-options');
         const group = sets[0];
-        if (sets.length !== 1 || !(group instanceof HTMLFieldSetElement) || !region.contains(group) || !visible(group) || !outsideNav(group))
+        const clamp = (n) => Math.min(n, 99);
+        const info = { groups: clamp(sets.length), fieldset: Number(group instanceof HTMLFieldSetElement), region: Number(Boolean(group && region.contains(group))), visible: Number(Boolean(group && visible(group))), outsideNav: Number(Boolean(group && outsideNav(group))), inputs: 0, radios: 0, globalRadios: 0, checked: 0,
+            radioId: 0, radioForm: 0, radioHidden: 0, radioOwnHidden: 0, radioAncestorAction: 0, radioAncestorTabOnly: 0, radioAncestorTabOutside: 0, radioVisible: 0,
+            labelCount: 0, labelOwner: 0, labelAction: 0, labelRole: 0, labelAncestor: 0, labelAncestorTabOnly: 0, labelAncestorTabOutside: 0, labelVisible: 0, labelNamed: 0, labelUnsafe: 0, labelNames: 0, childAction: 0, admitted: 0, uniqueNames: 0 };
+        const diagnostic = (gate) => { petDiagnostic = "pets:" + gate + "; " + Object.entries(info).map(([key, value]) => key + "=" + clamp(value)).join(";"); };
+        if (sets.length !== 1 || !(group instanceof HTMLFieldSetElement) || !region.contains(group) || !visible(group) || !outsideNav(group)) {
+            diagnostic("group");
             return null;
+        }
         const inputs = Array.from(group.querySelectorAll('input[type="radio"][name="chatgpt-pet"]'));
-        if (inputs.length !== 15 || document.querySelectorAll('input[type="radio"][name="chatgpt-pet"]').length !== 15 ||
-            group.querySelectorAll('input').length !== 15 || inputs.filter(n => n.checked).length !== 1)
+        info.inputs = group.querySelectorAll('input').length;
+        info.radios = inputs.length;
+        info.globalRadios = document.querySelectorAll('input[type="radio"][name="chatgpt-pet"]').length;
+        info.checked = inputs.filter(n => n.checked).length;
+        if (inputs.length > 40) {
+            diagnostic("budget");
             return null;
+        }
+        const groupExact = info.radios === 15 && info.globalRadios === 15 && info.inputs === 15 && info.checked === 1;
         const rows = [];
+        const withoutTab = petActionable.replace(/,\[tabindex\]$/u, "");
+        const tabOnly = (node) => Boolean(node?.matches('[tabindex]') && !node.matches(withoutTab));
         for (const radio of inputs) {
-            if (!radio.id || document.querySelectorAll('#' + CSS.escape(radio.id)).length !== 1 || radio.form ||
-                radio.closest('form,[inert],[hidden],[aria-hidden="true"]'))
-                return null;
+            const idOkay = Boolean(radio.id && document.querySelectorAll('#' + CSS.escape(radio.id)).length === 1), hidden = radio.closest('form,[inert],[hidden],[aria-hidden="true"]');
+            const ancestor = radio.parentElement?.closest(petActionable) ?? null;
+            if (!idOkay)
+                info.radioId++;
+            if (radio.form)
+                info.radioForm++;
+            if (hidden)
+                info.radioHidden++;
+            if (hidden === radio)
+                info.radioOwnHidden++;
+            if (ancestor)
+                info.radioAncestorAction++;
+            if (tabOnly(ancestor)) {
+                info.radioAncestorTabOnly++;
+                if (!group.contains(ancestor))
+                    info.radioAncestorTabOutside++;
+            }
+            if (visible(radio))
+                info.radioVisible++;
             const labels = Array.from(radio.labels ?? []);
-            const actionable = 'button,a,area,[href],[target],form,summary,[role="link"],[role="button"],[role="menuitem"],[role="option"],[role="radio"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="checkbox"],[role="switch"],[role="combobox"],[contenteditable],[tabindex]';
-            if (radio.parentElement?.closest(actionable))
-                return null;
-            if (labels.length !== 2 || labels.some(n => !group.contains(n) || n.control !== radio || n.matches(actionable) || n.hasAttribute("role") || n.parentElement?.closest(actionable)))
-                return null;
+            if (labels.length !== 2)
+                info.labelCount++;
+            if (labels.length > 8)
+                continue;
+            let labelsOkay = labels.length === 2;
+            for (const label of labels) {
+                const owner = group.contains(label) && label.control === radio;
+                const action = label.matches(petActionable), role = label.hasAttribute("role"), ancestor = label.parentElement?.closest(petActionable) ?? null;
+                if (!owner)
+                    info.labelOwner++;
+                if (action)
+                    info.labelAction++;
+                if (role)
+                    info.labelRole++;
+                if (ancestor)
+                    info.labelAncestor++;
+                if (tabOnly(ancestor)) {
+                    info.labelAncestorTabOnly++;
+                    if (!group.contains(ancestor))
+                        info.labelAncestorTabOutside++;
+                }
+                if (!owner || action || role || ancestor)
+                    labelsOkay = false;
+            }
             const namedLabels = labels.filter(visible).map(n => ({ node: n, name: display(n), raw: normalize(n.innerText || "") }));
-            if (namedLabels.some(x => x.raw && !safeOption(x.name)))
-                return null;
-            const names = namedLabels.filter(x => safeOption(x.name));
-            if (new Set(names.map(x => x.name)).size !== 1)
-                return null;
-            const named = names[0];
-            if (!named)
-                return null;
-            const target = named.node;
-            if (Array.from(target.querySelectorAll(actionable + ',input,select,textarea')).some(n => n !== radio))
-                return null;
+            info.labelVisible += namedLabels.length;
+            info.labelNamed += namedLabels.filter(x => Boolean(x.raw)).length;
+            const unsafe = namedLabels.some(x => x.raw && !safeOption(x.name));
+            if (unsafe)
+                info.labelUnsafe++;
+            const names = namedLabels.filter(x => safeOption(x.name)), distinct = new Set(names.map(x => x.name));
+            if (distinct.size !== 1)
+                info.labelNames++;
+            const named = names[0], target = named?.node;
+            const childAction = Boolean(target && Array.from(target.querySelectorAll(petActionable + ',input,select,textarea')).some(n => n !== radio));
+            if (childAction)
+                info.childAction++;
+            if (!idOkay || radio.form || hidden || ancestor || !labelsOkay || unsafe || distinct.size !== 1 || !named || !target || childAction)
+                continue;
             rows.push({ radio, target, name: named.name, selected: radio.checked, disabled: disabled(group) || disabled(radio) || radio.matches(":disabled") || disabled(target) });
         }
-        if (new Set(rows.map(x => x.name.toLowerCase())).size !== rows.length)
+        info.admitted = rows.length;
+        info.uniqueNames = new Set(rows.map(x => x.name.toLowerCase())).size;
+        diagnostic(!groupExact ? "radio-group" : rows.length !== inputs.length ? "row" : info.uniqueNames !== rows.length ? "name-ambiguity" : "confirmed");
+        if (!groupExact || rows.length !== inputs.length || info.uniqueNames !== rows.length)
             return null;
         return { group, rows };
     };
@@ -1096,9 +1172,9 @@ function pageSettings(input) {
     // cluster. No link, internal app ID, permission value or other row text
     // enters the receipt. There is intentionally no navigation or mutation.
     function pluginCatalogEvidence() {
-        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0, headingRows: 0, markedRows: 0, uniqueTextRows: 0, linkTextRows: 0, linkAriaRows: 0, linkLinkedRows: 0, siblingNamed: 0, ambiguousTitles: 0, primaryTitle: 0 };
+        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0, headingRows: 0, markedRows: 0, uniqueTextRows: 0, linkTextRows: 0, linkAriaRows: 0, linkLinkedRows: 0, siblingNamed: 0, ambiguousTitles: 0, primaryTitle: 0, primaryCandidates: 0, primaryDescriptions: 0, primaryPairs: 0, primaryName: 0, primaryPart: 0, primaryDetail: 0, primaryAll: 0 };
         let names = [];
-        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}; primaryTitle=${counts.primaryTitle}` });
+        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}; primaryTitle=${counts.primaryTitle}; primaryGates=${counts.primaryCandidates}/${counts.primaryDescriptions}/${counts.primaryPairs}/${counts.primaryName}/${counts.primaryPart}/${counts.primaryDetail}/${counts.primaryAll}` });
         if (category !== "Plugins" || popup || !visible(heading) || !navRoot)
             return diagnostic();
         // First prove actual visible exact source-known settings links outside
@@ -1267,12 +1343,23 @@ function pageSettings(input) {
                                 const primaryTitle = (link, row) => {
                                     const candidates = shown(link, 'div.text-default.font-medium.break-words').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
                                     const descriptions = shown(link, 'div.text-xs.leading-4.text-secondary').filter(n => outsideNav(n) && !n.querySelector('a,button,input,textarea,select,[role="button"],[role="link"],[contenteditable]'));
+                                    counts.primaryCandidates += candidates.length;
+                                    counts.primaryDescriptions += descriptions.length;
                                     if (!candidates.length)
                                         return { status: "absent" };
                                     if (candidates.length !== 1 || descriptions.length !== 1 || candidates[0].parentElement !== descriptions[0].parentElement || candidates[0].contains(descriptions[0]) || descriptions[0].contains(candidates[0]))
                                         return { status: "conflict" };
+                                    counts.primaryPairs++;
                                     const node = candidates[0], description = descriptions[0], name = appName(display(node)), parts = renderedParts(node, row);
                                     const detail = renderedParts(description, row), all = renderedParts(link, row);
+                                    if (name)
+                                        counts.primaryName++;
+                                    if (name && parts?.length === 1 && parts[0] === name)
+                                        counts.primaryPart++;
+                                    if (detail?.some(Boolean))
+                                        counts.primaryDetail++;
+                                    if (all && name && all.filter(x => x === name).length === 1 && !all.some(p => p && p !== name && !detail?.includes(p)))
+                                        counts.primaryAll++;
                                     if (!name || !parts || parts.length !== 1 || parts[0] !== name || !detail || !detail.some(Boolean) || !all || all.filter(x => x === name).length !== 1 || all.some(p => p && p !== name && !detail.includes(p)))
                                         return { status: "conflict" };
                                     for (const attr of ["aria-label", "title"]) {
@@ -2199,7 +2286,7 @@ function pageSettings(input) {
                     rows.push({ node: pet.target, petRadio: pet.radio, petGroup: pets.group, action: "pet-select", value: pet.name, item: { id: "pet:" + i, label: pet.name, selected: pet.selected, disabled: pet.disabled, kind: "choice" } });
             else {
                 partial = true;
-                rows.push({ node: null, action: "unavailable", item: { id: "pets-unavailable", label: "Pet choices unavailable", disabled: true, kind: "dialog" } });
+                rows.push({ node: null, action: "unavailable", item: { id: "pets-unavailable", label: "Pet choices unavailable", detail: petDiagnostic, disabled: true, kind: "dialog" } });
             }
             const uploads = document.querySelectorAll('#chatgpt-pet-upload');
             if (uploads.length === 1 && region?.contains(uploads[0]) && visible(uploads[0])) {
@@ -2915,7 +3002,8 @@ export function createAssistantAccountSettings(contents) {
                 if (prior.view.instructionView) {
                     const opened = await call({ operation: "instruction-open", editor: next, id: id, fingerprint: prior.view.fingerprint });
                     if (opened?.status !== "instruction-opened")
-                        return menu("refused", "instruction-editor-unverified");
+                        return menu("refused", opened?.status === "refused" ? opened.reason : "instruction-gate-open-receipt");
+                    let gate = "instruction-gate-editor-receipt";
                     while (compatible()) {
                         const r = await call({ operation: "instruction-read", editor: next });
                         if (r?.status === "instruction-fields" && r.fields.length === 4 && r.fields.every(field => typeof field.value === "string" && Number.isInteger(field.maxLength) && field.maxLength > 0 && field.maxLength <= 8192 && field.value.length <= field.maxLength)) {
@@ -2925,11 +3013,13 @@ export function createAssistantAccountSettings(contents) {
                             textEditor = { token: next, route: prior.view.route, document: prior.view.document, maxLength: first.maxLength, fields: Object.fromEntries(r.fields.map(field => [field.id, field.maxLength])) };
                             return { outcome: "confirmed", editor: { token: next, label: "Custom Instructions", value: first.value, maxLength: first.maxLength, fields: r.fields } };
                         }
+                        if (r?.status === "refused" || r?.status === "waiting")
+                            gate = r.reason;
                         if (r?.status === "refused")
                             break;
                         await sleep(120);
                     }
-                    return uncertain("instruction-editor-unconfirmed");
+                    return uncertain(gate);
                 }
                 const r = await call({ operation: "text-open", editor: next, id: id, fingerprint: prior.view.fingerprint });
                 if (r?.status !== "text-open" || typeof r.value !== "string" || r.value.length > 8192 || !Number.isInteger(r.maxLength) || r.maxLength < 1 || r.maxLength > 8192 || r.value.length > r.maxLength)
