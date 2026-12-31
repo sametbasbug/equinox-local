@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { WebContents } from "electron";
+import {readNativeModelSelection} from "./native-worker-model.js";
 
-export type AssistantProviderBlock={kind:"paragraph"|"heading"|"code"|"quote"|"list"|"table";text?:string;level?:number;ordered?:boolean;items?:string[];rows?:string[][]};
+export type AssistantProviderBlock={kind:"paragraph"|"heading"|"code"|"quote"|"list"|"table";text?:string;level?:number;ordered?:boolean;items?:string[];rows?:string[][];language?:string;runs?:Array<{text:string;format:"plain"|"strong"|"emphasis"|"code"|"link"}>};
 export type AssistantProviderSnapshot = {
   status: "ready" | "provider" | "loading";
   route: string | null;
@@ -10,8 +11,12 @@ export type AssistantProviderSnapshot = {
   working: boolean;
   canSend: boolean;
   canStop: boolean;
-  messages: Array<{ id: string; role: "user" | "assistant"; text: string; complex: boolean; blocks?:AssistantProviderBlock[] }>;
-  conversations: Array<{ id: string; title: string; active: boolean }>;
+  messages: Array<{ id: string; role: "user" | "assistant"; text: string; complex: boolean; blocks?:AssistantProviderBlock[];projectionReason?:string;providerControls?:boolean;turnId?:string }>;
+  conversations: Array<{ id: string; title: string; active: boolean;group?:string }>;
+  modelLabel?:string;
+  effortLabel?:string;
+  userName?:string;
+  userAvatar?:string|null;
   reason?: string;
 };
 export type AssistantProviderAction =
@@ -27,8 +32,10 @@ type Action = Omit<Extract<AssistantProviderAction, {kind:"send"}>, "token"> |
   Omit<Extract<AssistantProviderAction, {kind:"stop"}>, "token"> |
   Omit<Extract<AssistantProviderAction, {kind:"open"}>, "token">;
 type Observation = Omit<AssistantProviderSnapshot, "token"> & { identity: string | null; lastUser: string | null };
-type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number };
-type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; draft?:boolean };
+type FeatureKind="model"|"files"|"history";
+type FeatureTarget={status:"available"|"open"|"refused";identity?:string;x?:number;y?:number};
+type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;feature?:FeatureKind;expectedRoute?:string };
+type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; draft?:boolean;feature?:FeatureTarget };
 
 const WORLD = 1003;
 const WAIT_MS = 2500;
@@ -86,144 +93,286 @@ function providerOperation(input:ProbeInput):ProbeResult {
   const sendLabel=/^(?:Send|Send prompt|Send message|Gönder|İlet|Mesajı gönder)$/iu;
   const voiceLabel=/^(?:Voice mode|Start voice mode|Start voice|Use voice mode|Sesli mod|Sesli modu başlat|Sesli sohbeti başlat)$/iu;
   const attachmentSelector='span[class*="group/composer-attachment"],[data-testid*="attachment-preview"],[data-testid*="file-chip"],[data-testid*="image-preview"],[data-testid*="attachment-chip"],[class*="resource-card"]';
-  const unsupportedContent='a[href],img,video,audio,iframe,canvas,math,details,input,[role="img"],[contenteditable="true"]';
   const unsupportedTurn='[data-spacing="activity"],[class~="group/activity-header"],[data-mcp-app-portal-target],.eq-run-host,[data-equinox-run-loading],[data-testid*="attachment"],[class*="resource-card"],button[aria-haspopup="dialog"] > img';
 
-  // Typed semantic blocks only. Every visible character in a rendered
-  // Markdown body must agree with this bounded projection. A new interactive
-  // widget, rich media or ambiguous shape stays in the genuine provider UI.
-  const projectBlocks=(root:Element):AssistantProviderBlock[]|null=>{
-    if(root.querySelector(unsupportedContent)||root.matches(unsupportedContent))return null;
-    let visited=0,failed=false,total=0;
-    const blocks:AssistantProviderBlock[]=[];
-    const evidence:string[]=[];
-    const inlineTags=new Set(["SPAN","STRONG","B","EM","I","CODE","KBD","DEL","S","SUB","SUP","MARK","BR"]);
+  // The response body is already an exact provider-owned public prose scope.
+  // Project only visible semantic nodes. Structural wrappers can change their
+  // implementation (including div role=table); unknown widgets remain owned
+  // by ChatGPT. A full visible-text proof guards every typed projection.
+  type BlockResult={blocks:AssistantProviderBlock[];providerControls:boolean;reason?:string;plainSafe:boolean};
+  const projectBlocks=(root:Element):BlockResult=>{
+    let visited=0,reason:string|undefined,total=0,providerControls=false;
+    const blocks:AssistantProviderBlock[]=[],evidence:string[]=[];
+    const fail=(code:string)=>{reason??=code;};
+    const norm=(value:string)=>value.replace(/\s+/gu,"");
+    const inlineTags=new Set(["SPAN","STRONG","B","EM","I","CODE","KBD","DEL","S","SUB","SUP","MARK","BR","A"]);
+    const wrappers=new Set(["DIV","SECTION","ARTICLE","HEADER","MAIN","P"]);
+    const benignRoles=new Set(["","presentation","none","group","article","region","paragraph"]);
     const copyButton=(element:Element)=>element.tagName==="BUTTON"&&
-      /^(?:Copy code|Kodu kopyala|Copy|Kopyala)$/iu.test(label(element))&&Boolean(element.closest('pre,[data-code-block="true"]'));
-    const within=(depth:number)=>{if(++visited>2000||depth>24){failed=true;return false;}return true;};
-    const inline=(node:Node,depth:number,literal=false):string=>{
-      if(!within(depth))return "";
-      if(node.nodeType===Node.TEXT_NODE)return node.nodeValue||"";
-      if(!(node instanceof Element))return "";
-      if(literal){
-        if(node.closest('[hidden],[aria-hidden="true"],.sr-only')||getComputedStyle(node).visibility!=="visible"||getComputedStyle(node).display==="none")return "";
-      }else if(!visible(node))return "";
-      if(node.tagName==="BR")return "\n";
-      if(!inlineTags.has(node.tagName)&&node.tagName!=="P"&&!(literal&&node.tagName==="DIV")){
-        failed=true;return "";
+      /^(?:Copy code|Kodu kopyala|Copy table|Tabloyu kopyala|Copy|Kopyala)$/iu.test(label(element))&&
+      Boolean(element.closest('pre,[data-code-block="true"],[data-d-table-viewport],[data-d-component="table"],table,[role="table"]'));
+    const interactive=(element:Element)=>element.matches('img,video,audio,iframe,canvas,math,details,input,select,textarea,[role="img"],[contenteditable="true"],[role="dialog"],[role="alertdialog"]')||
+      (element.matches('button,[role="button"],[role="menuitem"]')&&!copyButton(element));
+    const nonInteractive=!shown(root,'img,video,audio,iframe,canvas,math,details,input,select,textarea,[role="img"],[contenteditable="true"],button,[role="button"],[role="dialog"],[role="alertdialog"],[role="menuitem"]').some(interactive);
+    const within=(depth:number)=>{if(++visited>3000||depth>32){fail("projection-bounded");return false;}return true;};
+    const domShown=(element:Element,literal=false)=>{
+      if(!element.isConnected||element.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))return false;
+      const style=getComputedStyle(element);
+      if(style.display==="none"||style.visibility!=="visible"||style.opacity==="0"||style.clip!=="auto"||style.clipPath!=="none")return false;
+      return literal||element.tagName==="BR"||visible(element)||style.display==="contents";
+    };
+    type InlineRun=NonNullable<AssistantProviderBlock["runs"]>[number];
+    // For a textual fallback, independently prove that the full rendered
+    // text came from nodes with real visible text ranges, not CSS-opaque,
+    // clipped, offscreen accessibility-only or concealed provider content.
+    const provePlain=()=>{
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+      let node:Node|null,count=0,proof="";
+      while((node=walker.nextNode())){
+        if(++count>3000)return false;
+        const text=node.nodeValue||"";if(!text.trim())continue;
+        let concealed=false;
+        for(let element=node.parentElement;element;element=element.parentElement){
+          if(!domShown(element,true)){concealed=true;break;}
+          if(element===root)break;
+        }
+        if(concealed)continue;
+        const range=document.createRange();range.selectNodeContents(node);
+        if(!Array.from(range.getClientRects()).some(rect=>rect.width>0&&rect.height>0))continue;
+        proof+=text;if(proof.length>16000)return false;
       }
-      if(node.getAttribute("role")||node.hasAttribute("tabindex")||node.hasAttribute("aria-haspopup")){failed=true;return "";}
-      return Array.from(node.childNodes).map(child=>inline(child,depth+1,literal)).join("");
+      return norm(proof)===norm(textOf(root));
+    };
+    const inline=(node:Node,depth:number,mode:InlineRun["format"]="plain",literal=false):InlineRun[]=>{
+      if(!within(depth))return [];
+      if(node.nodeType===Node.TEXT_NODE)return [{text:node.nodeValue||"",format:mode}];
+      if(!(node instanceof Element)||!domShown(node,literal))return [];
+      if(node.tagName==="BR")return [{text:"\n",format:mode}];
+      if(node.tagName==="A"){
+        if(literal){fail("code-content");return [];}
+        // No remote URL or navigation delegated: preserve the exact rendered
+        // anchor label and let the genuine provider pane own its actions.
+        providerControls=true;mode="link";
+      }else if(!literal){
+        if(["B","STRONG"].includes(node.tagName))mode="strong";
+        else if(["I","EM"].includes(node.tagName))mode="emphasis";
+        else if(["CODE","KBD"].includes(node.tagName))mode="code";
+      }
+      if(copyButton(node)){providerControls=true;return [];}
+      if(interactive(node)){fail("interactive-content");return [];}
+      if(!inlineTags.has(node.tagName)&&!wrappers.has(node.tagName)&&!["LI","UL","OL"].includes(node.tagName)){
+        fail(literal?"code-content":"inline-shape");return [];
+      }
+      if(!benignRoles.has(node.getAttribute("role")||"")&&node.tagName!=="A"){fail("inline-role");return [];}
+      const out=Array.from(node.childNodes).flatMap(child=>inline(child,depth+1,mode,literal));
+      if(!literal&&["P","LI","UL","OL","DIV"].includes(node.tagName))out.push({text:"\n",format:mode});
+      return out;
+    };
+    const compact=(runs:InlineRun[])=>{
+      const out:InlineRun[]=[];
+      for(const run of runs){
+        if(!run.text)continue;
+        if(out.at(-1)?.format===run.format)out.at(-1)!.text+=run.text;
+        else out.push({...run});
+      }
+      if(out.length){out[0]!.text=out[0]!.text.trimStart();out.at(-1)!.text=out.at(-1)!.text.trimEnd();}
+      return out.filter(run=>run.text);
     };
     const add=(block:AssistantProviderBlock,observed?:string)=>{
       const size=block.text?.length??block.items?.reduce((n,item)=>n+item.length,0)??block.rows?.reduce((n,row)=>n+row.reduce((m,cell)=>m+cell.length,0),0)??0;
       total+=size;
-      if(total>12000||blocks.length>=160){failed=true;return;}
+      if(total>12000||blocks.length>=160){fail("projection-bounded");return;}
       if(size>0){blocks.push(block);evidence.push(observed??block.text??block.items?.join("\n")??block.rows?.map(row=>row.join("\t")).join("\n")??"");}
     };
-    // Normalize only layout-generated whitespace for completeness proof.
-    // Code itself retains exact text content in its typed block.
-    const norm=(value:string)=>value.replace(/\s+/gu,"");
+    const contentOf=(node:Element,depth:number)=>compact(Array.from(node.childNodes).flatMap(child=>inline(child,depth+1)));
+    const inlineBlock=(kind:"paragraph"|"heading"|"quote",runs:InlineRun[],level?:number)=>{
+      const clean=compact(runs),text=clean.map(run=>run.text).join("");
+      if(!text.trim())return;
+      const styled=clean.some(run=>run.format!=="plain");
+      add({kind,text,...(level?{level}:{}),...(styled?{runs:clean}:{})});
+    };
+    const isTable=(element:Element)=>element.matches('table,[role="table"]');
+    const isTableWrapper=(element:Element)=>element.matches('[data-d-table-viewport],[data-d-component="table"],[class*="TableFrame-"],[class*="TableViewport-"]');
+    const table=(node:Element,depth:number)=>{
+      const allTables=[...(isTable(node)?[node]:[]),...shown(node,'table,[role="table"]')];
+      const candidates=allTables.filter(candidate=>!allTables.some(other=>other!==candidate&&other.contains(candidate)));
+      const tableRoot=candidates.length===1?candidates[0]:null;
+      if(!tableRoot){fail("table-shape");return;}
+      const rows=shown(tableRoot,'tr,[role="row"]').filter(row=>row.closest('table,[role="table"]')===tableRoot);
+      if(!rows.length||rows.length>80){fail("table-shape");return;}
+      const matrix=rows.map(row=>{
+        const cells=shown(row,'th,td,[role="cell"],[role="columnheader"],[role="rowheader"]').filter(cell=>cell.closest('tr,[role="row"]')===row);
+        return cells.map(cell=>{
+          const native=cell as HTMLTableCellElement;
+          if((cell.matches('th,td')&&(native.colSpan!==1||native.rowSpan!==1))||
+            Number(cell.getAttribute("aria-colspan")||1)!==1||Number(cell.getAttribute("aria-rowspan")||1)!==1){fail("table-span");return "";}
+          const text=contentOf(cell,depth+1).map(run=>run.text).join("");
+          if(norm(text)!==norm(textOf(cell)))fail("table-content");
+          return text;
+        });
+      });
+      const width=matrix[0]?.length??0;
+      if(!width||width>12||matrix.some(row=>row.length!==width)||
+        (tableRoot.hasAttribute("aria-rowcount")&&Number(tableRoot.getAttribute("aria-rowcount"))!==rows.length)||
+        (tableRoot.hasAttribute("aria-colcount")&&Number(tableRoot.getAttribute("aria-colcount"))!==width)){fail("table-shape");return;}
+      const cellText=matrix.map(row=>row.join("\t")).join("\n");
+      if(norm(cellText)!==norm(textOf(tableRoot))){fail("table-content");return;}
+      const buttons=shown(node,"button");
+      if(buttons.some(button=>!copyButton(button))){fail("interactive-table");return;}
+      if(buttons.length)providerControls=true;
+      const extras=buttons.map(button=>textOf(button)).join("");
+      const actual=textOf(node),accepted=[norm(cellText),norm(extras+cellText),norm(cellText+extras)];
+      if(!accepted.includes(norm(actual))){fail("table-wrapper");return;}
+      add({kind:"table",rows:matrix},actual);
+    };
+    const codeBlock=(node:Element,depth:number)=>{
+      const pres= node.matches("pre")?[node]:shown(node,"pre");
+      if(pres.length!==1){fail("code-shape");return;}
+      const pre=pres[0]!,codes=shown(pre,"code");
+      const selected=codes.length===1?codes[0]:codes.length===0?pre:null;
+      if(!selected){fail("code-shape");return;}
+      const exact=selected.textContent||"", visibleCode=textOf(selected);
+      const literal=Array.from(selected.childNodes).flatMap(child=>inline(child,depth+1,"plain",true)).map(run=>run.text).join("");
+      const sameVisible=visibleCode===exact||exact===visibleCode+"\n";
+      if(reason||exact!==literal||!sameVisible){fail("code-content");return;}
+      // Never normalize code whitespace. Without exact literal and visible
+      // agreement, retain provider-only controls rather than a misleading copy.
+      const text=exact;
+      const buttons=shown(node,"button");
+      if(buttons.some(button=>!copyButton(button))){fail("interactive-code");return;}
+      if(buttons.length)providerControls=true;
+      const knownLang=(selected.getAttribute("data-language")||pre.getAttribute("data-language")||
+        Array.from(selected.classList).find(name=>/^language-[a-z0-9+#._-]{1,40}$/iu.test(name))?.slice(9)||"").trim();
+      // Inspect only the actual visible toolbar surrounding one verified code
+      // block. A single short language caption plus the identified Copy code
+      // action is UI metadata, not another prose section.
+      const outsideText=(element:Element):string|null=>{
+        if(element===selected||copyButton(element))return "";
+        if(element!==node&&(!["DIV","SPAN","PRE","HEADER","LABEL"].includes(element.tagName)||
+          !benignRoles.has(element.getAttribute("role")||"")||element.hasAttribute("aria-haspopup")))return null;
+        let value="";
+        for(const child of element.childNodes){
+          if(child.nodeType===Node.TEXT_NODE)value+=child.nodeValue||"";
+          else if(child instanceof Element&&domShown(child)){
+            if(child.tagName.toLowerCase()==="svg")continue;
+            const part=outsideText(child);if(part===null)return null;value+=part;
+          }
+        }
+        return value;
+      };
+      const toolbar=outsideText(node)?.replace(/\s+/gu," ").trim();
+      if(toolbar===undefined){fail("code-toolbar");return;}
+      const knownCaption=knownLang&&norm(toolbar).toLowerCase()===norm(knownLang).toLowerCase();
+      const realCaption=node.matches('[data-code-block="true"]')&&buttons.length===1&&/^[\p{L}\p{N}+#._ -]{1,40}$/u.test(toolbar);
+      if(toolbar&&!knownCaption&&!realCaption){fail("code-toolbar");return;}
+      const language=toolbar||knownLang;
+      const visibleCopy=buttons.map(button=>textOf(button)).join("");
+      const actual=textOf(node);
+      const options=[norm(toolbar+visibleCopy+text),norm(toolbar+text+visibleCopy),norm(visibleCopy+toolbar+text),norm(text)];
+      if(!options.includes(norm(actual))){fail("code-evidence");return;}
+      add({kind:"code",text,...(language&&language.length<=40?{language}:{})},actual);
+    };
     const walk=(container:Element,depth:number)=>{
       if(!within(depth))return;
-      let pending="";
-      const flush=()=>{if(pending.trim())add({kind:"paragraph",text:pending.trim()});pending="";};
+      let pending:InlineRun[]=[];
+      const flush=()=>{inlineBlock("paragraph",pending);pending=[];};
       for(const node of container.childNodes){
-        if(failed||!within(depth))return;
-        if(node.nodeType===Node.TEXT_NODE){pending+=node.nodeValue||"";continue;}
-        if(!(node instanceof Element)||!visible(node))continue;
+        if(reason||!within(depth))return;
+        if(node.nodeType===Node.TEXT_NODE){pending.push({text:node.nodeValue||"",format:"plain"});continue;}
+        if(!(node instanceof Element)||!domShown(node))continue;
         const tag=node.tagName;
-        if(node.getAttribute("role")||node.hasAttribute("tabindex")||node.hasAttribute("aria-haspopup")){
-          // The existing provider code block may carry a benign copy button,
-          // which stays available in provider; no other controls are skipped.
-          if(!copyButton(node)){failed=true;return;}
-          continue;
-        }
-        if(inlineTags.has(tag)){pending+=inline(node,depth+1);continue;}
+        if(inlineTags.has(tag)){pending.push(...inline(node,depth+1));continue;}
         flush();
         if(tag==="P"||/^H[1-6]$/u.test(tag)){
-          const text=Array.from(node.childNodes).map(child=>inline(child,depth+1)).join("").trim();
-          add(tag==="P"?{kind:"paragraph",text}:{kind:"heading",level:Number(tag.slice(1)),text});
-        }else if(tag==="PRE"||node.matches('[data-code-block="true"]')){
-          const pre=tag==="PRE"?[node]:shown(node,"pre");
-          const code=pre.length===1?shown(pre[0]!,"code"):[];
-          if(code.length!==1){failed=true;return;}
-          const selected=code[0]!;
-          const text=selected.textContent||"";
-          const projected=Array.from(selected.childNodes).map(child=>inline(child,depth+1,true)).join("");
-          if(text!==projected){failed=true;return;}
-          const other=shown(node,"button").filter(button=>!copyButton(button));
-          if(other.length||shown(node,"svg").some(svg=>!svg.closest("button")&&!svg.closest("[aria-hidden=true]"))){failed=true;return;}
-          const lang=(selected.getAttribute("data-language")||pre[0]!.getAttribute("data-language")||
-            Array.from(selected.classList).find(name=>/^language-[a-z0-9+#._-]{1,40}$/iu.test(name))?.slice(9)||"").trim();
-          // Recognize a language label only from the provider's rendered code
-          // metadata and require all other visible text to be the actual code
-          // or the exact ordinary Copy code control. No arbitrary toolbar.
-          const outsideText=(element:Element):string|null=>{
-            if(element===selected||copyButton(element))return "";
-            if(element!==node&&(!["DIV","SPAN","PRE"].includes(element.tagName)||element.hasAttribute("aria-haspopup")||element.hasAttribute("role")))return null;
-            let value="";
-            for(const child of element.childNodes){
-              if(child.nodeType===Node.TEXT_NODE)value+=child.nodeValue||"";
-              else if(child instanceof Element&&visible(child)){
-                const part=outsideText(child);if(part===null)return null;value+=part;
-              }
-            }
-            return value;
-          };
-          const toolbar=outsideText(node);
-          if(toolbar===null||(norm(toolbar)&&(!lang||norm(toolbar).toLowerCase()!==norm(lang).toLowerCase()))){
-            failed=true;return;
-          }
-          const visibleCopy=shown(node,"button").filter(copyButton).map(button=>textOf(button)).join("");
-          const observed=textOf(node);
-          const candidates=[norm(toolbar+visibleCopy+text),norm(toolbar+text+visibleCopy),norm(visibleCopy+toolbar+text)];
-          if(!candidates.includes(norm(observed))){failed=true;return;}
-          add({kind:"code",text},observed);
-        }else if(tag==="BLOCKQUOTE"){
-          const text=Array.from(node.childNodes).map(child=>inline(child,depth+1)).join("").trim();
-          add({kind:"quote",text});
-        }else if(tag==="UL"||tag==="OL"){
-          const children=Array.from(node.children).filter(visible);
+          inlineBlock(tag==="P"?"paragraph":"heading",contentOf(node,depth),tag==="P"?undefined:Number(tag.slice(1)));
+        }else if(tag==="PRE"||node.matches('[data-code-block="true"]'))codeBlock(node,depth);
+        else if(tag==="BLOCKQUOTE")inlineBlock("quote",contentOf(node,depth));
+        else if(tag==="UL"||tag==="OL"){
+          const children=Array.from(node.children).filter(child=>domShown(child));
           if(!children.length||children.length>80||children.some(child=>child.tagName!=="LI")||
-            (tag==="OL"&&(node as HTMLOListElement).start!==1)||node.hasAttribute("reversed")){failed=true;return;}
-          const items=children.map(child=>Array.from(child.childNodes).map(part=>inline(part,depth+1)).join("").trim());
-          if(items.some(item=>!item))failed=true;
+            (tag==="OL"&&(node as HTMLOListElement).start!==1)||node.hasAttribute("reversed")){fail("list-shape");return;}
+          const items=children.map(child=>contentOf(child,depth+1).map(run=>run.text).join(""));
+          if(items.some(item=>!item))fail("list-shape");
           add({kind:"list",ordered:tag==="OL",items});
-        }else if(tag==="TABLE"){
-          const rows=shown(node,"tr");
-          if(!rows.length||rows.length>80||node.querySelector("caption,colgroup,table")){failed=true;return;}
-          const matrix=rows.map(row=>Array.from(row.children).filter(visible).map(cell=>{
-            if((cell.tagName!=="TD"&&cell.tagName!=="TH")||(cell as HTMLTableCellElement).colSpan!==1||(cell as HTMLTableCellElement).rowSpan!==1)failed=true;
-            return Array.from(cell.childNodes).map(child=>inline(child,depth+1)).join("").trim();
-          }));
-          const width=matrix[0]?.length??0;
-          if(!width||width>12||matrix.some(row=>row.length!==width)){failed=true;return;}
-          add({kind:"table",rows:matrix});
-        }else if(tag==="DIV"||tag==="SECTION"||tag==="ARTICLE"){
+        }else if(isTable(node)||isTableWrapper(node))table(node,depth);
+        else if(wrappers.has(tag)&&benignRoles.has(node.getAttribute("role")||"")&&!node.hasAttribute("aria-haspopup")&&!node.hasAttribute("tabindex")){
+          // Scrollable code/table wrappers legitimately have tabindex.
+          // No arbitrary interactive descendants or unknown roles are skipped.
           walk(node,depth+1);
-        }else{failed=true;return;}
+        }else if(copyButton(node)){providerControls=true;evidence.push(textOf(node));}
+        else {fail(interactive(node)?"interactive-content":"block-shape");return;}
       }
       flush();
     };
-    walk(root,0);
-    const projected=evidence.join("\n");
-    if(failed||norm(projected)!==norm(textOf(root)))return null;
-    return blocks;
+    if(root.matches('[data-code-block="true"],pre'))codeBlock(root,0);
+    else if(isTable(root)||isTableWrapper(root))table(root,0);
+    else walk(root,0);
+    if(!reason&&norm(evidence.join("\n"))!==norm(textOf(root)))fail("visible-text-proof");
+    return{blocks:reason?[]:blocks,providerControls,plainSafe:nonInteractive&&(!reason||provePlain()),...(reason?{reason}:{})};
   };
 
   const originRoute=routeOf(location.href);
   if(location.origin!=="https://chatgpt.com"||!originRoute)return{observation:base("provider","provider-route")};
   // A nonce lives only in the isolated document. Reload replaces the world,
   // even when the visible URL and message identities are unchanged.
-  const world=window as Window & {__equinoxAssistantAdapterDocument?:string};
+  const world=window as Window & {__equinoxAssistantAdapterDocument?:string;__equinoxAssistantHydration?:{route:string;since:number;lastWorking:number};__equinoxAssistantAvatar?:{image:HTMLImageElement;source:string;data:string|null}};
   if(!world.__equinoxAssistantAdapterDocument)world.__equinoxAssistantAdapterDocument=input.nonce;
   const docNonce=world.__equinoxAssistantAdapterDocument;
+  if(!world.__equinoxAssistantHydration||world.__equinoxAssistantHydration.route!==originRoute)
+    world.__equinoxAssistantHydration={route:originRoute,since:Date.now(),lastWorking:0};
+  const hydration=world.__equinoxAssistantHydration;
+  const transientReasons=new Set(["composer-unavailable","workspace-unavailable","generation-ambiguous","send-ambiguous","turn-ambiguous","turn-unavailable","history-unavailable","response-unavailable"]);
+  if(input.feature){
+    const featureResult=(feature:FeatureTarget):ProbeResult=>({observation:base("provider","provider-controls",originRoute),feature});
+    if(input.expectedRoute!==originRoute||!input.expiresAt||Date.now()>=input.expiresAt)return featureResult({status:"refused"});
+    const openPopup=shown(document,'[role="menu"],[role="dialog"],[role="alertdialog"]');
+    const searchDialogs=openPopup.filter(popup=>popup.getAttribute("role")==="dialog"&&(
+      /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(label(popup))||
+      shown(popup,'input').some(node=>/^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(node.getAttribute("placeholder")||node.getAttribute("aria-label")||""))));
+    if(input.feature==="history"&&searchDialogs.length===1&&openPopup.length===1)return featureResult({status:"open"});
+    if(input.feature==="model"&&openPopup.length===1&&openPopup[0]!.querySelector('[data-testid="composer-intelligence-picker-content"],[data-model-picker-view]'))return featureResult({status:"open"});
+    const forms=all(document,'form[data-chatgpt-composer]:not([data-logged-out])');
+    const sidebar=document.querySelector("#app-shell-sidebar");
+    if(forms.length!==1||!sidebar)return featureResult({status:"refused"});
+    const form=forms[0]!;
+    const modelSelector='button[data-equinox-model-picker],button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]';
+    const profile=all(form,'button[data-equinox-model-picker]');
+    const model=profile.length===1?profile:all(form,modelSelector).filter(node=>!node.matches('[data-equinox-model-picker]'));
+    const file=all(form,'button[aria-haspopup="menu"]').filter(button=>button.matches('[data-testid="composer-plus-btn"],[data-testid="composer-plus-button"],[data-composer-navigation-target="add-attachments"]')||
+      /^(?:Add photos and files|Add photos & files|Add files and more|Add files|Add attachments|Fotoğraf ve dosya ekle|Dosya ve daha fazlasını ekle|Dosya ekle)$/iu.test(label(button)));
+    const search=all(sidebar,'button,[role="button"],a').filter(element=>element.matches('[data-initial-home-action="search"],[data-testid="search-chats-button"]')||
+      /^(?:Search chats|Search conversations|Sohbetlerde ara|Sohbetleri ara)$/iu.test(label(element)));
+    const allCandidates=input.feature==="model"?model:input.feature==="files"?file:search;
+    // Modal opening can mark its own trigger inert. The exact expanded
+    // trigger and its owned unique popup are positive read-only evidence.
+    const expanded=allCandidates.filter(candidate=>{
+      const id=candidate.getAttribute("aria-controls");const popup=id?document.getElementById(id):null;
+      return candidate.getAttribute("aria-expanded")==="true"&&Boolean(popup&&visible(popup)&&openPopup.length===1&&openPopup[0]===popup);
+    });
+    if(expanded.length===1)return featureResult({status:"open"});
+    const candidates=allCandidates.filter(visible);
+    if(candidates.length!==1)return featureResult({status:"refused"});
+    const candidate=candidates[0]!;
+    const control=candidate.getAttribute("aria-controls");
+    const owned=control?document.getElementById(control):null;
+    if(candidate.getAttribute("aria-expanded")==="true"&&owned&&visible(owned)&&owned.matches('[role="menu"],[role="dialog"]')&&openPopup.length===1&&openPopup[0]===owned)
+      return featureResult({status:"open"});
+    if(openPopup.length||candidate.getAttribute("aria-expanded")==="true"||
+      candidate.getAttribute("aria-disabled")==="true"||(candidate instanceof HTMLButtonElement&&candidate.disabled))return featureResult({status:"refused"});
+    const bounds=candidate.getBoundingClientRect();
+    const x=Math.round(bounds.left+bounds.width/2),y=Math.round(bounds.top+bounds.height/2);
+    const hit=document.elementFromPoint(x,y);
+    if(x<0||y<0||x>=innerWidth||y>=innerHeight||!hit||!candidate.contains(hit))return featureResult({status:"refused"});
+    return featureResult({status:"available",identity:JSON.stringify([docNonce,originRoute,input.feature,control||"",candidate.getAttribute("data-testid")||"",candidate.getAttribute("data-composer-navigation-target")||"",x,y]),x,y});
+  }
   function inspect():{observation:Observation;composer:HTMLElement|null;send:HTMLButtonElement|null;stop:HTMLButtonElement|null;links:Map<string,HTMLAnchorElement>;attachment:boolean;draft:boolean;activeInteractive:boolean;latestText:string|null} {
     const route=routeOf(location.href);
     const result={observation:base("loading","provider-loading",route),composer:null as HTMLElement|null,send:null as HTMLButtonElement|null,
       stop:null as HTMLButtonElement|null,links:new Map<string,HTMLAnchorElement>(),attachment:false,draft:false,activeInteractive:false,latestText:null as string|null};
-    const fallback=(reason:string)=>{result.observation=base("provider",reason,route);return result;};
+    const fallback=(reason:string)=>{
+      const transient=transientReasons.has(reason)&&(Date.now()-hydration.since<6000||Date.now()-hydration.lastWorking<2000);
+      result.observation=base(transient?"loading":"provider",transient?"provider-hydrating":reason,route);return result;
+    };
     if(!route)return fallback("provider-route");
     if(document.readyState==="loading")return result;
     const composerForms=shown(document,'form[data-chatgpt-composer]');
@@ -244,6 +393,34 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const sidebar=document.querySelector('#app-shell-sidebar');
     if(!sidebar||!sidebar.querySelector('[data-sidebar-navigation-root],.sidebar-navigation'))return fallback("workspace-unavailable");
 
+    const boundedLabel=(value:string)=>{const text=value.replace(/\s+/gu," ").trim();return text&&text.length<=80&&!/[\u0000-\u001f\u007f@]/u.test(text)?text:"";};
+    const profileImageCandidates=shown(sidebar,'nav[data-app-navigation-rail] button[aria-haspopup="menu"] img,[data-sidebar-flat] button[aria-haspopup="menu"].absolute + div.pointer-events-none img.rounded-full,button[aria-label="Open profile menu" i] img,button[aria-haspopup="menu"] img[class~="rounded-full"]') as HTMLImageElement[];
+    const image=profileImageCandidates.length===1?profileImageCandidates[0]!:null;
+    let userAvatar:string|null|undefined,userName:string|undefined;
+    if(image){
+      const alt=boundedLabel(image.alt);
+      const name=alt.replace(/^(?:Profile picture of|Avatar of)\s+/iu,"").replace(/(?:'s profile picture| profile picture| profil resmi)$/iu,"").trim();
+      if(name&&/^[\p{L}\p{M}][\p{L}\p{M} .'’-]{1,79}$/u.test(name)&&!/^(?:profile|account|user|avatar|photo|image|profile picture|open profile menu|user avatar|account menu)$/iu.test(name))userName=name;
+      const source=image.currentSrc;
+      if(world.__equinoxAssistantAvatar?.image===image&&world.__equinoxAssistantAvatar.source===source)userAvatar=world.__equinoxAssistantAvatar.data;
+      else if(image.complete&&image.naturalWidth&&image.naturalHeight){
+        // Draw only an already rendered profile image. Cross-origin taint
+        // yields no avatar; never fetch/export a signed remote image URL.
+        userAvatar=null;
+        try{
+          const canvas=document.createElement("canvas");canvas.width=64;canvas.height=64;
+          const context=canvas.getContext("2d");
+          if(context){const side=Math.min(image.naturalWidth,image.naturalHeight);context.drawImage(image,(image.naturalWidth-side)/2,(image.naturalHeight-side)/2,side,side,0,0,64,64);const data=canvas.toDataURL("image/png");if(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/u.test(data)&&data.length<=30000)userAvatar=data;}
+        }catch{/* no profile image projection */}
+        world.__equinoxAssistantAvatar={image,source,data:userAvatar};
+      }
+      const profileName=shown(sidebar,'[data-testid="profile-name"],[data-testid="account-display-name"]');
+      if(profileName.length===1){const verified=boundedLabel(textOf(profileName[0]!));if(verified)userName=verified;}
+    }
+    const models=shown(form,'button[data-equinox-model-picker]');
+    const modelLabel=models.length===1?boundedLabel(textOf(models[0]!)):"";
+    const efforts=shown(form,'button[data-equinox-effort-picker],button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]');
+    const effortLabel=efforts.length===1?boundedLabel(textOf(efforts[0]!)):"";
     const buttons=shown(form,"button") as HTMLButtonElement[];
     const stops=buttons.filter(b=>b.matches('button[data-testid="stop-button"],button[data-testid="stop-generating-button"]')||stopLabel.test(label(b))||
       (()=>{if(!b.matches('[data-composer-body] button.bg-composer-primary'))return false;
@@ -252,7 +429,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         try{const r=path.getBBox();return r.x>=4&&r.x<=5.5&&r.y>=4&&r.y<=5.5&&r.width>=10&&r.width<=12&&r.height>=10&&r.height<=12&&Math.abs(r.width-r.height)<=1;}catch{return false;}
       })());
     if(stops.length>1)return fallback("generation-ambiguous");
-    const working=stops.length===1;
+    const working=stops.length===1;if(working)hydration.lastWorking=Date.now();
     result.stop=working&&enabled(stops[0]!)?stops[0]!:null;
     const sends=buttons.filter(b=>!stops.includes(b)&&(b.matches(sendSelector)||(b.matches('[data-composer-body] button.bg-composer-primary[type="submit"]')&&sendLabel.test(label(b)))));
     if(sends.length===1)result.send=sends[0]!;
@@ -261,24 +438,35 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const messages:Observation["messages"]=[];
     const seen=new Set<string>();
     let remaining=96000,complex=false,ambiguous=false,bounded=false,lastUser:string|null=null,lastTurn:string|null=null;
-    const push=(role:"user"|"assistant",id:string|null,unit:Element,content:Element|null)=>{
-      if(!id||!content||seen.has(id+":"+role)){ambiguous=true;return;}
-      const messageId=id+":"+role; seen.add(messageId);
-      const hasProviderOnly=Boolean(unit.querySelector(unsupportedTurn)||shown(unit,'a[href],img,video,audio,iframe,canvas,math,[role="img"]').some(node=>!content.contains(node)&&node!==content));
-      const blocks=hasProviderOnly?null:projectBlocks(content);
-      const isComplex=blocks===null;
-      // Do not extract public activity tool/analysis wrappers or HTML;
-      // only an exact visible answer/user text body has a text projection.
-      const raw=isComplex?"":exactText(content);
-      const truncated=raw.length>12000||raw.length>remaining;
+    const push=(role:"user"|"assistant",id:string|null,unit:Element,bodies:Element[],turnId?:string)=>{
+      if(!id||!bodies.length||seen.has(id+":"+role)){ambiguous=true;return;}
+      const messageId=id+":"+role;seen.add(messageId);
+      const providerOnly=Boolean(unit.querySelector(unsupportedTurn)||shown(unit,'a[href],img,video,audio,iframe,canvas,math,[role="img"]').some(node=>!bodies.some(body=>body.contains(node)||node===body)));
+      const projections=bodies.map(projectBlocks);
+      const projectionReason=projections.find(item=>item.reason)?.reason;
+      const providerControls=providerOnly||projections.some(item=>item.providerControls||Boolean(item.reason));
+      // The independently identified visible public prose may coexist with
+      // a provider-owned tool/media island. Preserve that prose; if an
+      // unknown widget occurs inside a prose body, do not extract its text.
+      const plainSafe=projections.every(item=>item.plainSafe);
+      const raw=plainSafe?bodies.map(exactText).join("\n\n"):"";
+      const isComplex=!plainSafe;
+      const truncated=raw.length>12000||raw.length>remaining||projectionReason==="projection-bounded";
       const text=raw.slice(0,Math.min(12000,Math.max(0,remaining)));remaining-=text.length;
       if(!text.trim()&&!isComplex&&role==="user"){ambiguous=true;return;}
-      if(!text.trim()&&!isComplex&&role==="assistant"&&!working){ambiguous=true;return;}
-      complex||=isComplex||truncated;bounded||=truncated;
-      messages.push({id:messageId,role,text,complex:isComplex||truncated,...(blocks&&!truncated&&role==="assistant"?{blocks}:{})});
-      if(role==="user"){lastUser=messageId;result.latestText=isComplex||truncated?null:raw;}
+      if(!text.trim()&&!isComplex&&role==="assistant"&&!working&&!providerOnly){ambiguous=true;return;}
+      const opaque=isComplex||(!text.trim()&&providerOnly);
+      complex||=opaque||truncated||providerControls;bounded||=truncated;
+      messages.push({id:messageId,role,text,complex:opaque||truncated,
+        ...(!projectionReason&&!truncated&&role==="assistant"?{blocks:projections.flatMap(item=>item.blocks)}:{}),
+        ...(projectionReason?{projectionReason}:opaque?{projectionReason:"provider-island"}:{}),
+        ...(providerControls?{providerControls:true}:{}),...(turnId?{turnId}:{})});
+      if(role==="user"){lastUser=messageId;result.latestText=opaque||truncated||providerOnly?null:raw;}
     };
     const modern=shown(document,'[data-turn-key]');
+    const currentCandidate=modern.at(-1);
+    if(currentCandidate&&shown(currentCandidate,'button').some(button=>/^(?:Approve|Allow|Deny|Reject|Confirm|Authorize|Onayla|İzin ver|Reddet|Yetkilendir)$/iu.test(label(button))))
+      return fallback("active-interactive");
     if(modern.length){
       if(modern.length>40)return fallback("history-bounded");
       const first=modern[0]!, scroller=first.closest('.thread-scroll-container');
@@ -296,20 +484,33 @@ function providerOperation(input:ProbeInput):ProbeResult {
         if(user.length!==1||assistant.length>1||(!working&&assistant.length!==1)||
           (index!==modern.length-1&&assistant.length!==1))return fallback("turn-unavailable");
         const userUnit=user[0]!;
-        const userBodies=shown(userUnit,'.bg-user-message.text-user-message,[data-user-message-bubble]');
+        const userCandidates=shown(userUnit,'.bg-user-message.text-user-message,[data-user-message-bubble]');
+        const userBodies=userCandidates.filter(body=>!userCandidates.some(other=>other!==body&&other.contains(body)));
         const selection=shown(userUnit,'[data-chatgpt-selection-message-id]');
         const userBody=userBodies.length===1?userBodies[0]!:userBodies.length===0&&selection.length===1?selection[0]!:null;
         // A grouped unit may list multiple provider IDs; never guess its
         // first element. The verified parent turn is a scoped identity.
         const userId=idOf(userUnit.getAttribute("data-chatgpt-search-message-ids"))??turnKey;
-        push("user",userId,userUnit,userBody);
+        push("user",userId,userUnit,userBody?[userBody]:[],turnKey);
         if(assistant.length){
           const unit=assistant[0]!;
-          const candidates=shown(unit,'[data-markdown-text-style="assistant-message"],.markdown,[data-response-body] [class*="MarkdownRoot"]');
+          const attributed=shown(unit,'[data-markdown-text-style="assistant-message"],.markdown,[data-response-body] [class*="MarkdownRoot"],[data-response-body] [data-d-component="table"],[data-response-body] [data-d-table-viewport],[data-response-body] [data-code-block="true"],[data-response-body] table,[data-response-body] [role="table"],[data-response-body] pre')
+            .filter(body=>!body.closest(unsupportedTurn)&&!body.querySelector(unsupportedTurn)&&!body.closest('[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"]'));
+          // A plain provider-owned response slot can contain table/code
+          // siblings beside its Markdown marker. Match the existing native
+          // provider card rule: use the whole unmixed exact slot, otherwise
+          // only its separately attributed public prose bodies.
+          const candidates=Array.from(new Set(attributed.map(body=>{
+            const slot=body.closest('[data-response-body]');
+            return slot&&unit.contains(slot)&&visible(slot)&&!slot.closest(unsupportedTurn)&&!slot.querySelector(unsupportedTurn)?slot:body;
+          })));
           const bodies=candidates.filter(body=>!candidates.some(other=>other!==body&&other.contains(body)));
           const assistantId=idOf(unit.getAttribute("data-chatgpt-search-message-ids"))??turnKey;
-          if(bodies.length===1)push("assistant",assistantId,unit,bodies[0]!);
-          else if(unit.querySelector(unsupportedTurn)||shown(unit,'img,video,audio,iframe,canvas,table').length){complex=true;messages.push({id:assistantId+":assistant",role:"assistant",text:"",complex:true});}
+          if(bodies.length)push("assistant",assistantId,unit,bodies,turnKey);
+          else if(unit.querySelector(unsupportedTurn)||shown(unit,'img,video,audio,iframe,canvas,table').length){
+            if(seen.has(assistantId+":assistant"))ambiguous=true;
+            else{seen.add(assistantId+":assistant");complex=true;messages.push({id:assistantId+":assistant",role:"assistant",text:"",complex:true,providerControls:true,projectionReason:"provider-island",turnId:turnKey});}
+          }
           else if(!working||index!==modern.length-1)ambiguous=true;
         }
       }
@@ -328,8 +529,9 @@ function providerOperation(input:ProbeInput):ProbeResult {
         const role=unit.getAttribute("data-message-author-role")==="user"?"user":"assistant";
         const id=idOf(unit.getAttribute("data-message-id"));
         const bodies=shown(unit,role==="user"?'.bg-user-message.text-user-message,[data-user-message-bubble],.whitespace-pre-wrap':'[data-markdown-text-style="assistant-message"],.markdown,[data-response-body] [class*="MarkdownRoot"]');
-        const outer=bodies.filter(body=>!bodies.some(other=>other!==body&&other.contains(body)));
-        push(role,id,unit,outer.length===1?outer[0]!:null);
+        const semantic=role==="assistant"?bodies.filter(body=>!body.closest(unsupportedTurn)&&!body.querySelector(unsupportedTurn)&&!body.closest('[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"]')):bodies;
+        const outer=semantic.filter(body=>!semantic.some(other=>other!==body&&other.contains(body)));
+        push(role,id,unit,role==="assistant"?outer:outer.length===1?outer:[]);
         if(role==="user")lastTurn=id;
       }
     }
@@ -341,25 +543,35 @@ function providerOperation(input:ProbeInput):ProbeResult {
     if(!home&&!working&&messages.at(-1)?.role!=="assistant")return fallback("response-unavailable");
 
     const conversations:Observation["conversations"]=[];
-    const duplicates=new Set<string>();
     // Deliberately only rendered genuine conversation links, not a complete
     // account history. Sidebar search, projects and pagination stay genuine.
     for(const link of shown(sidebar,'a[href]') as HTMLAnchorElement[]){
       const target=routeOf(link.href);
       if(!target||target==="https://chatgpt.com/"||link.target&&link.target!=="_self"||link.hasAttribute("download"))continue;
       const id=new URL(target).pathname;
-      if(result.links.has(id)){duplicates.add(id);continue;}
       const title=(textOf(link).trim()||link.getAttribute("aria-label")||"").slice(0,200);
       if(!title)continue;
-      result.links.set(id,link);conversations.push({id,title,active:target===route});
+      const groupRoot=link.closest('[data-sidebar-nav-list],[role="group"]');
+      const heading=groupRoot?shown(groupRoot,'[role="heading"],h2,h3').filter(element=>!element.closest('[data-thread-title-trigger],[data-sidebar-archive-chatgpt-id]')):[];
+      const group=heading.length===1?textOf(heading[0]!).trim().slice(0,80):"";
+      const previous=result.links.get(id);
+      if(previous){
+        // Every candidate resolves to the same admitted URL. Prefer the
+        // provider's actual thread-title trigger, then preserve the first
+        // visible exact anchor; duplicate rows never erase a valid chat.
+        if(!previous.closest('[data-thread-title-trigger]')&&link.closest('[data-thread-title-trigger]')){
+          result.links.set(id,link);
+          const existing=conversations.find(row=>row.id===id);
+          if(existing){existing.title=title;if(group)existing.group=group;}
+        }
+        continue;
+      }
+      result.links.set(id,link);conversations.push({id,title,active:target===route,...(group?{group}:{})});
       if(conversations.length>=100)break;
     }
-    for(const duplicate of duplicates)result.links.delete(duplicate);
-    const availableConversations=conversations.filter(c=>result.links.has(c.id));
+    const availableConversations=conversations;
     const identity=JSON.stringify([docNonce,route,lastTurn,lastUser,messages.at(-1)?.id??null,working]);
     const dirty=result.draft||result.attachment;
-    const lastUnits=messages.slice(messages.findLastIndex(message=>message.role==="user"));
-    const activeComplex=working&&lastUnits.some(message=>message.complex);
     const currentTurn=modern.at(-1)??shown(document,'[data-message-author-role="assistant"][data-message-id]').at(-1);
     // Unknown genuine controls within the latest turn may still await human
     // consent even when no Stop button is shown. Old observed rich messages
@@ -368,12 +580,13 @@ function providerOperation(input:ProbeInput):ProbeResult {
       'iframe,input:not([type="hidden"]),select,textarea,[role="dialog"],[role="alertdialog"],[data-testid*="approval"]')
       .some(node=>!node.closest(".eq-run-host"))||
       shown(currentTurn,'button').some(button=>/^(?:Approve|Allow|Deny|Reject|Confirm|Authorize|Onayla|İzin ver|Reddet|Yetkilendir)$/iu.test(label(button)))));
-    const activeInteractive=activeComplex||unresolved;
+    const activeOpaque=working&&messages.slice(messages.findLastIndex(message=>message.role==="user")).some(message=>message.complex);
+    const activeInteractive=unresolved||activeOpaque;
     result.activeInteractive=activeInteractive;
     const status=dirty||activeInteractive?"provider":"ready";
     result.observation={status,route,identity,lastUser,title:(document.title||"ChatGPT").trim().slice(0,200),working,
       canSend:status==="ready"&&!working&&Boolean(result.send||buttons.filter(button=>button.matches('[data-composer-body] button.bg-composer-primary')&&voiceLabel.test(label(button))).length===1),canStop:status==="ready"&&Boolean(result.stop)&&Boolean(lastUser),
-      messages,conversations:availableConversations,...(dirty?{reason:"provider-draft"}:activeInteractive?{reason:"active-interactive"}:complex?{reason:"rich-content"}:{})};
+      messages,conversations:availableConversations,...(modelLabel?{modelLabel}:{}),...(effortLabel?{effortLabel}:{}),...(userName?{userName}:{}),...(userAvatar!==undefined?{userAvatar}:{}),...(dirty?{reason:"provider-draft"}:activeInteractive?{reason:"active-interactive"}:complex?{reason:"rich-content"}:{})};
     return result;
   }
   const project=(state:ReturnType<typeof inspect>):ProbeResult=>
@@ -430,10 +643,21 @@ function providerOperation(input:ProbeInput):ProbeResult {
   return stage("inserted");
 }
 
+function readProviderModelLabel(readSelection:typeof readNativeModelSelection):string|null{
+  if(location.origin!=="https://chatgpt.com")return null;
+  const forms=Array.from(document.querySelectorAll('form[data-chatgpt-composer]:not([data-logged-out])')).filter(form=>form.getClientRects().length&&!form.closest('[hidden],[inert],[aria-hidden="true"]'));
+  if(forms.length!==1)return null;
+  const triggers=Array.from(forms[0]!.querySelectorAll('button[data-codex-intelligence-trigger],button[data-composer-navigation-target="reasoning"]')).filter(button=>button.getClientRects().length&&!button.closest('[hidden],[inert],[aria-hidden="true"]'));
+  if(triggers.length!==1)return null;
+  const label=readSelection(triggers[0])?.label;
+  return typeof label==="string"&&label.length>0&&label.length<=80&&!/[\u0000-\u001f\u007f@]/u.test(label)?label:null;
+}
+
 export function createAssistantProviderAdapter(contents:WebContents) {
   let disposed=false,busy=false,epoch=0;
+  let modelCache:{route:string;at:number;label:string|null}|null=null;
   let admitted:{token:string;identity:string;route:string;lastUser:string|null;canSend:boolean;canStop:boolean;conversationIds:Set<string>}|null=null;
-  const invalidate=()=>{epoch++;admitted=null;};
+  const invalidate=()=>{epoch++;admitted=null;modelCache=null;};
   const onNavigation=(details:{isMainFrame:boolean})=>{if(details.isMainFrame)invalidate();};
   const onGone=()=>invalidate();
   contents.on("did-start-navigation",onNavigation);
@@ -465,6 +689,19 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     if(!raw){admitted=null;return unavailable("loading","provider-unavailable");}
     const {identity,lastUser,...projection}=raw.observation;
     if(projection.route!==canonicalRoute(contents.getURL())){admitted=null;return unavailable("loading","provider-changed");}
+    if(projection.status==="ready"&&projection.route&&!projection.modelLabel){
+      if(!modelCache||modelCache.route!==projection.route||Date.now()-modelCache.at>2000){
+        const route=projection.route;let timer:ReturnType<typeof setTimeout>|undefined;
+        try{
+          const label=await Promise.race([contents.mainFrame.executeJavaScript("("+readProviderModelLabel.toString()+")("+readNativeModelSelection.toString()+")"),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),1200);})]);
+          if(!alive()||observedEpoch!==epoch||busy)return unavailable("loading","provider-changed");
+          modelCache={route,at:Date.now(),label:typeof label==="string"&&label.length<=80&&!/[\u0000-\u001f\u007f@]/u.test(label)?label:null};
+        }catch{modelCache={route,at:Date.now(),label:null};}
+        finally{if(timer)clearTimeout(timer);}
+      }
+      if(modelCache?.label)projection.modelLabel=modelCache.label;
+    }else if(projection.status!=="ready")modelCache=null;
+    if(!alive()||observedEpoch!==epoch||busy||projection.route!==canonicalRoute(contents.getURL()))return unavailable("loading","provider-changed");
     const ready=projection.status==="ready"&&identity&&projection.route;
     const token=ready?(admitted?.identity===identity?admitted.token:randomUUID()):null;
     const value:AssistantProviderSnapshot={...projection,token};
@@ -539,7 +776,43 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return{outcome:"uncertain",reason:request.kind==="send"?"send-unconfirmed":request.kind==="stop"?"stop-unconfirmed":"navigation-unconfirmed"};
     }finally{busy=false;admitted=null;}
   }
+  async function openFeature(kind:FeatureKind,expectedRoute:string,stillSelected:()=>boolean):Promise<AssistantProviderReceipt>{
+    if(!["model","files","history"].includes(kind)||!alive()||busy||!stillSelected()||canonicalRoute(contents.getURL())!==expectedRoute)
+      return{outcome:"refused",reason:"provider-changed"};
+    const start=epoch;
+    busy=true;admitted=null;modelCache=null;
+    const probe=()=>evaluate({nonce:randomUUID(),feature:kind,expectedRoute,expiresAt:Date.now()+WAIT_MS});
+    try{
+      const pre=await probe();
+      if(pre?.feature?.status==="open"&&alive()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
+      if(pre?.feature?.status!=="available"||!stillSelected()||!alive()||start!==epoch)
+        return{outcome:"refused",reason:"feature-unavailable"};
+      // Input is delivered only to the selected, physically presented
+      // provider WebContents. No synthetic page click bypasses trusted-event
+      // handling; zoom ambiguity and hit-test changes are explicit refusal.
+      if(contents.getZoomFactor()!==1)return{outcome:"refused",reason:"feature-layout"};
+      contents.focus();
+      const located=await probe();
+      const target=located?.feature;
+      if(target?.status==="open"&&alive()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
+      if(target?.status!=="available"||!target.identity||target.identity!==pre.feature.identity||
+        typeof target.x!=="number"||typeof target.y!=="number"||!Number.isSafeInteger(target.x)||!Number.isSafeInteger(target.y)||
+        !alive()||!stillSelected()||start!==epoch||canonicalRoute(contents.getURL())!==expectedRoute||contents.getZoomFactor()!==1||!contents.isFocused())
+        return{outcome:"refused",reason:"feature-layout"};
+      try{
+        contents.sendInputEvent({type:"mouseDown",button:"left",x:target.x,y:target.y,clickCount:1});
+        contents.sendInputEvent({type:"mouseUp",button:"left",x:target.x,y:target.y,clickCount:1});
+      }catch{return{outcome:"uncertain",reason:"feature-unconfirmed"};}
+      const deadline=Date.now()+3000;
+      while(alive()&&stillSelected()&&epoch===start&&Date.now()<deadline){
+        const after=await probe();
+        if(after?.feature?.status==="open"&&alive()&&stillSelected()&&epoch===start&&canonicalRoute(contents.getURL())===expectedRoute)return{outcome:"confirmed"};
+        await delay(80);
+      }
+      return{outcome:"uncertain",reason:"feature-unconfirmed"};
+    }finally{busy=false;admitted=null;}
+  }
   function dispose(){if(disposed)return;disposed=true;invalidate();
     contents.removeListener("did-start-navigation",onNavigation);contents.removeListener("render-process-gone",onGone);}
-  return{snapshot,act,dispose};
+  return{snapshot,act,openFeature,dispose};
 }
