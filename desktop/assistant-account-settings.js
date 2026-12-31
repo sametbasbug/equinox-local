@@ -705,7 +705,7 @@ function pageSettings(input) {
         const result = () => ({ items, detail: `keyboard-catalog: rows=${stats.rows}; owned=${stats.owned}; named=${stats.named}; keys=${stats.keys}; unassigned=${stats.unassigned}; ambiguous=${stats.ambiguous}` });
         if (category !== "Keyboard" || popup || route !== "https://chatgpt.com/settings/keyboard-shortcuts" || !navRoot || !visible(heading) || !["Keyboard", "Klavye"].includes(display(heading)))
             return result();
-        const candidates = shown(document, '[id^="keyboard-shortcut-"]').filter((n) => n instanceof HTMLElement && outsideNav(n) && /^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_-]{0,80}$/u.test(n.id));
+        const candidates = shown(document, '[id^="keyboard-shortcut-"]').filter((n) => n instanceof HTMLElement && outsideNav(n) && /^keyboard-shortcut-[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/u.test(n.id));
         stats.rows = Math.min(candidates.length, 99);
         if (!candidates.length || candidates.length > 75 || new Set(candidates.map(n => n.id)).size !== candidates.length || candidates.some(node => candidates.some(other => node !== other && node.contains(other)))) {
             stats.ambiguous = 1;
@@ -751,7 +751,7 @@ function pageSettings(input) {
                 proposed.push({ name, detail: keys.join(" + ") });
             }
             else {
-                const create = shown(row, 'button,[role="button"]').filter(node => ["Create", "Create shortcut", "Oluştur", "Kısayol oluştur"].includes(label(node)));
+                const create = shown(row, 'button,[role="button"]').filter(node => ["Create", "Create shortcut", "Set shortcut", "Oluştur", "Kısayol oluştur", `Set shortcut for ${name}`, `${name} için kısayol ayarla`].includes(label(node)));
                 if (create.length === 1) {
                     stats.unassigned++;
                     proposed.push({ name, detail: "Not assigned" });
