@@ -768,6 +768,9 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(/^(?:study and learn|çalış ve öğren)$/iu.test(norm))return "study";
       return "";
     };
+    const safeToolAction=(node:Element)=>!(node instanceof HTMLAnchorElement&&Boolean(node.getAttribute("href")))&&
+      !(node instanceof HTMLButtonElement&&(node.getAttribute("type")==="submit"||node.type==="submit"&&node.form!==null))&&
+      !Array.from(node.querySelectorAll('a[href]')).some(link=>Boolean(link.getAttribute("href")));
     const modeEvidence=(mode:string):{selected:boolean;remove:HTMLElement|null}|null=>{
       // A selected chip is distinct from a merely named tool option. Only
       // an explicit accessible remove action or selected provider button
@@ -787,7 +790,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const removals=matches.filter(item=>item.remove);
       if(removals.length>1)return null;
       const item=removals[0];
-      const remove=item?.node instanceof HTMLElement&&item.node.getAttribute("aria-disabled")!=="true"&&
+      const remove=item?.node instanceof HTMLElement&&safeToolAction(item.node)&&!item.node.matches(":disabled")&&item.node.getAttribute("aria-disabled")!=="true"&&
         !(item.node instanceof HTMLButtonElement&&item.node.disabled)?item.node:null;
       return{selected:matches.length>0,remove};
     };
@@ -802,22 +805,29 @@ function providerOperation(input:ProbeInput):ProbeResult {
       // line may establish the requested action.
       const lines=textOf(node).split(/\n/u).map(line=>tidy(line,120)).filter(Boolean);
       const values=[node.getAttribute("aria-label")||"",lines[0]||"",tidy(label(node),120)];
-      return values.find(value=>pattern.test(value.trim()))?.trim()??"";
+      const recognized=values.find(value=>pattern.test(value.trim()))?.trim();
+      if(recognized)return recognized;
+      const leaves=boundedShown(node,'span,div,p',64);
+      if(!leaves)return "";
+      const exact=Array.from(new Set(leaves.filter(leaf=>!shown(leaf,'span,div,p').length)
+        .map(leaf=>tidy(textOf(leaf),120)).filter(value=>pattern.test(value))));
+      return exact.length===1?exact[0]!:"";
     };
     const historyNamed=(popup:Element)=>searchName(label(popup))||
       shown(popup,'h1,h2,h3,[role="heading"]').some(node=>searchName(label(node)));
-    const historyInput=(popup:Element,linked=false):HTMLInputElement|null=>{
+    const historyInput=(popup:Element,linked=false,expectedQuery?:string):HTMLInputElement|null=>{
       const inputs=shown(popup,'input[type="text"],input[type="search"],input:not([type]),input[role="searchbox"],input[role="combobox"]').filter(node=>node instanceof HTMLInputElement&&!node.disabled&&!node.readOnly);
       const recognized=inputs.filter(node=>[node.getAttribute("placeholder"),node.getAttribute("aria-label")].some(value=>searchName(value??"")));
       const generic=inputs.filter(node=>node.getAttribute("role")==="searchbox"||node.matches('input[type="search"]')||
         [node.getAttribute("placeholder"),node.getAttribute("aria-label")].some(value=>genericSearch(value??"")));
       const hasConversation=shown(popup,'a[href]').some(node=>node instanceof HTMLAnchorElement&&Boolean(routeOf(node.href)&&routeOf(node.href)!=="https://chatgpt.com/"));
-      const wanted=recognized.length?recognized:historyNamed(popup)?inputs:linked||hasConversation?generic:[];
+      const queried=expectedQuery!==undefined?generic.filter(node=>node instanceof HTMLInputElement&&node.value===expectedQuery):[];
+      const wanted=recognized.length?recognized:historyNamed(popup)?inputs:linked||hasConversation?generic:queried;
       return wanted.length===1&&wanted[0] instanceof HTMLInputElement?wanted[0]:null;
     };
     const fileAdd=/^(?:Add photos & files|Add photos and files|Fotoğraf ve dosya ekle)$/iu;
     const fileOther=/^(?:Space files|Web search|Search the web|Deep research|Alan dosyaları|Web'de ara|Web’de ara|Derin araştırma)$/iu;
-    const fileControlSelector='button,[role="button"],[role="menuitem"],[role="menuitemradio"],[role="option"]';
+    const fileControlSelector='button,[role="button"],[role="menuitem"],[role="menuitemradio"],[role="option"],[data-mention-item-id],[data-mention-item],[data-mention-item-kind],[data-mention-section-id] [tabindex]';
     const fileSectionSelector='[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]';
     const filesNamed=(popup:Element)=>{
       const controls=boundedShown(popup,fileControlSelector,96);
@@ -833,8 +843,9 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return target instanceof HTMLElement&&active(target)&&visible(target)?target:null;
     }
     const safePopupRoot=(node:Element)=>node instanceof HTMLElement&&active(node)&&visible(node)&&
-      !node.matches('body,html,main,form,nav,aside,[role="alertdialog"]')&&!node.closest('[data-turn-key]');
-    function popupCandidates(kind:AssistantNativeMenuKind,linked:HTMLElement|null){
+      !node.matches('body,html,main,form,nav,aside,[role="alertdialog"]')&&!node.closest('[data-turn-key]')&&
+      !node.querySelector('form[data-chatgpt-composer],#app-shell-sidebar,[data-turn-key]');
+    function popupCandidates(kind:AssistantNativeMenuKind,linked:HTMLElement|null,expectedQuery?:string){
       const candidates=new Set<Element>(menus());
       if(linked)candidates.add(linked);
       // Explicit provider semantic markers and known popup containers, not
@@ -847,12 +858,26 @@ function providerOperation(input:ProbeInput):ProbeResult {
           for(let i=0;i<4&&parent&&safePopupRoot(parent);i++,parent=parent.parentElement)candidates.add(parent);
         }
       }
+      let commonFileRoot:HTMLElement|null=null;
+      if(kind==="files"){
+        // Actual provider exposes two exact section markers even with no
+        // role or aria-controls. Their unique smallest common ancestor is
+        // positive structural evidence; never walk into the composer,
+        // sidebar, conversation or document root.
+        const markers=boundedShown(document,fileSectionSelector,8);
+        if(markers?.length===2&&new Set(markers.map(node=>node.getAttribute("data-mention-section-id"))).size===2){
+          let root=markers[0]!.parentElement;
+          for(let i=0;i<10&&root&&safePopupRoot(root);i++,root=root.parentElement){
+            if(root.contains(markers[1]!)){candidates.add(root);commonFileRoot=root;break;}
+          }
+        }
+      }
       const admitted=Array.from(candidates).filter(safePopupRoot).filter(node=>{
         if(linked&&node!==linked&&!linked.contains(node)&&!node.contains(linked))return false;
         if(kind==="history"){
           const linkedProof=Boolean(linked&&(node===linked||linked.contains(node)||node.contains(linked)));
           return (node.matches('[role="dialog"],[aria-modal="true"]')||linkedProof)&&
-            (historyNamed(node)||Boolean(historyInput(node,linkedProof)));
+            (historyNamed(node)||Boolean(historyInput(node,linkedProof,expectedQuery)));
         }
         return kind==="files"&&filesNamed(node);
       });
@@ -860,6 +885,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       // the content. Otherwise use the unique smallest semantic root and
       // refuse incomparable candidates.
       if(linked&&admitted.includes(linked))return [linked];
+      if(commonFileRoot&&admitted.includes(commonFileRoot))return [commonFileRoot];
       return admitted.filter(node=>!admitted.some(other=>other!==node&&node.contains(other)));
     }
     function foreignPopup(root:HTMLElement,visibleMenus:Element[]){
@@ -879,10 +905,23 @@ function providerOperation(input:ProbeInput):ProbeResult {
     function popupFor(state:NativeMenuWorld):HTMLElement|null{
       const visibleMenus=menus();
       if(state.kind==="history"||state.kind==="files"){
-        const linked=linkedRoot(state),matching=popupCandidates(state.kind,linked);
+        const linked=linkedRoot(state);
+        // Search can replace the actual dialog after an explicit provider
+        // input event. Only its exact current query can identify a remount.
+        const queryProof=state.kind==="history"?state.historyQuery:undefined;
+        const matching=popupCandidates(state.kind,linked,queryProof);
         if(matching.length!==1||!(matching[0] instanceof HTMLElement)||foreignPopup(matching[0],visibleMenus))return null;
         const found=matching[0];
-        if(state.ownedPopup&&state.ownedPopup!==found)return null;
+        if(state.ownedPopup&&state.ownedPopup!==found){
+          const independentlyNamed=historyNamed(found)||shown(found,'input').some(input=>
+            [input.getAttribute("placeholder"),input.getAttribute("aria-label")].some(value=>searchName(value??"")));
+          const actualResult=shown(found,'a[href]').some(node=>node instanceof HTMLAnchorElement&&Boolean(routeOf(node.href)&&routeOf(node.href)!=="https://chatgpt.com/"));
+          const exactLinked=Boolean(linked&&(linked===found||linked.contains(found)||found.contains(linked)));
+          // The same search text alone could describe an unrelated
+          // search modal. Remount requires independent history identity.
+          if(state.kind!=="history"||state.historyBefore===undefined||queryProof===undefined||state.ownedPopup.isConnected||
+            (!independentlyNamed&&!actualResult&&!exactLinked)||historyInput(found,Boolean(linked),queryProof)?.value!==queryProof)return null;
+        }
         state.ownedPopup=found;
         if(state.kind==="history")state.historyPopup=found;
         return found;
@@ -904,7 +943,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const expanded=state.anchor.getAttribute("aria-expanded");
       const candidates=popupCandidates(state.kind,linked);
       const markers=boundedShown(document,fileSectionSelector,96);
-      return `native-menu-popup-d${countClass(visibleMenus.length)}-e${expanded==="true"?1:expanded==="false"?0:2}-c${id?1:0}-t${linked?1:target?2:0}-r${type}-k${countClass(candidates.length)}-m${countClass(markers?.length??2)}`;
+      const markerRows=markers?.flatMap(marker=>boundedShown(marker,fileControlSelector,96)??[])??[];
+      return `native-menu-popup-d${countClass(visibleMenus.length)}-e${expanded==="true"?1:expanded==="false"?0:2}-c${id?1:0}-t${linked?1:target?2:0}-r${type}-k${countClass(candidates.length)}-m${countClass(markers?.length??2)}-a${countClass(markerRows.filter(node=>Boolean(controlName(node,fileAdd))).length)}-w${countClass(markerRows.filter(node=>Boolean(controlName(node,fileOther))).length)}`;
     };
     const triggerIdentity=(node:HTMLElement)=>JSON.stringify([node.getAttribute("aria-controls")??"",node.getAttribute("aria-expanded")??"",node.getAttribute("aria-label")??"",node.getAttribute("data-testid")??"",node.getAttribute("data-selected-reasoning-effort")??"",tidy(textOf(node),120)]);
     const canRetryTrigger=(state:NativeMenuWorld)=>!state.triggerRetried&&!state.ownedPopup&&state.kind==="files"&&
@@ -992,11 +1032,11 @@ function providerOperation(input:ProbeInput):ProbeResult {
     const panel=panelCandidates.length===1?panelCandidates[0]!:popup;
     const eligible=(node:Element)=>active(node)&&visible(node)&&popup.contains(node);
     const rows:NativeMenuRow[]=[];
-    const isDisabled=(node:Element)=>node.getAttribute("aria-disabled")==="true"||node instanceof HTMLButtonElement&&node.disabled||node.hasAttribute("data-disabled");
+    const isDisabled=(node:Element)=>node.getAttribute("aria-disabled")==="true"||node.matches(":disabled")||node.hasAttribute("data-disabled");
     const modelRows=all(panel,'[role="menuitemradio"]').filter(eligible);
     const ordinalSpeech=(node:Element)=>{
       const related=(node.getAttribute("aria-describedby")||"").split(/\s+/u).filter(Boolean).slice(0,4)
-        .map(id=>document.getElementById(id)).filter((target):target is HTMLElement=>target instanceof HTMLElement&&popup.contains(target))
+        .map(id=>document.getElementById(id)).filter((target):target is HTMLElement=>target instanceof HTMLElement&&popup.contains(target)&&active(target))
         .map(target=>target.textContent||"");
       const values=[node.getAttribute("aria-valuetext"),node.getAttribute("aria-label"),label(node),...related];
       const matches=values.map(value=>value?.replace(/\s+/gu," ").trim().match(/^(.+?),?\s+(\d+)\s*(?:of|\/)\s*(\d+)(?:\.\s*Use Left and Right arrow keys to adjust power\.?)?$/iu))
@@ -1006,32 +1046,71 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(!matches.length||matches.some(match=>match.position!==matches[0]!.position||match.total!==matches[0]!.total))return null;
       return matches[0]!;
     };
+    const markerOrdinalSpeech=(node:Element)=>{
+      if(!node.matches('[data-reasoning-slider]')||all(panel,'[data-reasoning-slider]').filter(eligible).length!==1)return null;
+      const controls=all(node,'button,a[href],input,select,textarea,[contenteditable="true"],[role="button"],[role="slider"],[role="switch"],[role="menuitem"],[tabindex]');
+      if(controls.some(control=>active(control)&&visible(control)))return null;
+      // Exact Power marker, no interactive descendant. An accessible
+      // ordinal with explicit keyboard instruction is the positive proof
+      // required to use the marker's historical arrow-key handler.
+      const related=(node.getAttribute("aria-describedby")||"").split(/\s+/u).filter(Boolean).slice(0,4)
+        .map(id=>document.getElementById(id)).filter((target):target is HTMLElement=>target instanceof HTMLElement&&popup.contains(target)&&active(target));
+      const leaves=all(node,'span,div,p,output,label,[role="status"],[aria-live]');
+      if(leaves.length>64)return null;
+      const owned=leaves.filter(leaf=>active(leaf)&&(!leaf.children.length||leaf.matches('[role="status"],[aria-live]'))&&
+        (visible(leaf)||leaf.matches('[role="status"],[aria-live]')&&getComputedStyle(leaf).display!=="none"&&getComputedStyle(leaf).visibility==="visible"));
+      const values=[...new Set([...owned,...related].map(leaf=>(visible(leaf)?textOf(leaf):leaf.textContent||"").replace(/\s+/gu," ").trim()).filter(value=>value&&value.length<=180))];
+      const help=/^Use Left and Right arrow keys to adjust power\.?$/iu;
+      let instructed=values.some(value=>help.test(value));
+      const matches=values.map(value=>{
+        const exact=value.match(/^(.+?),?\s+(\d+)\s*(?:of|\/)\s*(\d+)(?:\.\s*(Use Left and Right arrow keys to adjust power\.?))?\.?$/iu);
+        if(!exact)return null;
+        if(exact[4]&&help.test(exact[4]))instructed=true;
+        const position=Number(exact[2]),total=Number(exact[3]),name=tidy(exact[1]!.replace(/,$/u,""),80);
+        return Number.isInteger(position)&&Number.isInteger(total)&&position>=1&&position<=total&&total<=13&&name?{position,total,label:name}:null;
+      }).filter((match):match is {position:number;total:number;label:string}=>Boolean(match));
+      if(!instructed||!matches.length||matches.some(match=>match.position!==matches[0]!.position||match.total!==matches[0]!.total||match.label!==matches[0]!.label))return null;
+      return matches[0]!;
+    };
     const numericSlider=(node:Element)=>{
       const v=node.getAttribute("aria-valuenow"),lo=node.getAttribute("aria-valuemin"),hi=node.getAttribute("aria-valuemax");
       if(v===null||lo===null||hi===null)return null;
       const value=Number(v),min=Number(lo),max=Number(hi);
       return Number.isInteger(min)&&Number.isInteger(max)&&Number.isInteger(value)&&min>=0&&max<=13&&max-min<=12&&value>=min&&value<=max?{min,max,value}:null;
     };
+    const nativeRange=(node:Element):{min:number;max:number;value:number;valueText:string}|null=>{
+      if(!(node instanceof HTMLInputElement)||node.type!=="range"||!node.closest('[data-reasoning-slider]'))return null;
+      const low=node.min===""?0:Number(node.min),high=node.max===""?100:Number(node.max),step=node.step===""?1:Number(node.step),value=node.valueAsNumber;
+      if(![low,high,step,value].every(Number.isFinite)||step<=0||high<low)return null;
+      const count=(high-low)/step,pos=(value-low)/step;
+      if(Math.abs(count-Math.round(count))>1e-6||Math.abs(pos-Math.round(pos))>1e-6||count>12||pos<0||pos>count)return null;
+      return{min:1,max:Math.round(count)+1,value:Math.round(pos)+1,valueText:tidy(node.getAttribute("aria-valuetext")||"",80)};
+    };
     const sliderPosition=(node:Element):{min:number;max:number;value:number;valueText:string}|null=>{
       // The explicit accessible ordinal is the provider's user-visible
       // sequence. Numeric values can be arbitrary model effort enums;
       // arrows are verified against the next spoken position instead.
-      const spoken=ordinalSpeech(node);
+      const marker=markerOrdinalSpeech(node),regular=ordinalSpeech(node),native=nativeRange(node);
+      if(marker&&regular&&(marker.position!==regular.position||marker.total!==regular.total))return null;
+      const spoken=marker??regular;
+      if(native)return spoken&&(spoken.position!==native.value||spoken.total!==native.max)?null:
+        {...native,valueText:spoken?.label||native.valueText};
       if(spoken)return{min:1,max:spoken.total,value:spoken.position,valueText:spoken.label};
       const numeric=numericSlider(node);
       return numeric?{...numeric,valueText:tidy(node.getAttribute("aria-valuetext")||node.getAttribute("aria-label")||"",80)}:null;
     };
-    const reportedSliders=all(panel,'[role="slider"],[data-reasoning-slider], [data-reasoning-slider] [tabindex], [data-reasoning-slider] [aria-valuetext], [data-reasoning-slider] [aria-label]').filter(eligible);
+    const reportedSliders=all(panel,'[role="slider"],[data-reasoning-slider], [data-reasoning-slider] [tabindex], [data-reasoning-slider] [aria-valuetext], [data-reasoning-slider] [aria-label], [data-reasoning-slider] input[type="range"], [data-reasoning-slider] button, [data-reasoning-slider] [role="button"]').filter(eligible);
     const focusable=(node:Element)=>node instanceof HTMLElement&&node.tabIndex>=0;
     const candidates=reportedSliders.filter(node=>node instanceof HTMLElement&&Boolean(sliderPosition(node))&&
-      (node.getAttribute("role")==="slider"||focusable(node)&&Boolean(node.closest('[data-reasoning-slider]'))&&Boolean(ordinalSpeech(node))));
+      (Boolean(nativeRange(node))||Boolean(markerOrdinalSpeech(node))||node.getAttribute("role")==="slider"||focusable(node)&&Boolean(node.closest('[data-reasoning-slider]'))&&Boolean(ordinalSpeech(node))&&
+        (!node.matches('[data-reasoning-slider]')||node.hasAttribute("aria-valuetext")||node.hasAttribute("aria-label")||node.hasAttribute("aria-labelledby")||node.hasAttribute("aria-describedby"))));
     const samePower=(a:Element,b:Element)=>{
       const ar=sliderPosition(a),br=sliderPosition(b);
       return Boolean(ar&&br&&ar.min===br.min&&ar.max===br.max&&ar.value===br.value);
     };
-    const rank=(node:Element)=>(node.getAttribute("role")==="slider"?2:0)+(focusable(node)?1:0);
+    const rank=(node:Element)=>(nativeRange(node)?4:node.getAttribute("role")==="slider"?2:0)+(focusable(node)?1:0);
     const sliders=candidates.filter(node=>!candidates.some(other=>other!==node&&(node.contains(other)||other.contains(node))&&samePower(node,other)&&rank(other)>rank(node)));
-    const effortDiagnostic=()=>`native-menu-effort-d${countClass(reportedSliders.length)}-r${countClass(reportedSliders.filter(node=>node.getAttribute("role")==="slider").length)}-f${countClass(reportedSliders.filter(focusable).length)}-s${countClass(reportedSliders.filter(node=>Boolean(ordinalSpeech(node))).length)}-n${countClass(reportedSliders.filter(node=>Boolean(numericSlider(node))).length)}-v${countClass(sliders.length)}`;
+    const effortDiagnostic=()=>`native-menu-effort-d${countClass(reportedSliders.length)}-r${countClass(reportedSliders.filter(node=>node.getAttribute("role")==="slider").length)}-f${countClass(reportedSliders.filter(focusable).length)}-s${countClass(reportedSliders.filter(node=>Boolean(ordinalSpeech(node))).length)}-n${countClass(reportedSliders.filter(node=>Boolean(numericSlider(node))).length)}-v${countClass(sliders.length)}-i${countClass(reportedSliders.filter(node=>node instanceof HTMLInputElement&&node.type==="range").length)}-b${countClass(reportedSliders.filter(node=>node instanceof HTMLButtonElement||node.getAttribute("role")==="button").length)}-p${countClass(reportedSliders.filter(node=>Boolean(markerOrdinalSpeech(node))).length)}`;
     const toggleCandidates=all(panel,'[data-model-picker-view-toggle],[role="menuitem"][aria-expanded]').filter(eligible);
     const catalogToggle=toggleCandidates.length===1&&toggleCandidates[0] instanceof HTMLElement?toggleCandidates[0]:null;
     if(request.kind==="effort"&&modelRows.length&&!sliders.length){
@@ -1106,7 +1185,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(request.operation!=="close")return result({status:"waiting",reason:effortDiagnostic()});
     }else if(request.kind==="history"){
       const linked=linkedRoot(current);
-      const input=historyInput(popup,Boolean(linked&&(linked===popup||linked.contains(popup)||popup.contains(linked))));
+      const input=historyInput(popup,Boolean(linked&&(linked===popup||linked.contains(popup)||popup.contains(linked)))||current.historyPopup===popup,current.historyQuery);
       if(!input&&request.operation!=="close")return result({status:"waiting",reason:"native-menu-history-input"});
       if(request.operation==="query"&&input){
         const value=request.query,last=current.last;
@@ -1126,7 +1205,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       }
       if((request.operation==="read"||request.operation==="select")&&input){
         const links=boundedShown(popup,'a[href]',96);
-        if(!links||input.value!==(current.historyQuery??input.value))return result({status:"waiting"});
+        if(!links||input.value!==(current.historyQuery??input.value))return result({status:"waiting",reason:"native-menu-history-input-state"});
         for(const node of links){
           if(!(node instanceof HTMLAnchorElement)||!eligible(node)||node.hasAttribute("download")||
             node.getAttribute("target")&&node.getAttribute("target")!=="_self")continue;
@@ -1145,7 +1224,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
           const changed=rows.length!==before.length||rows.some((row,i)=>row.node!==before[i]?.node||row.destination!==before[i]?.destination);
           const empty=!rows.length&&shown(popup,'p,div,[role="status"]').some(node=>
             /^(?:No results|No results found|No conversations found|No chats found|Sonuç yok|Sonuç bulunamadı|Sohbet bulunamadı)$/iu.test(tidy(textOf(node),100)));
-          if(!changed&&!empty||!rows.length&&!empty)return result({status:"waiting"});
+          if(!changed&&!empty||!rows.length&&!empty)return result({status:"waiting",reason:`native-menu-history-results-l${countClass(links.length)}-r${countClass(rows.length)}-b${countClass(before.length)}-e${empty?1:0}`});
           delete current.historyBefore;
         }
       }
@@ -1157,8 +1236,11 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const candidates=all(popup,fileControlSelector).filter(eligible);
       if(candidates.length>96)return result({status:"refused"});
       for(const node of candidates){
-        if(!(node instanceof HTMLElement)||candidates.some(other=>other!==node&&other.contains(node)))continue;
+        if(!(node instanceof HTMLElement)||request.kind==="files"&&!safeToolAction(node)||!(node instanceof HTMLButtonElement||node.getAttribute("role")==="button"||
+          /^(?:menuitem|menuitemradio|option)$/u.test(node.getAttribute("role")??"")||node.tabIndex>=0))continue;
         const name=controlName(node,whitelist);
+        if(candidates.some(other=>other!==node&&node.contains(other)&&other instanceof HTMLElement&&
+          (other instanceof HTMLButtonElement||other.tabIndex>=0||/^(?:menuitem|menuitemradio|option|button)$/u.test(other.getAttribute("role")??""))&&controlName(other,whitelist)===name))continue;
         if(!name)continue;
         const mode=request.kind==="files"?toolModeName(name):"";
         const modeSelected=Boolean(mode&&(current.activeModes?.includes(mode)||node.getAttribute("aria-checked")==="true"||node.getAttribute("aria-pressed")==="true"||node.getAttribute("aria-selected")==="true"));
@@ -1196,8 +1278,17 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const value=sliderPosition(row.node)?.value;
       if(value===undefined||!Number.isInteger(value)||value===row.value)return result({status:"refused",reason:"native-menu-effort-range"});
       const arrow=value<row.value?"ArrowRight":"ArrowLeft";
-      key(row.node,arrow);
-      row.node.dispatchEvent(new KeyboardEvent("keyup",{key:arrow,code:arrow,bubbles:true}));
+      if(row.node instanceof HTMLInputElement&&row.node.type==="range"&&nativeRange(row.node)){
+        if(isDisabled(row.node))return result({status:"refused",reason:"native-menu-effort-range"});
+        // Standard, user-admitted native range action. Do not set an
+        // arbitrary value or skip any provider position.
+        if(arrow==="ArrowRight")row.node.stepUp();else row.node.stepDown();
+        row.node.dispatchEvent(new Event("input",{bubbles:true}));
+        row.node.dispatchEvent(new Event("change",{bubbles:true}));
+      }else{
+        key(row.node,arrow);
+        row.node.dispatchEvent(new KeyboardEvent("keyup",{key:arrow,code:arrow,bubbles:true}));
+      }
       return result({status:"dispatched",current:value,target:row.value});
     }
     if(request.kind==="files"&&row.removeMode){
@@ -1210,9 +1301,10 @@ function providerOperation(input:ProbeInput):ProbeResult {
       row.node.click();
     }else if(request.kind==="files"){
       const mode=toolModeName(row.item.label);
-      if(!mode)return result({status:"refused"});
+      if(!mode||!safeToolAction(row.node)||isDisabled(row.node))return result({status:"refused"});
       current.toolIntent=mode;
-      if(row.node instanceof HTMLButtonElement||row.node.getAttribute("role")==="option")row.node.click();
+      if(row.node instanceof HTMLButtonElement||row.node.getAttribute("role")==="option"||
+        row.node.tabIndex>=0&&row.node.matches('[data-mention-item-id],[data-mention-item],[data-mention-item-kind]'))row.node.click();
       else key(row.node,"Enter");
     }else key(row.node,"Enter");
     return result({status:"dispatched"});
@@ -2146,10 +2238,11 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         if(dispatched?.status!=="dispatched")return dispatched?.status==="refused"?refused("native-history-query-stale"):uncertain("native-history-query-unconfirmed");
         // Provider search renders results asynchronously. Require positive
         // post-query result identity and never retry an uncertain input.
-        const fresh=await readUntil(session,value=>value.status==="open",2500);
+        const fresh=await readUntil(session,value=>value.status==="open",4500);
         if(fresh)return present(session,fresh);
+        const diagnostic=lastDiagnostic;
         await close(session); // Close only the exact owned search dialog.
-        return uncertain("native-history-query-unconfirmed");
+        return uncertain(diagnostic.startsWith("native-menu-popup-")||diagnostic.startsWith("native-menu-history-")?diagnostic:"native-history-query-unconfirmed");
       }
       const selected=session.items!.find(item=>item.id===id)!;
       // Re-read is not used to expand admission: the exact original menu,
