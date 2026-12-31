@@ -1,5 +1,6 @@
 import { createNativeChatContinuity } from "./native-chat-continuity.js";
 import { createAssistantProviderAdapter } from "./assistant-provider-adapter.js";
+import { restorableAssistantUrl } from "./assistant-session.js";
 import { installContextMenu } from "./context-menu.js";
 import { decorateNativeToolActivity } from "./native-tool-activity.js";
 import { decorateNativeComposerEnhancements } from "./native-composer-enhancements.js";
@@ -190,6 +191,19 @@ function admitted(value) {
     }
     catch {
         return false;
+    }
+}
+// Explicit retry may reload only a safe, committed provider route. Never
+// reconstruct a temporary chat, an OAuth callback, a query or a fragment.
+function recoverableProviderRoute(value) {
+    try {
+        const url = new URL(value);
+        if (url.search || url.hash || !admitted(value) || !isChatGPTOrigin(value))
+            return null;
+        return restorableAssistantUrl(value);
+    }
+    catch {
+        return null;
     }
 }
 // Only open real web URLs from provider links. The remote page cannot ask the
@@ -806,7 +820,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         authWindow = openProviderAuthentication(win, isolated, language, () => {
             authWindow = null;
             if (!disposed && !win.isDestroyed() && !providerContents.isDestroyed())
-                openProvider();
+                openProvider("auth");
         });
     };
     let workerPinnedUrl = options.worker ? options.initialUrl ?? null : null;
@@ -814,7 +828,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         try {
             const url = new URL(value);
             return url.origin === CHATGPT && !url.username && !url.password && !url.search && !url.hash &&
-                (workerPinnedUrl ? url.origin + url.pathname.replace(/\/$/u, "") === workerPinnedUrl : url.pathname === "/" || /^\/c\/[A-Za-z0-9-]{8,160}\/?$/u.test(url.pathname));
+                (workerPinnedUrl ? Boolean(recoverableProviderRoute(value) && recoverableProviderRoute(value) === recoverableProviderRoute(workerPinnedUrl)) : url.pathname === "/" || /^\/c\/[A-Za-z0-9-]{8,160}\/?$/u.test(url.pathname));
         }
         catch {
             return false;
@@ -873,6 +887,13 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
     let presentedPath = null;
     let documentGeneration = 0;
     let documentReady = false;
+    let rendererGone = false;
+    let committedProviderRoute = false;
+    let lastCommittedRoute = null;
+    let activityKey = null;
+    let activityPromise = null;
+    let activityInstalledKey = null;
+    let projectedActivityTimer;
     let providerStyleReady = null;
     let styleInstalled = false;
     let loadFailure = null;
@@ -888,21 +909,65 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         const code = "(" + renderAssistantSignInGate.toString() + ")(" + JSON.stringify(language) + "," + JSON.stringify(accent) + "," + JSON.stringify(new URL(url).pathname) + "," + generation + ")";
         return providerContents.executeJavaScriptInIsolatedWorld(1002, [{ code }]).then(value => value === true, () => false);
     };
-    const applyActivity = (pathname) => {
-        const revision = ++activityGeneration;
+    const applyActivity = (pathname, force = false) => {
+        if (disposed || rendererGone || providerContents.isDestroyed() || !documentReady ||
+            !isChatGPTOrigin(providerContents.getURL()) || new URL(providerContents.getURL()).pathname !== pathname)
+            return Promise.resolve(false);
         const recording = history?.status().enabled === true && history.status().available;
+        const key = JSON.stringify([documentGeneration, pathname, language, recording]);
+        if (!force && activityKey === key && activityPromise)
+            return activityPromise;
+        const revision = ++activityGeneration;
         const activityCode = "(" + decorateNativeToolActivity.toString() + ")(" + JSON.stringify({ pathname, language, recording }) + "," + revision + ");"
             + (recording ? "if(location.pathname.replace(/\\/+$/u,'')===" + JSON.stringify(pathname.replace(/\/+$/u, "")) +
                 "){window.__equinoxRunTimeline?.restore(" + JSON.stringify(history.read(pathname)) + ");}" : "");
-        return providerContents.executeJavaScriptInIsolatedWorld(1002, [{ code: activityCode }]).then(() => true, () => false);
+        activityKey = key;
+        const pending = providerContents.executeJavaScriptInIsolatedWorld(1002, [{ code: activityCode }]).then(() => true, () => false);
+        activityPromise = pending;
+        void pending.then(ok => {
+            if (activityPromise !== pending)
+                return;
+            if (ok)
+                activityInstalledKey = key;
+            else {
+                activityPromise = null;
+                activityKey = null;
+                activityInstalledKey = null;
+            }
+        });
+        return pending;
     };
-    function refreshProjectedActivity() {
-        if (!projectedPresentation || disposed || providerContents.isDestroyed() || !documentReady || !isChatGPTOrigin(providerContents.getURL()))
+    function refreshProjectedActivity(force = false) {
+        clearTimeout(projectedActivityTimer);
+        if (!projectedPresentation || disposed || rendererGone || providerContents.isDestroyed() || !documentReady ||
+            providerContents.isLoadingMainFrame() || !isChatGPTOrigin(providerContents.getURL()))
             return;
-        void applyActivity(new URL(providerContents.getURL()).pathname);
+        const url = providerContents.getURL(), pathname = new URL(url).pathname, revision = documentGeneration;
+        // The detached start page and project menu have no exact conversation
+        // scope to project. Wait for an admitted conversation, and coalesce
+        // DOM-ready/did-finish-load/same-document navigation notifications.
+        if (!/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(pathname) || !recoverableProviderRoute(url))
+            return;
+        projectedActivityTimer = setTimeout(() => {
+            if (!projectedPresentation || disposed || rendererGone || providerContents.isDestroyed() || !documentReady ||
+                providerContents.isLoadingMainFrame() || revision !== documentGeneration || providerContents.getURL() !== url)
+                return;
+            void applyActivity(pathname, force);
+        }, 120);
+        projectedActivityTimer.unref();
+    }
+    function suspendProviderPresentation() {
+        const wasPresented = presentedPath !== null;
+        presentedPath = null;
+        const revision = ++presentationGeneration;
+        if (!wasPresented || !attached || rendererGone || !documentReady || providerContents.isDestroyed() || !isChatGPTOrigin(providerContents.getURL()))
+            return;
+        // The existing, optional model enhancer is being hidden. Do not
+        // serialize or reinstall it on an inactive, detached renderer.
+        void providerContents.mainFrame.executeJavaScript("window.__equinoxComposerEnhancements?.configure(null," + revision + ")").catch(() => { });
     }
     const applyProviderPresentation = async (visible = chatVisible, navigationURL) => {
-        if (disposed || providerContents.isDestroyed())
+        if (disposed || rendererGone || providerContents.isDestroyed())
             return false;
         const url = navigationURL ?? providerContents.getURL();
         if (!isChatGPTOrigin(url))
@@ -947,100 +1012,105 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         void Promise.allSettled([composerReady, activityReady]);
         return !disposed && !providerContents.isDestroyed() && providerContents.getURL() === url && presentationGeneration === revision && documentGeneration === documentRevision;
     };
-    providerContents.on("did-navigate", (_event, url) => { if (isChatGPTOrigin(url))
-        options.onTabLocation?.(url); });
+    function recordCommittedRoute(url) {
+        if (rendererGone || !isChatGPTOrigin(url))
+            return;
+        committedProviderRoute = true;
+        lastCommittedRoute = recoverableProviderRoute(url);
+        options.onTabLocation?.(url);
+    }
+    providerContents.on("did-navigate", (_event, url) => recordCommittedRoute(url));
     providerContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
-        if (isMainFrame) {
-            onBudget(null);
-            onConversationChanged(url);
-            if (isChatGPTOrigin(url))
-                options.onTabLocation?.(url);
-        }
-        if (isMainFrame && projectedPresentation && !chatVisible)
+        if (!isMainFrame || rendererGone)
+            return;
+        onBudget(null);
+        onConversationChanged(url);
+        recordCommittedRoute(url);
+        if (projectedPresentation && !chatVisible)
             refreshProjectedActivity();
-        if (isMainFrame && chatVisible && isChatGPTOrigin(url)) {
-            if (new URL(url).pathname !== presentedPath)
-                void applyProviderPresentation(true, url);
-        }
+        if (chatVisible && isChatGPTOrigin(url) && new URL(url).pathname !== presentedPath)
+            void applyProviderPresentation(true, url);
     });
-    // A selected view must have its actual viewport before running isolated
-    // scripts. Inactive tabs keep their WebContents but remain detached on Mac.
-    // Do not require the renderer to finish narrow feature styling while detached before
-    // allowing it to attach; that creates a readiness/presentation cycle.
+    // Physical feature styling is needed only when its pane is actually
+    // requested. A ready provider document can power the detached native chat
+    // immediately; no styling timeout or synthetic failure while detached.
     function prepareDocument() {
-        if (disposed || providerContents.isDestroyed() || !documentReady ||
+        if (disposed || rendererGone || providerContents.isDestroyed() || !documentReady || !canPresent() ||
             !isChatGPTOrigin(providerContents.getURL()) || providerStyleReady || styleInstalled)
             return;
         const revision = documentGeneration;
+        if (!loadTimeout)
+            armLoadTimeout();
         const style = Promise.all([
             providerContents.insertCSS(PROVIDER_FEATURE_STYLE),
             providerContents.insertCSS(PROVIDER_FEATURE_GEOMETRY, { cssOrigin: "user" }),
         ]).then(() => true, () => false);
         providerStyleReady = style;
         void style.then(ready => {
-            if (disposed || providerContents.isDestroyed() || revision !== documentGeneration ||
+            if (disposed || rendererGone || providerContents.isDestroyed() || revision !== documentGeneration ||
                 providerStyleReady !== style || !isChatGPTOrigin(providerContents.getURL()))
                 return;
             providerStyleReady = null;
             styleInstalled = ready;
-            if (ready && (loadState === "loading" || loadFailure === "style")) {
+            clearLoadTimeout();
+            if (ready) {
                 loadFailure = null;
-                setLoadState("ready");
+                if (loadState !== "ready")
+                    setLoadState("ready");
+                else
+                    syncVisibility();
             }
-            else if (!ready && loadState === "loading") {
+            else if (canPresent()) {
                 failLoad("style");
             }
         });
     }
     function documentLoaded() {
-        if (disposed || providerContents.isDestroyed())
+        if (disposed || rendererGone || providerContents.isDestroyed())
+            return;
+        if (documentReady) {
+            if (projectedPresentation && !chatVisible)
+                refreshProjectedActivity();
+            return;
+        }
+        if (loadState !== "loading")
             return;
         const url = providerContents.getURL();
         if (!admitted(url))
             return;
-        if (loadState !== "loading" && loadFailure !== "style" && loadFailure !== "navigation-timeout")
-            return;
-        if (!documentReady)
-            clearLoadTimeout();
         documentReady = true;
+        clearLoadTimeout();
+        loadFailure = null;
+        setLoadState("ready");
         if (projectedPresentation && !chatVisible)
             refreshProjectedActivity();
-        if (isChatGPTOrigin(url)) {
-            if (styleInstalled) {
-                loadFailure = null;
-                setLoadState("ready");
-            }
-            else {
-                if (loadState !== "loading") {
-                    loadFailure = null;
-                    setLoadState("loading");
-                }
-                syncVisibility();
-            }
-        }
-        else {
-            loadFailure = null;
-            setLoadState("ready");
-        }
     }
     providerContents.on("dom-ready", documentLoaded);
     providerContents.on("did-finish-load", documentLoaded);
     providerContents.on("did-start-navigation", ({ isMainFrame, isSameDocument, url }) => {
-        if (isMainFrame) {
-            onBudget(null);
-            onConversationChanged(url);
-        }
-        if (isMainFrame && !isSameDocument)
+        if (!isMainFrame || rendererGone)
+            return;
+        onBudget(null);
+        onConversationChanged(url);
+        if (!isSameDocument)
             beginLoading();
     });
     providerContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
-        if (isMainFrame && errorCode !== -3 && loadState === "loading")
+        if (!rendererGone && isMainFrame && errorCode !== -3 && loadState === "loading")
             failLoad("navigation", errorCode === -106 ? "offline" : "failed", errorCode);
     });
-    providerContents.on("render-process-gone", () => failLoad("renderer"));
-    const canPresent = () => !disposed && !win.isDestroyed() && !providerContents.isDestroyed() &&
+    providerContents.on("render-process-gone", (_event, details) => {
+        if (disposed)
+            return;
+        rendererGone = true;
+        onBudget(null);
+        onConversationChanged();
+        failLoad("renderer", "failed", undefined, { reason: details.reason, exitCode: details.exitCode });
+    });
+    const canPresent = () => !disposed && !rendererGone && !win.isDestroyed() && !providerContents.isDestroyed() &&
         Boolean(bounds && win.isVisible() && !win.isMinimized());
-    const canReveal = () => canPresent() && loadState === "ready";
+    const canReveal = () => canPresent() && loadState === "ready" && documentReady &&
+        (!isChatGPTOrigin(providerContents.getURL()) || styleInstalled);
     const reportedLoadState = () => bounds && loadState === "ready" && !chatVisible ? "loading" : loadState;
     function syncVisibility() {
         if (disposed || win.isDestroyed() || providerContents.isDestroyed())
@@ -1054,32 +1124,31 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
             if (!projectedPresentation)
                 onBudget(null);
             const wasFocused = providerContents.isFocused();
+            // Stop optional provider-specific model observers before detaching.
+            // No re-execution of the full presentation helper on inactive views.
+            if (hadPresentation)
+                suspendProviderPresentation();
             view.setVisible(false);
-            if (canPresent() && loadState === "loading") {
+            if (canPresent() && (loadState === "loading" || loadState === "ready")) {
                 if (bounds)
                     view.setBounds(bounds);
                 if (!attached) {
                     win.contentView.addChildView(view);
                     attached = true;
                 }
-                if (documentReady && !styleInstalled) {
-                    if (!loadTimeout)
-                        armLoadTimeout();
+                if (documentReady && !styleInstalled)
                     prepareDocument();
-                }
             }
             else {
                 // A detached, already loaded tab is not a stalled network request.
                 // Defer stylesheet work until it is selected again.
-                if (documentReady && loadState === "loading")
+                if (documentReady)
                     clearLoadTimeout();
                 if (detachHiddenViews && attached) {
                     win.contentView.removeChildView(view);
                     attached = false;
                 }
             }
-            if (hadPresentation && documentReady && styleInstalled)
-                void applyProviderPresentation(false);
             if (wasFocused)
                 win.webContents.focus();
             return;
@@ -1133,14 +1202,16 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
                 failLoad("presentation");
         });
     }
-    function failLoad(stage, value = "failed", code) {
+    function failLoad(stage, value = "failed", code, renderer) {
         if (disposed || providerContents.isDestroyed())
             return;
         loadFailure = stage;
         // Source-only bounded diagnostics: no URLs, titles, cookies or chat data.
         if (diagnoseActivity) {
             const receipt = JSON.stringify({ at: new Date().toISOString(), stage, state: value,
-                documentReady, styleInstalled, attached, code: typeof code === "number" ? code : undefined });
+                documentReady, styleInstalled, attached, code: Number.isSafeInteger(code) ? code : undefined,
+                reason: renderer && /^[a-z-]{1,32}$/u.test(renderer.reason) ? renderer.reason : undefined,
+                exitCode: renderer && Number.isSafeInteger(renderer.exitCode) && Math.abs(renderer.exitCode) <= 0xffffffff ? renderer.exitCode : undefined });
             void (async () => {
                 const file = path.join(app.getPath("logs"), "assistant-load-error.json");
                 const handle = await open(file, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o600);
@@ -1152,6 +1223,21 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
                 }
             })().catch(() => { });
         }
+        if (stage === "renderer") {
+            // Invalidate late DOM, stylesheet and enhancement completions from
+            // the crashed document. Only an explicit retry creates a new load.
+            ++documentGeneration;
+            ++presentationGeneration;
+            ++activityGeneration;
+            clearTimeout(projectedActivityTimer);
+            documentReady = false;
+            styleInstalled = false;
+            providerStyleReady = null;
+            presentedPath = null;
+            activityKey = null;
+            activityPromise = null;
+            activityInstalledKey = null;
+        }
         setLoadState(value);
     }
     function clearLoadTimeout() {
@@ -1162,14 +1248,23 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         clearLoadTimeout();
         loadTimeout = setTimeout(() => {
             loadTimeout = undefined;
-            if (!disposed && !providerContents.isDestroyed() && loadState === "loading")
-                failLoad(documentReady ? "style" : "navigation-timeout");
+            if (disposed || rendererGone || providerContents.isDestroyed())
+                return;
+            if (!documentReady && loadState === "loading")
+                failLoad("navigation-timeout");
+            else if (documentReady && canPresent() && isChatGPTOrigin(providerContents.getURL()) && !styleInstalled && loadState === "ready")
+                failLoad("style");
         }, 30_000);
         loadTimeout.unref();
     }
     function beginLoading() {
         ++documentGeneration;
+        clearTimeout(projectedActivityTimer);
         documentReady = false;
+        presentedPath = null;
+        activityKey = null;
+        activityPromise = null;
+        activityInstalledKey = null;
         providerStyleReady = null;
         styleInstalled = false;
         loadFailure = null;
@@ -1193,12 +1288,12 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
     let historyBusy = false;
     let historyDiagnostic = { polls: 0, observed: 0, owned: 0, retained: 0, queued: 0, recording: false, errors: 0, progressHook: 0, progressPublic: 0, progressSaved: 0, progressRestored: 0 };
     const historyTimer = setInterval(async () => {
-        if (historyBusy || disposed || !history?.status().enabled || !history.status().available ||
+        if (historyBusy || disposed || rendererGone || !documentReady || !activityInstalledKey || activityInstalledKey !== activityKey || !history?.status().enabled || !history.status().available ||
             providerContents.isDestroyed() || !isChatGPTOrigin(providerContents.getURL()))
             return;
         historyBusy = true;
         const pathname = new URL(providerContents.getURL()).pathname.replace(/\/+$/u, "") || "/";
-        const epoch = history.epoch();
+        const epoch = history.epoch(), revision = documentGeneration;
         try {
             const reply = await providerContents.executeJavaScriptInIsolatedWorld(1002, [{ code: "window.__equinoxRunTimeline?.take(" + JSON.stringify(pathname) + ") ?? null" }]);
             if (diagnoseActivity && !disposed && !providerContents.isDestroyed())
@@ -1214,7 +1309,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
                         historyDiagnostic = { ...historyDiagnostic, progressHook: 0, progressPublic: 0, progressSaved: 0, progressRestored: 0 };
                 }
                 catch { /* optional counters only */ }
-            if (typeof reply !== "string" || reply.length > 10_000_000)
+            if (disposed || rendererGone || !documentReady || revision !== documentGeneration || typeof reply !== "string" || reply.length > 10_000_000)
                 return;
             const value = JSON.parse(reply);
             if (value?.pathname === pathname) {
@@ -1243,6 +1338,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         ++revealGeneration;
         clearTimeout(revealTimeout);
         clearTimeout(loadTimeout);
+        clearTimeout(projectedActivityTimer);
         for (const timer of diagnosticTimers)
             clearTimeout(timer);
         diagnosticTimers.clear();
@@ -1267,14 +1363,22 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
             providerContents.close();
     };
     win.once("closed", dispose);
-    const initialUrl = options.initialUrl ?? CHATGPT + "/";
-    const openProvider = () => {
+    const initialUrl = recoverableProviderRoute(options.initialUrl ?? CHATGPT + "/") ?? CHATGPT + "/";
+    const openProvider = (mode = "initial") => {
         if (disposed || providerContents.isDestroyed())
             return;
+        const target = options.worker && workerPinnedUrl ? recoverableProviderRoute(workerPinnedUrl) :
+            mode === "initial" ? initialUrl : lastCommittedRoute ?? (committedProviderRoute ? CHATGPT + "/" : initialUrl);
+        if (!target || (options.worker && !workerRouteAllowed(target))) {
+            failLoad("navigation");
+            return;
+        }
         const attempt = ++openAttempt;
+        rendererGone = false;
         beginLoading();
-        void providerContents.loadURL(workerPinnedUrl ?? initialUrl).catch((error) => {
-            // An older loadURL rejection must not poison a newer retry.
+        // Explicit recovery is a normal GET navigation only. Never replay a
+        // submit, click, uncertain assistant action or authentication callback.
+        void providerContents.loadURL(target).catch((error) => {
             if (attempt === openAttempt && error.code !== "ERR_ABORTED" && loadState === "loading" && !documentReady)
                 failLoad("navigation");
         });
@@ -1283,7 +1387,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
     return {
         assistantProvider,
         async readProjectedActivity(route, turnIds) {
-            if (disposed || providerContents.isDestroyed() || !isChatGPTOrigin(route) || providerContents.getURL().replace(/\/$/u, "") !== route.replace(/\/$/u, "") || !turnIds.length)
+            if (disposed || rendererGone || !documentReady || !activityInstalledKey || activityInstalledKey !== activityKey || providerContents.isDestroyed() || !isChatGPTOrigin(route) || providerContents.getURL().replace(/\/$/u, "") !== route.replace(/\/$/u, "") || !turnIds.length)
                 return [];
             const pathname = new URL(route).pathname, revision = documentGeneration;
             // Read only the already-verified Local timeline for the current provider
@@ -1341,8 +1445,10 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
             projectedPresentation = next;
             if (next && !chatVisible)
                 refreshProjectedActivity();
-            if (!next && !chatVisible)
+            if (!next && !chatVisible) {
+                clearTimeout(projectedActivityTimer);
                 onBudget(null);
+            }
         },
         setBounds(value) {
             bounds = value;
@@ -1350,7 +1456,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
             return reportedLoadState();
         },
         retry() {
-            if (disposed || providerContents.isDestroyed() || !bounds || (loadState !== "failed" && loadState !== "offline"))
+            if (disposed || providerContents.isDestroyed() || (!bounds && !projectedPresentation) || (loadState !== "failed" && loadState !== "offline"))
                 return;
             if (documentReady && loadFailure === "presentation" && styleInstalled) {
                 loadFailure = null;
@@ -1361,10 +1467,10 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
                 // document or its draft. Late results cannot change the new state.
                 providerStyleReady = null;
                 loadFailure = null;
-                setLoadState("loading");
+                setLoadState("ready");
             }
             else {
-                openProvider();
+                openProvider("retry");
             }
         },
         workerContinuity: continuity,
@@ -1377,9 +1483,9 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         appendBrainReview: continuity.appendBrainReview,
         historyDiagnostics() { return { ...historyDiagnostic }; },
         refreshHistory() { if (chatVisible && isChatGPTOrigin(providerContents.getURL()))
-            void applyActivity(new URL(providerContents.getURL()).pathname);
+            void applyActivity(new URL(providerContents.getURL()).pathname, true);
         else
-            refreshProjectedActivity(); },
+            refreshProjectedActivity(true); },
         async discardHistoryPending(clearRestored = false) {
             if (!providerContents.isDestroyed() && isChatGPTOrigin(providerContents.getURL()))
                 await providerContents.executeJavaScriptInIsolatedWorld(1002, [{ code: "window.__equinoxRunTimeline?.discardPending(" + JSON.stringify(clearRestored) + ")" }]).catch(() => { });
