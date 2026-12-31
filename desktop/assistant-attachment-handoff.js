@@ -121,19 +121,27 @@ function ownerProof(token, capture) {
         .filter(form => form.isConnected && form.getClientRects().length && !form.closest('[hidden],[inert],[aria-hidden="true"]'));
     if (forms.length !== 1)
         return false;
-    const form = forms[0], inputs = form.querySelectorAll('input[type="file"]');
-    if (inputs.length !== 1)
+    const form = forms[0], nodes = Array.from(document.querySelectorAll('input[type="file"]'));
+    // Independently mirror the adapter's exact form/descendant proof. Other
+    // specialized chooser inputs are allowed only when empty and never used
+    // by the fixed CDP selector. No generic/foreign fallback is possible.
+    if (!nodes.length || nodes.length > 16 || nodes.some(node => !(node instanceof HTMLInputElement) || !node.isConnected ||
+        !form.contains(node) || node.form !== form || node.files === null || node.files.length !== 0))
         return false;
-    const input = inputs[0];
-    if (!input.isConnected || input.form !== form || !input.multiple || input.hasAttribute("accept") ||
-        input.matches(":disabled") || input.files === null || input.files.length !== 0)
+    const inputs = nodes;
+    const generic = inputs.filter(input => input.multiple && !input.getAttribute("accept"));
+    if (generic.length !== 1)
+        return false;
+    const input = generic[0];
+    if (input.hasAttribute("accept") || input.matches(":disabled"))
         return false;
     if (capture) {
-        world.__equinoxAttachmentOwner = { token, form, input };
+        world.__equinoxAttachmentOwner = { token, form, input, inputs };
         return true;
     }
-    return world.__equinoxAttachmentOwner?.token === token && world.__equinoxAttachmentOwner.form === form &&
-        world.__equinoxAttachmentOwner.input === input;
+    const owner = world.__equinoxAttachmentOwner;
+    return owner?.token === token && owner.form === form && owner.input === input &&
+        owner.inputs.length === inputs.length && owner.inputs.every((node, i) => node === inputs[i]);
 }
 export function createAssistantAttachmentHandoff(options) {
     const { parent, contents, checkAdmission, staging } = options;
