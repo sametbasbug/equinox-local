@@ -166,9 +166,10 @@ function pageSettings(input) {
     const headings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => categoryIndex(display(n)) >= 0);
     if (!popup && headings.length === 0) {
         // Some routes do not expose a recognized section H1. Do not read their
-        // page content or guess a heading. A positively selected exact current
-        // anchor in one semantic category navigation cluster can still support
-        // a read-only catalogue and an explicit subsequent navigation.
+        // page content or guess a heading. One exact canonical current-route
+        // anchor in the uniquely verified semantic category cluster proves
+        // read-only navigation even if the provider omits its selected marker.
+        // An explicit contradictory selected marker still forbids admission.
         const roots = shown(document, 'nav,[role="navigation"],aside').filter((node) => node instanceof HTMLElement);
         if (roots.length > 40 || navCandidates.length > 160)
             return waiting("section-heading-unverified");
@@ -182,10 +183,23 @@ function pageSettings(input) {
         if (minimal.length !== 1)
             return waiting("section-heading-unverified");
         const cluster = minimal[0];
-        const selected = navCandidates.filter(node => cluster.root.contains(node) && (node.getAttribute("aria-current") === "page" || node.getAttribute("aria-selected") === "true"));
-        if (selected.length !== 1 || !cluster.unique.includes(selected[0]) || !(selected[0] instanceof HTMLAnchorElement) || categoryDestination(selected[0]) !== route)
+        const anchors = cluster.root.querySelectorAll('a[href]'), markers = cluster.root.querySelectorAll('[aria-current],[aria-selected]');
+        if (anchors.length > 160 || markers.length > 160)
             return waiting("section-heading-unverified");
-        const currentIndex = categoryIndex(label(selected[0])), currentCategory = categories[currentIndex]?.[0];
+        const matching = Array.from(anchors).filter(node => node instanceof HTMLAnchorElement && visible(node) && categoryDestination(node) === route);
+        if (matching.length !== 1 || !(matching[0] instanceof HTMLAnchorElement) || !cluster.unique.includes(matching[0]) ||
+            !safeCategoryClick(matching[0]))
+            return waiting("section-heading-unverified");
+        const currentAnchor = matching[0];
+        // A selected marker is optional, not inferior evidence of ownership.
+        // But any positive selection on another visible element, multiple
+        // selected nodes, or an explicit negative state on this exact anchor
+        // contradicts the current-route proof and remains unverified.
+        const selected = Array.from(markers).filter(node => visible(node) && (Boolean(node.getAttribute("aria-current") && node.getAttribute("aria-current") !== "false") || node.getAttribute("aria-selected") === "true"));
+        if (selected.length > 1 || selected.some(node => node !== currentAnchor) ||
+            currentAnchor.getAttribute("aria-current") === "false" || currentAnchor.getAttribute("aria-selected") === "false")
+            return waiting("section-heading-unverified");
+        const currentIndex = categoryIndex(label(currentAnchor)), currentCategory = categories[currentIndex]?.[0];
         if (!currentCategory)
             return waiting("section-heading-unverified");
         const fallbackRows = cluster.unique.map(node => {
@@ -196,7 +210,7 @@ function pageSettings(input) {
         if (input.mode === "section")
             fallbackRows.push({ node: null, action: "back", item: { id: "back", label: "Back to settings", kind: "submenu" } }, { node: null, action: "unavailable", item: { id: "section-unavailable", label: "Section contents unavailable", disabled: true, kind: "dialog" } });
         const fingerprint = JSON.stringify([state.document, route, input.mode, currentCategory, "catalogue-only", fallbackRows.map(r => [r.item, r.value, r.destination])]);
-        const view = { route, document: state.document, category: currentCategory, title: input.mode === "categories" ? "Settings" : label(selected[0]), fingerprint,
+        const view = { route, document: state.document, category: currentCategory, title: input.mode === "categories" ? "Settings" : label(currentAnchor), fingerprint,
             items: fallbackRows.map(row => row.item), popup: false, partial: input.mode === "section", popupPage: null, popupDiagnostic: "section-heading-unverified",
             navigation: fallbackRows.filter(row => row.action === "navigate" && !row.item.disabled).map(row => ({ id: row.item.id, label: row.item.label, category: row.value, ...(row.destination ? { destination: row.destination } : {}) })) };
         if (input.operation === "read") {
@@ -531,20 +545,19 @@ function pageSettings(input) {
         textDiagnostic += `; clean=${disabled(save) ? 1 : 0}`;
         return { field, form, save };
     };
-    // Connected-app structure diagnostics only. Prior QA confirmed a real
-    // Plugins directory and per-app settings, not its list/permission DOM.
-    // The existing connector-refresh module independently admits the exact
-    // development-app settings URL family. Count only bounded visible
-    // semantic rows attached to an exact catalog label, never serialize
-    // app names, IDs, permission values, links, or arbitrary account text.
-    function pluginCatalogDiagnostics() {
-        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0 };
-        const diagnostic = () => `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}`;
+    // Connected-app read-only catalogue. Every projected name belongs to an
+    // exact verified development-app settings link in one section-owned row
+    // cluster. No link, internal app ID, permission value or other row text
+    // enters the receipt. There is intentionally no navigation or mutation.
+    function pluginCatalogEvidence() {
+        const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0 };
+        let names = [];
+        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}` });
         if (category !== "Plugins" || popup || !visible(heading) || !navRoot)
             return diagnostic();
-        // First count only visible exact source-known settings links outside
-        // navigation, independent of the ranked content region. Never read
-        // anchor text, app identifiers or permissions into a returned receipt.
+        // First prove actual visible exact source-known settings links outside
+        // navigation, independently of the ranked content region. Names are
+        // examined only after the full cluster and region ownership are proven.
         const exactPluginLink = (link) => {
             if (!(link instanceof HTMLAnchorElement) || link.hasAttribute("download") || link.target && link.target !== "_self")
                 return false;
@@ -567,7 +580,7 @@ function pageSettings(input) {
         }
         const seenGlobal = new Set(globalCandidates.map(link => link.href));
         counts.duplicateLinks = globalCandidates.length - seenGlobal.size;
-        // A cluster is diagnostic only, not a new action/content scope. Every
+        // A cluster never provides a new action/content scope. Every
         // candidate must belong to one exact heading-owned settings layout,
         // bounded before body or a second H1. Do not accept a detached sidebar
         // or unrelated document area simply because it uses the same URL family.
@@ -601,6 +614,110 @@ function pageSettings(input) {
                         if (rowChildren.length === globalCandidates.length && rowChildren.every(child => globalCandidates.filter(link => child.contains(link)).length === 1)) {
                             counts.rowCluster = 1;
                             counts.clusterRows = rowChildren.length;
+                            if (region && globalCandidates.every(link => region.contains(link)) && region.contains(cluster)) {
+                                const appName = (value) => {
+                                    const name = bounded(value);
+                                    if (!name || !/\p{L}/u.test(name) || /(?:plugin_asdk_app_|[a-f0-9]{24,}|(?:https?:\/\/|@))/iu.test(name) ||
+                                        /^(?:Settings|Manage|Configure|Details|Open|Connect|Disconnect|Enable|Disable|Permission|Permissions|Ayarlar|Yönet|Ayrıntılar|Bağla|Bağlantıyı kes)$/iu.test(name) ||
+                                        /\b(?:always allow|ask each time|never allow|permission|permissions|disconnect|grant access|revoke access|open settings|manage app)\b/iu.test(name))
+                                        return "";
+                                    return name;
+                                };
+                                const renderedParts = (root, row) => {
+                                    if (!row.contains(root) || !visible(root))
+                                        return null;
+                                    const bounds = root.getBoundingClientRect(), rowBounds = row.getBoundingClientRect(), parts = [];
+                                    const transparent = (value) => value === "transparent" || /rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(value) || /\/\s*0(?:\.0+)?%?\s*\)$/u.test(value);
+                                    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                                    let count = 0;
+                                    for (let text = walker.nextNode(); text && count < 80; text = walker.nextNode(), count++) {
+                                        const parent = text.parentElement, raw = text.nodeValue || "";
+                                        if (!parent || !normalize(raw) || !visible(parent) || parent.closest("script,style,template,textarea,[contenteditable]"))
+                                            continue;
+                                        let clear = true;
+                                        const style = getComputedStyle(parent);
+                                        if (parseFloat(style.fontSize) <= 0 || transparent(style.color) || transparent(style.webkitTextFillColor))
+                                            continue;
+                                        for (let el = parent; el; el = el.parentElement) {
+                                            const s = getComputedStyle(el);
+                                            if (s.display === "none" || s.visibility !== "visible" || Number(s.opacity) === 0 || s.contentVisibility === "hidden" || s.clipPath !== "none" || s.clip !== "auto") {
+                                                clear = false;
+                                                break;
+                                            }
+                                        }
+                                        if (!clear)
+                                            continue;
+                                        const range = document.createRange();
+                                        range.selectNodeContents(text);
+                                        const actual = Array.from(range.getClientRects()).some(rect => {
+                                            let left = Math.max(rect.left, bounds.left, rowBounds.left), right = Math.min(rect.right, bounds.right, rowBounds.right), top = Math.max(rect.top, bounds.top, rowBounds.top), bottom = Math.min(rect.bottom, bounds.bottom, rowBounds.bottom);
+                                            for (let el = parent; el; el = el.parentElement) {
+                                                const s = getComputedStyle(el), b = el.getBoundingClientRect();
+                                                if (/^(?:hidden|clip|scroll|auto)$/u.test(s.overflowX)) {
+                                                    left = Math.max(left, b.left);
+                                                    right = Math.min(right, b.right);
+                                                }
+                                                if (/^(?:hidden|clip|scroll|auto)$/u.test(s.overflowY)) {
+                                                    top = Math.max(top, b.top);
+                                                    bottom = Math.min(bottom, b.bottom);
+                                                }
+                                                if (right <= left || bottom <= top)
+                                                    return false;
+                                            }
+                                            return right > left && bottom > top;
+                                        });
+                                        if (actual)
+                                            parts.push(bounded(raw));
+                                    }
+                                    return count < 80 ? parts : null;
+                                };
+                                const exactName = (link, row) => {
+                                    const direct = display(link), aria = link.getAttribute("aria-label"), linked = link.getAttribute("aria-labelledby"), title = link.getAttribute("title");
+                                    let accessible = "", linkedProof = false;
+                                    if (aria !== null) {
+                                        accessible = appName(aria);
+                                        if (!accessible)
+                                            return "";
+                                    }
+                                    if (linked !== null) {
+                                        const ids = linked.split(/\s+/u).filter(Boolean);
+                                        if (ids.length !== 1)
+                                            return "";
+                                        const matches = document.querySelectorAll('#' + CSS.escape(ids[0]));
+                                        const target = matches.length === 1 ? matches[0] : null;
+                                        if (!target || !row.contains(target) || !visible(target) || !outsideNav(target))
+                                            return "";
+                                        const named = appName(display(target)), parts = renderedParts(target, row);
+                                        if (!named || !parts || parts.length !== 1 || parts[0] !== named || accessible && accessible !== named)
+                                            return "";
+                                        accessible = named;
+                                        linkedProof = true;
+                                    }
+                                    const parts = renderedParts(link, row);
+                                    if (!parts)
+                                        return "";
+                                    if (accessible) {
+                                        // Explicit names still need one positive exact visible
+                                        // text range in the link or its exact associated label.
+                                        if (parts.filter(part => part === accessible).length !== 1 && !(linkedProof && parts.length === 0))
+                                            return "";
+                                    }
+                                    else {
+                                        if (parts.length !== 1 || parts[0] !== direct)
+                                            return "";
+                                        accessible = appName(parts[0]);
+                                        if (!accessible)
+                                            return "";
+                                    }
+                                    if (title !== null && appName(title) !== accessible)
+                                        return "";
+                                    return accessible;
+                                };
+                                const proposed = rowChildren.map(row => exactName(globalCandidates.find(link => row.contains(link)), row));
+                                names = proposed.filter(name => Boolean(name) && proposed.filter(other => equal(other, name)).length === 1);
+                                counts.named = names.length;
+                                counts.unnamed = proposed.length - names.length;
+                            }
                         }
                         else
                             counts.ambiguous = 1;
@@ -1440,7 +1557,10 @@ function pageSettings(input) {
         }
         if (category === "Plugins") {
             partial = true;
-            rows.push({ node: null, action: "unavailable", item: { id: "plugin-catalog-diagnostic", label: "Connected app catalog unavailable", detail: pluginCatalogDiagnostics(), disabled: true, kind: "dialog" } });
+            const catalog = pluginCatalogEvidence();
+            for (const [index, name] of catalog.names.entries())
+                rows.push({ node: null, action: "unavailable", item: { id: `plugin-catalog:${index}`, label: name, disabled: true, kind: "dialog" } });
+            rows.push({ node: null, action: "unavailable", item: { id: "plugin-catalog-diagnostic", label: catalog.names.length ? "Connected app settings are read-only" : "Connected app catalog unavailable", detail: catalog.detail, disabled: true, kind: "dialog" } });
         }
         if (category === "Archived chats") {
             const archive = archiveEvidence();

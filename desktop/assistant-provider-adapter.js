@@ -1130,6 +1130,26 @@ function providerOperation(input) {
         const uploadBusy = form.matches('[aria-busy="true"],[data-testid*="upload-progress"]') || Boolean(form.querySelector('[aria-busy="true"],[data-testid*="upload-progress"]'));
         return { form, composer, fileInput, cards, buttons, uploadBusy };
     };
+    // This evidence-only diagnostic deliberately reports bounded counts and
+    // boolean gates, never a path, file name/value, account text or raw DOM.
+    const attachmentGateDiagnostic = (form, composer, sidebar, scope, capability, proof) => {
+        const n = (value) => Math.min(99, value), bit = (value) => value ? 1 : 0;
+        const inputs = all(document, 'input[type="file"]'), inside = all(form, 'input[type="file"]');
+        if (inputs.length > 128 || inside.length > 128)
+            return `attachment-gate: cap=${bit(capability)}; proof=${bit(proof)}; files-budget=${n(inputs.length)}/${n(inside.length)}`;
+        const associated = inputs.filter(input => input instanceof HTMLInputElement && input.form === form);
+        const generic = associated.filter(input => input instanceof HTMLInputElement && input.multiple && !input.getAttribute("accept"));
+        const exact = inside.filter(input => input instanceof HTMLInputElement && input.form === form && input.multiple && !input.hasAttribute("accept"));
+        const emptyAccept = generic.filter(input => input.hasAttribute("accept"));
+        const typedForms = shown(document, 'form[data-chatgpt-composer]');
+        const editors = shown(form, '#prompt-textarea[contenteditable="true"][role="textbox"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]');
+        const popups = shown(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-state="open"][data-side],[data-state="open"][data-align],[data-mention-section-id="chatgpt-primary"],[data-mention-section-id="plugins"]');
+        const method = form.getAttribute("method"), target = form.getAttribute("target"), baseTarget = document.querySelector('base[target]')?.getAttribute("target");
+        const self = (value) => !value || value.toLowerCase() === "_self";
+        const modes = knownToolModes.map(mode => modeEvidence(mode));
+        const busy = form.matches('[aria-busy="true"],[data-testid*="upload-progress"]') || Boolean(form.querySelector('[aria-busy="true"],[data-testid*="upload-progress"]'));
+        return `attachment-gate: cap=${bit(capability)}; proof=${bit(proof)}; route=${bit(routeOf(location.href) === originRoute)}; auth=${bit(typedForms.length === 1 && !form.hasAttribute("data-logged-out") && Boolean(sidebar.querySelector('[data-sidebar-navigation-root],.sidebar-navigation')))}; forms=${n(typedForms.length)}; editors=${n(editors.length)}; empty=${bit(emptyEditor(composer))}; outside=${bit(outsideEditor(form, composer))}; idle=${bit(stopButtons(form)?.length === 0)}; scope=${bit(Boolean(scope))}; mode=${n(modes.filter(mode => mode?.selected).length)}/${n(modes.filter(mode => mode === null).length)}; popup=${n(popups.length)}; form=${bit(form instanceof HTMLFormElement && attachmentFormSafe(form))}; action=${bit(form instanceof HTMLFormElement && routeOf(form.action) === originRoute)}; self=${bit(self(target) && self(baseTarget))}; method=${bit(method === null || method.toLowerCase() === "post")}; files=${n(inputs.length)}/${n(inside.length)}/${n(associated.length)}; generic=${n(generic.length)}; exact=${n(exact.length)}; emptyAccept=${n(emptyAccept.length)}; disabled=${n(generic.filter(input => input.matches(":disabled")).length)}; occupied=${n(associated.filter(input => input instanceof HTMLInputElement && Boolean(input.files?.length)).length)}; cards=${n(all(form, attachmentSelector + ',img[alt]').length)}; busy=${bit(busy)}`;
+    };
     const attachmentEvidence = (context, files) => {
         const { form, composer, fileInput, cards, buttons, uploadBusy } = context;
         if (fileInput.files.length && (fileInput.files.length !== files.length || files.some(expected => Array.from(fileInput.files).filter(file => expected.name === file.name && expected.size === file.size).length !== 1)))
@@ -1645,8 +1665,9 @@ function providerOperation(input) {
             const attachContext = request.kind === "files" && request.allowAttachment && activeModes.length === 0 ? attachmentContext(true) : null;
             const attachmentInput = attachContext && attachContext.form === form && attachContext.composer === editors[0] && !attachContext.uploadBusy &&
                 !form.querySelector(attachmentSelector + ',img[alt]') && attachContext.fileInput.files?.length === 0 ? attachContext.fileInput : null;
+            const attachmentDiagnostic = request.kind === "files" ? attachmentGateDiagnostic(form, editors[0], sidebar, owner.scope, Boolean(request.allowAttachment), Boolean(attachmentInput)) : undefined;
             const state = { route: originRoute, session: request.session, kind: request.kind, anchor, triggerIdentity: triggerIdentity(anchor),
-                triggerEvent: clickTrigger ? "click" : "pointerdown", ...(request.kind === "files" ? { triggerForm: form, triggerComposer: editors[0], ...(attachmentInput ? { attachmentInput } : {}), activeModes, removals } : {}) };
+                triggerEvent: clickTrigger ? "click" : "pointerdown", ...(request.kind === "files" ? { triggerForm: form, triggerComposer: editors[0], ...(attachmentInput ? { attachmentInput } : {}), ...(attachmentDiagnostic ? { attachmentDiagnostic } : {}), activeModes, removals } : {}) };
             world.__equinoxAssistantNativeMenu = state;
             if (clickTrigger)
                 anchor.click();
@@ -2066,7 +2087,9 @@ function providerOperation(input) {
                     !input.matches(":disabled") && input.files?.length === 0 && !form.querySelector(attachmentSelector + ',img[alt]'));
                 // The genuine menu row is available only after a current exact
                 // pre-popup form/input proof and main-owned platform capability.
-                rows.push({ node, ...(attachment ? { attachment: true } : {}), item: { id: (mode ? "mode:" : attachment ? "attach:" : "dialog:") + rows.length, label: name, disabled: !(mode || attachment) || isDisabled(node), kind: mode ? "choice" : "dialog", ...(mode ? { selected: modeSelected } : {}) } });
+                const diagnostic = request.kind === "files" && fileAdd.test(name) && !attachment && current.attachmentDiagnostic ?
+                    current.attachmentDiagnostic + `; post=${input?.isConnected ? 1 : 0}/${form?.isConnected ? 1 : 0}/${current.triggerComposer?.isConnected ? 1 : 0}; owner=${input && input.form === form ? 1 : 0}; trigger=${current.anchor.isConnected ? 1 : 0}; popupOwner=${current.ownedPopup === popup ? 1 : 0}; rowDisabled=${isDisabled(node) ? 1 : 0}` : undefined;
+                rows.push({ node, ...(attachment ? { attachment: true } : {}), item: { id: (mode ? "mode:" : attachment ? "attach:" : "dialog:") + rows.length, label: name, disabled: !(mode || attachment) || isDisabled(node), kind: mode ? "choice" : "dialog", ...(mode ? { selected: modeSelected } : {}), ...(diagnostic ? { detail: diagnostic } : {}) } });
             }
             if (request.kind === "files")
                 for (const remove of current.removals ?? []) {
