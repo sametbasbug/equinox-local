@@ -1700,8 +1700,8 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
     const input = value, { tabId, route, id: projectId, operation, token, action, text } = input;
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const bounded = (v) => typeof v === "string" && v.length > 0 && v.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(v);
-    const shape = operation === "open" || operation === "close" || operation === "rename-cancel" ? Object.keys(input).length === 5 && bounded(token) && action === undefined && text === undefined :
-        operation === "act" ? Object.keys(input).length === 6 && bounded(token) && ["home", "rename", "pin", "unpin"].includes(String(action)) && text === undefined :
+    const shape = operation === "open" || operation === "close" || operation === "rename-cancel" || operation === "settings-close" ? Object.keys(input).length === 5 && bounded(token) && action === undefined && text === undefined :
+        operation === "act" ? Object.keys(input).length === 6 && bounded(token) && ["home", "settings", "rename", "pin", "unpin"].includes(String(action)) && text === undefined :
             operation === "rename-save" ? Object.keys(input).length === 6 && bounded(token) && action === undefined && typeof text === "string" && text.length > 0 && text.length <= 200 && text.trim() === text && !/[\u0000-\u001f\u007f]/u.test(text) :
                 operation === "recover" ? Object.keys(input).length === 4 && token === undefined && action === undefined && text === undefined : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
@@ -1739,7 +1739,7 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
             }
             // An uncertain actual navigation may have invalidated the old menu
             // document. Do not silently admit another action in that case.
-            if (assistantTabs.get(id) === tab && (operation === "act" || operation === "rename-save") && result.outcome === "uncertain" && !view.assistantProvider.hasProjectMenu()) {
+            if (assistantTabs.get(id) === tab && (operation === "act" && action !== "settings" || operation === "rename-save") && result.outcome === "uncertain" && !view.assistantProvider.hasProjectMenu()) {
                 tab.actionUncertain = true;
                 if (operation === "rename-save" && typeof text === "string")
                     tab.sidebarProjectReview = { id: projectId, title: text, route, operation: "rename" };

@@ -46,7 +46,8 @@ export type AssistantProviderAction =
   | { kind: "open"; token: string; id: string };
 export type AssistantProjectCreateReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;editor?:{token:string;label:"Project name";value:string;maxLength:number;memory:"Default memory"};pending?:boolean;menuClosed?:boolean;project?:{id:string;route:string}};
 export type AssistantProjectMenuItem={id:"settings"|"pin"|"unpin"|"share"|"rename"|"home"|"delete";label:string;disabled:boolean};
-export type AssistantProjectMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantProjectMenuItem[]};editor?:{token:string;label:string;value:string;maxLength:number};pending?:boolean;menuClosed?:boolean};
+export type AssistantProjectSettingsData={title:"Project settings";fields:Array<{id:"name"|"instructions";label:string;value?:string;readOnly:true;unavailableReason?:string}>;preferences:Array<{id:"memory"|"space-access"|"icon-color"|"sources"|"delete";label:string;detail?:string;selected?:boolean;disabled:true}>};
+export type AssistantProjectMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantProjectMenuItem[]};editor?:{token:string;label:string;value:string;maxLength:number};settings?:AssistantProjectSettingsData&{token:string};pending?:boolean;menuClosed?:boolean};
 export type AssistantProviderReceipt = {
   outcome: "confirmed" | "refused" | "uncertain";
   reason?: string;
@@ -92,9 +93,9 @@ type NativeSidebarHistoryOwner={scroller:HTMLDivElement;section:Element;heading:
 type NativeSidebarHistoryInput={operation:"scroll"|"verify"|"notify";document:string;projectId?:string};
 type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused";notifyAvailable?:boolean;diagnostic?:string;frameUnavailable?:boolean};
 type NativeSidebarHistoryAction={route:string;document:string;owner:NativeSidebarHistoryOwner;started:number;events:number;trusted:number;observer:number;hit:boolean;frame:boolean;notified:boolean;cleanup:()=>void};
-type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"read-menu"|"read-menu-owner"|"choose-home"|"choose-rename"|"choose-pin"|"choose-unpin"|"read-rename"|"rename-save"|"rename-cancel"|"verify-rename"|"verify-transfer"|"close-menu"|"verify-close";expanded?:boolean;menuOnly?:boolean;text?:string};
-type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string;items?:AssistantProjectMenuItem[]};
-type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;menuItems?:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>;homeDispatched?:boolean;closed?:boolean;transfer?:"pinned"|"projects";rename?:{dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;save?:HTMLButtonElement;cancel?:HTMLButtonElement;expected?:string;dispatched?:boolean;cancelled?:boolean}};
+type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"read-menu"|"read-menu-owner"|"choose-home"|"choose-settings"|"read-settings"|"settings-close"|"verify-settings-close"|"choose-rename"|"choose-pin"|"choose-unpin"|"read-rename"|"rename-save"|"rename-cancel"|"verify-rename"|"verify-transfer"|"close-menu"|"verify-close";expanded?:boolean;menuOnly?:boolean;text?:string};
+type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string;items?:AssistantProjectMenuItem[];settings?:AssistantProjectSettingsData};
+type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;expanded?:boolean;menu?:HTMLElement;menuItems?:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>;homeDispatched?:boolean;closed?:boolean;transfer?:"pinned"|"projects";settings?:{dialog?:HTMLElement;form?:HTMLFormElement;name?:HTMLInputElement;instructions?:HTMLTextAreaElement;space?:HTMLButtonElement;memory?:HTMLButtonElement;close?:HTMLButtonElement;baseline?:{name:string;instructions?:string;space:boolean;memory:string};closed?:boolean};rename?:{dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;save?:HTMLButtonElement;cancel?:HTMLButtonElement;expected?:string;dispatched?:boolean;cancelled?:boolean}};
 type ProjectComposerOwner={document:string;route:string;projectId:string;title:string;main:Element;row:Element;form:HTMLFormElement;composer:HTMLElement};
 type ProjectComposerInsertion={owner:ProjectComposerOwner;text:string};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput;nativeAttachment?:NativeAttachmentInput;sidebarProject?:NativeSidebarProjectInput;projectCreate?:NativeProjectCreateInput;sidebarHistory?:NativeSidebarHistoryInput;historyCatalogueOnly?:true;historyCatalogueOpen?:{document:string;baseline:AssistantHistoryCatalogueRow[];id:string};attachmentDelivery?:{files:readonly AssistantAttachmentFile[];text:string} };
@@ -1922,8 +1923,8 @@ function providerOperation(input:ProbeInput):ProbeResult {
     stored.submitted=true;create.click();return result("dispatched",undefined,stored.baselineIds);
   }
   if(input.sidebarProject){
-    const request=input.sidebarProject,result=(status:NativeSidebarProjectProbe["status"],title?:string,reason?:string,detail?:string|AssistantProjectMenuItem[]):ProbeResult=>
-      ({observation:base("provider","sidebar-project",originRoute),sidebarProject:{status,...(title?{title}:{}),...(reason?{reason}:{}),...(typeof detail==="string"?{diagnostic:detail}:detail?{items:detail}:{})},documentNonce:docNonce});
+    const request=input.sidebarProject,result=(status:NativeSidebarProjectProbe["status"],title?:string,reason?:string,detail?:string|AssistantProjectMenuItem[]|AssistantProjectSettingsData):ProbeResult=>
+      ({observation:base("provider","sidebar-project",originRoute),sidebarProject:{status,...(title?{title}:{}),...(reason?{reason}:{}),...(typeof detail==="string"?{diagnostic:detail}:Array.isArray(detail)?{items:detail}:detail?{settings:detail}:{})},documentNonce:docNonce});
     if(input.expectedRoute!==originRoute||request.document!==docNonce||!input.expiresAt||Date.now()>=input.expiresAt)return result("refused");
     const prior=world.__equinoxAssistantSidebarProjection,action=world.__equinoxAssistantSidebarAction;
     if(/^project-tab:(?:chats|sources)$/u.test(request.id)){
@@ -1997,6 +1998,79 @@ function providerOperation(input:ProbeInput):ProbeResult {
       const sidebar=sidebarContext();if(!sidebar)return result("waiting");
       const fresh=sidebarProjection(sidebar).projectOwners.get(action.id);
       return fresh&&fresh.item.title===action.owner.item.title&&fresh.item.expanded===action.expanded?result("confirmed",fresh.item.title):result("waiting");
+    }
+    if(request.operation==="verify-settings-close"){
+      if(!action.settings?.closed)return result("refused",undefined,"project-settings-close");
+      const sidebar=sidebarContext(),fresh=sidebar?sidebarProjection(sidebar).projectOwners.get(action.id):null;
+      return fresh&&fresh.item.title===action.owner.item.title&&fresh.group===action.owner.group?result("confirmed",fresh.item.title):result("waiting");
+    }
+    if(request.operation==="read-settings"||request.operation==="settings-close"){
+      const state=action.settings,outer=action.owner.outer,row=action.owner.row;
+      if(!state||state.closed||!outer.isConnected||!outer.contains(row)||outer.getAttribute("data-sidebar-project-container-id")!==action.id||
+        outer.getAttribute("data-sidebar-project-kind")!=="local"||row.getAttribute("data-app-action-sidebar-project-id")!==action.owner.item.projectId||
+        row.getAttribute("data-app-action-sidebar-project-label")!==action.owner.item.title)return result("refused",undefined,"project-settings-owner");
+      const popups=shown(document,'[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'),d=popups[0];
+      if(!popups.length)return result("waiting",undefined,"project-settings-dialog");
+      if(popups.length!==1||!(d instanceof HTMLElement)||d.getAttribute("role")!=="dialog"||d.getAttribute("aria-modal")!=="true"||d.getAttribute("data-state")!=="open"||state.dialog&&state.dialog!==d)return result("refused",undefined,"project-settings-dialog");
+      const normalize=(v:string)=>v.replace(/\s+/gu," ").trim();
+      const labelled=(node:Element,names:string[],tag?:string)=>{
+        const ids=(node.getAttribute("aria-labelledby")??"").trim().split(/\s+/u).filter(Boolean);
+        if(ids.length!==1)return false;
+        const matches=document.querySelectorAll('#'+CSS.escape(ids[0]!)),labelNode=matches[0];
+        return matches.length===1&&Boolean(labelNode&&d.contains(labelNode)&&visible(labelNode)&&(!tag||labelNode.tagName===tag)&&names.includes(normalize(ownedCompactText(labelNode,120)||labelNode.textContent||"")));
+      };
+      if(!labelled(d,["Project settings","Proje ayarları"],"H2"))return result("refused",undefined,"project-settings-heading");
+      const forms=d.querySelectorAll("form"),form=forms[0];
+      if(forms.length!==1||!(form instanceof HTMLFormElement)||["action","method","target","enctype","name","novalidate"].some(a=>form.hasAttribute(a))||form.noValidate||
+        form.method!=="get"||form.target||form.enctype!=="application/x-www-form-urlencoded"||navigationRouteOf(form.action)!==originRoute||document.querySelector('base[target]:not([target="_self"])')||
+        form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')||state.form&&state.form!==form)return result("refused",undefined,"project-settings-form");
+      const allFields=form.querySelectorAll('input,textarea,select,[contenteditable="true"],[role="switch"]');
+      const names=form.querySelectorAll('input[type="text"][name="project-name"]'),name=names[0],notes=form.querySelectorAll('textarea[name="project-instructions"]'),instructions=notes[0],spaces=form.querySelectorAll('button[role="switch"]'),space=spaces[0];
+      const fileInputs=form.querySelectorAll('input[type="file"]');
+      if(allFields.length!==5||names.length!==1||!(name instanceof HTMLInputElement)||notes.length!==1||!(instructions instanceof HTMLTextAreaElement)||spaces.length!==1||!(space instanceof HTMLButtonElement)||fileInputs.length!==2||
+        [name,instructions,space,...fileInputs].some(n=>(n as HTMLInputElement).form!==form)||name.value!==action.owner.item.title||!name.id||document.querySelectorAll('#'+CSS.escape(name.id)).length!==1||
+        !visible(name)||!["Project name","Proje adı"].includes(name.getAttribute("aria-label")??"")||name.hasAttribute("aria-labelledby")||
+        name.labels?.length!==1||name.labels[0]!.control!==name||!visible(name.labels[0]!)||!["Name","Ad"].includes(normalize(ownedCompactText(name.labels[0]!,100)||name.labels[0]!.textContent||""))||
+        !instructions.id||document.querySelectorAll('#'+CSS.escape(instructions.id)).length!==1||!labelled(instructions,["Instructions Edit","Talimatlar Düzenle"],"SUMMARY")||
+        !labelled(space,["Space access","Space'e erişim"],"SPAN")||!["true","false"].includes(space.getAttribute("aria-checked")??"")||!visible(space)||state.name&&state.name!==name||state.instructions&&state.instructions!==instructions||state.space&&state.space!==space)
+        return result("refused",undefined,"project-settings-fields");
+      // No provider field write, including autosave or Space permission:
+      // project settings has no explicit Submit/Save in the observed form.
+      const buttons=shown(d,"button").filter(n=>n instanceof HTMLButtonElement) as HTMLButtonElement[];
+      const safeButton=(b:HTMLButtonElement)=>b.type==="button"&&!b.matches('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')&&!b.closest('a,area,[href],[role=link]')&&!b.querySelector('button,a[href],input,select,textarea,[role=button]');
+      const memory=buttons.filter(b=>safeButton(b)&&b.form===form&&b.getAttribute("aria-haspopup")==="menu"&&b.getAttribute("aria-expanded")==="false"&&b.getAttribute("data-state")==="closed"&&
+        /^(?:Memory|Bellek) (?:Default|Varsayılan|Project-only|Yalnızca proje)$/iu.test(normalize(ownedCompactText(b,100))));
+      const sources=buttons.filter(b=>safeButton(b)&&b.form===form&&b.getAttribute("aria-haspopup")==="menu"&&b.getAttribute("aria-expanded")==="false"&&b.getAttribute("data-state")==="closed"&&["Add sources","Kaynak ekle"].includes(normalize(ownedCompactText(b,100))));
+      const icon=buttons.filter(b=>safeButton(b)&&b.form===form&&b.getAttribute("aria-haspopup")==="dialog"&&b.getAttribute("aria-expanded")==="false"&&b.getAttribute("data-state")==="closed");
+      const remove=buttons.filter(b=>safeButton(b)&&b.form===form&&["Delete project","Projeyi sil"].includes(b.getAttribute("aria-label")??"")&&!b.hasAttribute("aria-haspopup"));
+      const close=buttons.filter(b=>safeButton(b)&&!b.form&&!form.contains(b)&&["Close dialog","İletişim kutusunu kapat"].includes(label(b))&&!b.hasAttribute("aria-haspopup"));
+      if(buttons.length!==6||memory.length!==1||sources.length!==1||icon.length!==1||remove.length!==1||close.length!==1||state.memory&&state.memory!==memory[0]||state.close&&state.close!==close[0])return result("refused",undefined,"project-settings-controls");
+      const selected=space.getAttribute("aria-checked")==="true",memoryText=normalize(ownedCompactText(memory[0]!,100)),memoryValue=memoryText.replace(/^(?:Memory|Bellek) /iu,"");
+      // Only an actually rendered, exact owned textarea may expose its
+      // content to the local native read-only field. Never read a collapsed
+      // provider field merely because it is present in the DOM.
+      const visibleInstructions=controlShown(instructions)&&!instructions.closest("details:not([open])"),instructionValue=visibleInstructions?instructions.value:undefined;
+      const projectedInstructions=instructionValue!==undefined&&instructionValue.length<=12000&&!/[\u0000\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructionValue)?instructionValue:undefined;
+      if(!state.dialog){
+        state.dialog=d;state.form=form;state.name=name;state.instructions=instructions;state.space=space;state.memory=memory[0]!;state.close=close[0]!;
+        state.baseline={name:name.value,...(projectedInstructions!==undefined?{instructions:projectedInstructions}:{}),space:selected,memory:memoryText};
+      }
+      if(!state.baseline||state.baseline.name!==name.value||state.baseline.instructions!==projectedInstructions||state.baseline.space!==selected||state.baseline.memory!==memoryText)return result("refused",undefined,"project-settings-changed");
+      if(request.operation==="settings-close"){
+        if(!enabled(close[0]!))return result("refused",undefined,"project-settings-close");
+        state.closed=true;close[0]!.click();return result("dispatched",action.owner.item.title);
+      }
+      const settings:AssistantProjectSettingsData={title:"Project settings",fields:[
+        {id:"name",label:"Project name",value:name.value,readOnly:true},
+        {id:"instructions",label:"Project instructions",readOnly:true,...(projectedInstructions!==undefined?{value:projectedInstructions}:{unavailableReason:visibleInstructions?"Provider instructions exceed the native read-only limit.":"Provider instructions are collapsed."})}
+      ],preferences:[
+        {id:"memory",label:"Memory",detail:memoryValue,disabled:true},
+        {id:"space-access",label:"Space access",selected,disabled:true},
+        {id:"icon-color",label:"Icon and color",disabled:true},
+        {id:"sources",label:"Add sources",disabled:true},
+        {id:"delete",label:"Delete project",disabled:true}
+      ]};
+      return result("confirmed",action.owner.item.title,undefined,settings);
     }
     if(request.operation==="verify-transfer"||request.operation==="verify-rename"){
       const sidebar=sidebarContext();if(!sidebar)return result("waiting");
@@ -2117,7 +2191,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
     // provider catalogue cannot yet be interpreted. Never invent choices
     // or dispatch an action from a mere reciprocal menu association.
     if(request.operation==="read-menu-owner"){
-      if(action.homeDispatched||action.closed||action.rename||action.transfer)return result("refused",undefined,"sidebar-project-menu-stale");
+      if(action.homeDispatched||action.closed||action.rename||action.transfer||action.settings)return result("refused",undefined,"sidebar-project-menu-stale");
       return result("confirmed",action.owner.item.title,undefined,[]);
     }
     if(request.operation==="close-menu"){
@@ -2266,7 +2340,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
         // Only the already verified Project home path is an actionable
         // navigation. Other actual commands stay visibly disabled until
         // separately proven exact flows exist; no generic menu click.
-        catalogue.push({node,item:{id,label:menuText(node),disabled:!(id==="home"||id==="rename"||id==="pin"&&action.owner.group==="projects"||id==="unpin"&&action.owner.group==="pinned")||node.getAttribute("aria-disabled")==="true"||node.hasAttribute("data-disabled")||node.matches(":disabled")}});
+        catalogue.push({node,item:{id,label:menuText(node),disabled:!(id==="home"||id==="settings"||id==="rename"||id==="pin"&&action.owner.group==="projects"||id==="unpin"&&action.owner.group==="pinned")||node.getAttribute("aria-disabled")==="true"||node.hasAttribute("data-disabled")||node.matches(":disabled")}});
       }
       if(catalogue.length!==6||new Set(catalogue.map(row=>row.item.id)).size!==6||
         catalogue.filter(row=>row.item.id==="pin"||row.item.id==="unpin").length!==1||
@@ -2276,12 +2350,12 @@ function providerOperation(input:ProbeInput):ProbeResult {
         action.menuItems=catalogue;
         return result("confirmed",action.owner.item.title,undefined,catalogue.map(row=>row.item));
       }
-      if(["choose-rename","choose-pin","choose-unpin"].includes(request.operation)){
-        const choice=request.operation==="choose-rename"?"rename":request.operation==="choose-pin"?"pin":"unpin",selected=catalogue.filter(row=>row.item.id===choice&&!row.item.disabled);
-        if(selected.length!==1||action.rename||action.transfer)return result("refused",undefined,"project-menu-choice");
+      if(["choose-settings","choose-rename","choose-pin","choose-unpin"].includes(request.operation)){
+        const choice=request.operation==="choose-settings"?"settings":request.operation==="choose-rename"?"rename":request.operation==="choose-pin"?"pin":"unpin",selected=catalogue.filter(row=>row.item.id===choice&&!row.item.disabled);
+        if(selected.length!==1||action.rename||action.transfer||action.settings)return result("refused",undefined,"project-menu-choice");
         const node=selected[0]!.node;
         if(node.closest('a,area,[href],[role="link"],form')||node.querySelector('a[href],button,input,select,textarea,form')||node instanceof HTMLButtonElement&&!safeSidebarButton(node))return result("refused",undefined,"project-menu-choice");
-        if(choice==="rename")action.rename={};else action.transfer=choice==="pin"?"pinned":"projects";
+        if(choice==="settings")action.settings={};else if(choice==="rename")action.rename={};else action.transfer=choice==="pin"?"pinned":"projects";
         node.click();return result("dispatched",action.owner.item.title);
       }
       if(!catalogue.some(row=>row.node===home[0]&&row.item.id==="home"&&!row.item.disabled))return result("refused",undefined,"sidebar-project-home-unavailable");
@@ -3998,7 +4072,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   let projectCreateSession:{route:string;document:string;epoch:number;phase:"opening"|"editing"|"submitting"|"cancelling"|"uncertain";token?:string;baselineIds:string[];expected?:string}|null=null;
   let projectCreateTerminal:{originRoute:string;route:string;epoch:number;project?:{id:string;route:string}}|null=null;
   let projectMenuTerminal:{id:string;originRoute:string;route:string;epoch:number}|null=null;
-  let projectMenuSession:{route:string;id:string;epoch:number;document:string;title?:string;token?:string;items?:AssistantProjectMenuItem[];phase:"opening"|"open"|"rename-opening"|"editing"|"acting"|"closing"|"uncertain";editorToken?:string;pendingChoice?:"pin"|"unpin"|"rename"|"home";expectedTitle?:string}|null=null;
+  let projectMenuSession:{route:string;id:string;epoch:number;document:string;title?:string;token?:string;items?:AssistantProjectMenuItem[];phase:"opening"|"open"|"rename-opening"|"editing"|"settings-opening"|"settings"|"acting"|"closing"|"uncertain";editorToken?:string;settingsToken?:string;pendingChoice?:"pin"|"unpin"|"rename"|"home"|"settings-close";expectedTitle?:string}|null=null;
   let nativeSession:{kind:AssistantNativeMenuKind;route:string;id:string;epoch:number;token:string|null;document?:string;fingerprint?:string;items?:AssistantNativeMenuItem[];destinations?:Record<string,string>;allowAttachment?:boolean}|null=null;
   let admitted:{token:string;identity:string;route:string;documentNonce:string;lastUser:string|null;canSend:boolean;canStop:boolean;toolMode?:AssistantProviderSnapshot["toolMode"];toolRemovable?:boolean;conversationIds:Set<string>;projectIds:Set<string>;projectCreateAvailable?:true;historyAvailable:boolean;childHistoryIds:Set<string>}|null=null;
   let cached:{epoch:number;at:number;value:AssistantProviderSnapshot}|null=null;
@@ -4057,7 +4131,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     // mutation. A missing old document/runner is an uncertain/refused action.
     const nativeMutation=Boolean(input.historyCatalogueOpen||input.nativeMenu&&["trigger","retry-trigger","reveal","select","close","query","remove"].includes(input.nativeMenu.operation)||
       input.nativeAttachment&&["remove","insert","click"].includes(input.nativeAttachment.operation)||
-      input.projectCreate&&["open","prepare-save","submit","cancel"].includes(input.projectCreate.operation)||input.sidebarProject&&["toggle","select-tab","open-menu","choose-home","choose-rename","choose-pin","choose-unpin","rename-save","rename-cancel","close-menu"].includes(input.sidebarProject.operation)||input.sidebarHistory&&["scroll","notify"].includes(input.sidebarHistory.operation));
+      input.projectCreate&&["open","prepare-save","submit","cancel"].includes(input.projectCreate.operation)||input.sidebarProject&&["toggle","select-tab","open-menu","choose-home","choose-settings","choose-rename","choose-pin","choose-unpin","settings-close","rename-save","rename-cancel","close-menu"].includes(input.sidebarProject.operation)||input.sidebarHistory&&["scroll","notify"].includes(input.sidebarHistory.operation));
     if((input.action||nativeMutation)&&!installed)return null;
     if(!await ensureRunner(deadline)||!stableDocument()||Date.now()>=deadline||generation!==runnerGeneration)return null;
     const invoke="(()=>{const runner=globalThis["+JSON.stringify(runnerKey)+"],owner="+JSON.stringify(owner)+
@@ -4118,7 +4192,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   }
   async function snapshot(options:{readinessOnly?:boolean}={}):Promise<AssistantProviderSnapshot>{
     if(projectCreateSession)return {...unavailable("loading","project-create-active"),route:projectCreateSession.route,projectCreate:{route:projectCreateSession.route,pending:projectCreateSession.phase!=="editing"}};
-    if(projectMenuSession)return {...unavailable("loading","project-menu-active"),route:projectMenuSession.route,projectMenu:{route:projectMenuSession.route,id:projectMenuSession.id,pending:projectMenuSession.phase!=="open"&&projectMenuSession.phase!=="editing"}};
+    if(projectMenuSession)return {...unavailable("loading","project-menu-active"),route:projectMenuSession.route,projectMenu:{route:projectMenuSession.route,id:projectMenuSession.id,pending:projectMenuSession.phase!=="open"&&projectMenuSession.phase!=="editing"&&projectMenuSession.phase!=="settings"}};
     if(attachmentAdmission)return {...unavailable("loading","native-attachment-pending"),route:attachmentAdmission.expected.route};
     if(ownedAttachment?.operation)return {...unavailable("loading","native-attachment-pending"),route:ownedAttachment.expected.route};
     if(nativeSession&&!busy&&stableDocument()){
@@ -4407,7 +4481,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return uncertain(routeReason,menuDiagnostic);
     }finally{busy=false;admitted=null;cached=null;capture=null;projectionRevision++;}
   }
-  async function sidebarProjectMenu(route:string,id:string,operation:"open"|"act"|"close"|"recover"|"rename-save"|"rename-cancel",token:string|undefined,choice:string|undefined,stillSelected:()=>boolean,text?:string):Promise<AssistantProjectMenuReceipt>{
+  async function sidebarProjectMenu(route:string,id:string,operation:"open"|"act"|"close"|"recover"|"rename-save"|"rename-cancel"|"settings-close",token:string|undefined,choice:string|undefined,stillSelected:()=>boolean,text?:string):Promise<AssistantProjectMenuReceipt>{
     const refused=(reason:string,closed=false):AssistantProjectMenuReceipt=>({outcome:"refused",reason,pending:Boolean(projectMenuSession),...(closed?{menuClosed:true}: {})});
     const uncertain=(reason:string):AssistantProjectMenuReceipt=>({outcome:"uncertain",reason,pending:Boolean(projectMenuSession)});
     const start=epoch,selected=()=>alive()&&stillSelected(),same=()=>selected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route;
@@ -4423,9 +4497,9 @@ export function createAssistantProviderAdapter(contents:WebContents) {
     if(operation==="open"){
       if(session||!previous||previous.route!==route||previous.token!==token||!previous.projectIds.has(id)||choice!==undefined)return refused("project-menu-stale");
       projectMenuTerminal=null;session={route,id,epoch:start,document:previous.documentNonce,phase:"opening"};projectMenuSession=session;
-    }else if(!session||session.route!==route||session.id!==id||session.epoch!==start||operation!=="recover"&&(operation==="rename-save"||operation==="rename-cancel"?session.editorToken!==token:session.token!==token)||
-      operation==="recover"&&token!==undefined&&session.token!==token||operation==="act"&&(!["home","rename","pin","unpin"].includes(choice??"")||session.phase!=="open"||!session.items?.some(item=>item.id===choice&&!item.disabled))||operation!=="act"&&choice!==undefined||
-      (operation==="rename-save"||operation==="rename-cancel")&&session.phase!=="editing"||operation==="rename-save"&&(typeof text!=="string"||!text||text.length>200||text.trim()!==text||/[\u0000-\u001f\u007f]/u.test(text))||operation!=="rename-save"&&text!==undefined)return refused("project-menu-stale");
+    }else if(!session||session.route!==route||session.id!==id||session.epoch!==start||operation!=="recover"&&(operation==="rename-save"||operation==="rename-cancel"?session.editorToken!==token:operation==="settings-close"?session.settingsToken!==token:session.token!==token)||
+      operation==="recover"&&token!==undefined&&session.token!==token||operation==="act"&&(!["home","settings","rename","pin","unpin"].includes(choice??"")||session.phase!=="open"||!session.items?.some(item=>item.id===choice&&!item.disabled))||operation!=="act"&&choice!==undefined||
+      (operation==="rename-save"||operation==="rename-cancel")&&session.phase!=="editing"||operation==="settings-close"&&session.phase!=="settings"||operation==="rename-save"&&(typeof text!=="string"||!text||text.length>200||text.trim()!==text||/[\u0000-\u001f\u007f]/u.test(text))||operation!=="rename-save"&&text!==undefined)return refused("project-menu-stale");
     busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
     const deadline=Date.now()+6500;
     const probe=async(step:NativeSidebarProjectInput["operation"],renameText?:string)=>{
@@ -4486,6 +4560,15 @@ export function createAssistantProviderAdapter(contents:WebContents) {
           }
           return uncertain("project-menu-navigation-unconfirmed");
         }
+        if(pending==="settings-close"){
+          const read=await probe("verify-settings-close");
+          return read?.status==="confirmed"&&read.title===session!.title?finish():uncertain("project-settings-close-unconfirmed");
+        }
+        if(["settings-opening","settings"].includes(session!.phase)){
+          const read=await probe("read-settings");
+          if(read?.status==="confirmed"&&read.settings&&read.title===session!.title){session!.phase="settings";session!.settingsToken=randomUUID();delete session!.token;return{outcome:"confirmed",settings:{...read.settings,token:session!.settingsToken}};}
+          return uncertain("project-settings-dialog-unconfirmed");
+        }
         if(["rename-opening","editing"].includes(session!.phase)){
           const read=await probe("read-rename");
           if(read?.status==="confirmed"&&read.title&&read.title===session!.title){
@@ -4509,6 +4592,17 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         const owned=await ownerOnly(recoveryReason);if(owned)return owned;
         if(await observedClosed())return finish();
         return uncertain("project-menu-state-unconfirmed");
+      }
+      if(operation==="settings-close"){
+        session!.phase="acting";session!.pendingChoice="settings-close";delete session!.settingsToken;
+        const dispatch=await probe("settings-close");
+        if(dispatch?.status!=="dispatched")return uncertain(dispatch?.reason??"project-settings-close-unconfirmed");
+        while(same()&&Date.now()<deadline){
+          const read=await probe("verify-settings-close");
+          if(read?.status==="confirmed"&&read.title===session!.title)return finish();
+          await delay(90);
+        }
+        return uncertain("project-settings-close-unconfirmed");
       }
       if(operation==="rename-save"||operation==="rename-cancel"){
         const save=operation==="rename-save",expected=save?text:session!.title;
@@ -4535,7 +4629,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         if(projectMenuSession===session)session!.phase="uncertain";return uncertain("project-rename-unconfirmed");
       }
       if(operation==="close"){
-        if(session!.phase==="acting"||session!.pendingChoice||["rename-opening","editing"].includes(session!.phase))return uncertain("project-menu-action-pending");
+        if(session!.phase==="acting"||session!.pendingChoice||["rename-opening","editing","settings-opening","settings"].includes(session!.phase))return uncertain("project-menu-action-pending");
         if(await close())return finish();
         session!.phase="uncertain";return uncertain(closeReason);
       }
@@ -4557,6 +4651,18 @@ export function createAssistantProviderAdapter(contents:WebContents) {
         const owned=await ownerOnly(reason);if(owned)return owned;
         if(await observedClosed())return refused(reason,true);
         session!.phase="uncertain";return uncertain(reason);
+      }
+      if(choice==="settings"){
+        session!.phase="settings-opening";
+        const dispatch=await probe("choose-settings");
+        if(dispatch?.status==="refused"){if(await observedClosed())return refused(dispatch.reason??"project-settings-unavailable",true);return uncertain(dispatch.reason??"project-settings-unavailable");}
+        const until=Math.min(deadline,Date.now()+3000);
+        while(same()&&Date.now()<until){
+          const read=await probe("read-settings");
+          if(read?.status==="confirmed"&&read.settings&&read.title===session!.title){session!.phase="settings";session!.settingsToken=randomUUID();delete session!.token;return{outcome:"confirmed",settings:{...read.settings,token:session!.settingsToken}};}
+          if(read?.status==="refused")return uncertain(read.reason??"project-settings-dialog-unconfirmed");await delay(100);
+        }
+        return uncertain("project-settings-dialog-unconfirmed");
       }
       if(choice==="rename"){
         session!.phase="rename-opening";

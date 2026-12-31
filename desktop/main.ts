@@ -1343,8 +1343,8 @@ ipcMain.handle("equinox-shell:assistant-project-menu",async(event,value:unknown)
   const input=value as Record<string,unknown>,{tabId,route,id:projectId,operation,token,action,text}=input;
   const id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
   const bounded=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&v.length<=256&&!/[\u0000-\u001f\u007f]/u.test(v);
-  const shape=operation==="open"||operation==="close"||operation==="rename-cancel"?Object.keys(input).length===5&&bounded(token)&&action===undefined&&text===undefined:
-    operation==="act"?Object.keys(input).length===6&&bounded(token)&&["home","rename","pin","unpin"].includes(String(action))&&text===undefined:
+  const shape=operation==="open"||operation==="close"||operation==="rename-cancel"||operation==="settings-close"?Object.keys(input).length===5&&bounded(token)&&action===undefined&&text===undefined:
+    operation==="act"?Object.keys(input).length===6&&bounded(token)&&["home","settings","rename","pin","unpin"].includes(String(action))&&text===undefined:
     operation==="rename-save"?Object.keys(input).length===6&&bounded(token)&&action===undefined&&typeof text==="string"&&text.length>0&&text.length<=200&&text.trim()===text&&!/[\u0000-\u001f\u007f]/u.test(text):
     operation==="recover"?Object.keys(input).length===4&&token===undefined&&action===undefined&&text===undefined:false;
   const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&
@@ -1365,12 +1365,12 @@ ipcMain.handle("equinox-shell:assistant-project-menu",async(event,value:unknown)
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible()||!routeMatches())return refuse("project-menu-stale");
     delete tab.readyEvidence;delete tab.actionReview;delete tab.terminalReview;
-    const result=await view.assistantProvider.sidebarProjectMenu(route,projectId,operation as "open"|"act"|"close"|"recover"|"rename-save"|"rename-cancel",typeof token==="string"?token:undefined,typeof action==="string"?action:undefined,compatible,typeof text==="string"?text:undefined)
+    const result=await view.assistantProvider.sidebarProjectMenu(route,projectId,operation as "open"|"act"|"close"|"recover"|"rename-save"|"rename-cancel"|"settings-close",typeof token==="string"?token:undefined,typeof action==="string"?action:undefined,compatible,typeof text==="string"?text:undefined)
       .catch(():AssistantProjectMenuReceipt=>({outcome:"uncertain",reason:"project-menu-unconfirmed",pending:view.assistantProvider.hasProjectMenu()}));
     if(operation==="recover"&&terminalRecovery()&&result.outcome==="confirmed"&&tab.sidebarProjectReview?.id===projectId){delete tab.sidebarProjectReview;tab.actionUncertain=false;}
     // An uncertain actual navigation may have invalidated the old menu
     // document. Do not silently admit another action in that case.
-    if(assistantTabs.get(id)===tab&&(operation==="act"||operation==="rename-save")&&result.outcome==="uncertain"&&!view.assistantProvider.hasProjectMenu()){
+    if(assistantTabs.get(id)===tab&&(operation==="act"&&action!=="settings"||operation==="rename-save")&&result.outcome==="uncertain"&&!view.assistantProvider.hasProjectMenu()){
       tab.actionUncertain=true;
       if(operation==="rename-save"&&typeof text==="string")tab.sidebarProjectReview={id:projectId,title:text,route,operation:"rename"};
       else if(before?.title&&action==="home")tab.sidebarProjectReview={id:projectId,title:before.title,route,operation:"open"};
