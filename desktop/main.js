@@ -93,7 +93,7 @@ function accountSettingTargets(settings, receipt) {
 function accountSettingsRoute(value) {
     try {
         const u = new URL(value);
-        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]{1,80})?\/?$/u.test(u.pathname);
+        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]{1,80}|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname);
     }
     catch {
         return false;
@@ -117,13 +117,14 @@ async function openAccountSettingsView(tabId, source, route) {
     settings.setVisible(false);
     const contents = settings.webContents;
     contents.setWindowOpenHandler(() => ({ action: "deny" }));
-    contents.on("will-navigate", event => { if (!accountSettingsRoute(event.url))
-        event.preventDefault(); });
-    contents.on("will-redirect", event => { if (!accountSettingsRoute(event.url))
-        event.preventDefault(); });
     const entry = { tabId, route, view: settings, adapter: createAssistantAccountSettings(contents) };
+    const allowedRoute = (url) => accountSettingsRoute(url) && (!/\/settings\/plugins-settings\/plugin_asdk_app_/u.test(new URL(url).pathname) || entry.adapter.allowsPluginRoute(url));
+    contents.on("will-navigate", event => { if (!allowedRoute(event.url))
+        event.preventDefault(); });
+    contents.on("will-redirect", event => { if (!allowedRoute(event.url))
+        event.preventDefault(); });
     accountSettingsView = entry;
-    const invalidRoute = (_event, url) => { if (accountSettingsView === entry && !accountSettingsRoute(url))
+    const invalidRoute = (_event, url) => { if (accountSettingsView === entry && !allowedRoute(url))
         closeAccountSettingsView(); };
     contents.on("did-navigate", invalidRoute);
     contents.on("did-navigate-in-page", (_event, url, isMainFrame) => { if (isMainFrame)

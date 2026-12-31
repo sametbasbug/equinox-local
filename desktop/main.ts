@@ -106,7 +106,7 @@ function accountSettingTargets(settings:AccountSettingsView,receipt:AssistantNat
   if(privacy.length===1)settings.privacyTarget={token:receipt.menu.token,from:privacy[0]!.selected!};
 }
 function accountSettingsRoute(value:string){
-  try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80})?\/?$/u.test(u.pathname);}catch{return false;}
+  try{const u=new URL(value);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/settings(?:\/[a-z0-9-]{1,80}|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname);}catch{return false;}
 }
 function closeAccountSettingsView(){
   const current=accountSettingsView;accountSettingsView=null;
@@ -122,11 +122,12 @@ async function openAccountSettingsView(tabId:string,source:AssistantView,route:s
   settings.setBounds({x:0,y:0,width:1080,height:760});settings.setVisible(false);
   const contents=settings.webContents;
   contents.setWindowOpenHandler(()=>({action:"deny"}));
-  contents.on("will-navigate",event=>{if(!accountSettingsRoute(event.url))event.preventDefault();});
-  contents.on("will-redirect",event=>{if(!accountSettingsRoute(event.url))event.preventDefault();});
   const entry={tabId,route,view:settings,adapter:createAssistantAccountSettings(contents)};
+  const allowedRoute=(url:string)=>accountSettingsRoute(url)&&(!/\/settings\/plugins-settings\/plugin_asdk_app_/u.test(new URL(url).pathname)||entry.adapter.allowsPluginRoute(url));
+  contents.on("will-navigate",event=>{if(!allowedRoute(event.url))event.preventDefault();});
+  contents.on("will-redirect",event=>{if(!allowedRoute(event.url))event.preventDefault();});
   accountSettingsView=entry;
-  const invalidRoute=(_event:unknown,url:string)=>{if(accountSettingsView===entry&&!accountSettingsRoute(url))closeAccountSettingsView();};
+  const invalidRoute=(_event:unknown,url:string)=>{if(accountSettingsView===entry&&!allowedRoute(url))closeAccountSettingsView();};
   contents.on("did-navigate",invalidRoute);
   contents.on("did-navigate-in-page",(_event,url,isMainFrame)=>{if(isMainFrame)invalidRoute(_event,url);});
   contents.on("render-process-gone",()=>{if(accountSettingsView===entry)closeAccountSettingsView();});

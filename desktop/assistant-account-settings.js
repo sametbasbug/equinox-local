@@ -9,7 +9,7 @@ function pageSettings(input) {
     const waiting = (reason = "page-hydrating") => ({ status: "waiting", reason });
     const route = (() => { try {
         const u = new URL(location.href);
-        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+        return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
     }
     catch {
         return null;
@@ -73,6 +73,120 @@ function pageSettings(input) {
     if (input.document && state.document !== input.document)
         return refuse("document-changed");
     const livePopups = () => shown(document, '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]');
+    if (/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(route)) {
+        // A deep app settings page is never a generic settings route. It is
+        // readable only following the exact previously offered native row.
+        const target = input.pluginDetail;
+        if (!target || target.route !== route || target.catalogRoute !== "https://chatgpt.com/settings/plugins-settings" || !bounded(target.label) || livePopups().length)
+            return refuse("plugin-detail-owner-unverified");
+        const heads = shown(document, 'h1,[role="heading"][aria-level="1"]');
+        const appHeads = heads.filter(n => n.matches("h1") && display(n) === target.label && Boolean(n.closest("header")));
+        const outerHeads = heads.filter(n => ["Plugins", "Eklentiler"].includes(display(n)));
+        if (heads.length !== 2 || appHeads.length !== 1 || outerHeads.length !== 1 || appHeads[0] === outerHeads[0])
+            return waiting("plugin-detail-heading-unverified");
+        const head = appHeads[0], header = head.closest("header"), detail = header?.parentElement, main = head.closest("main,[role=main]");
+        if (!(main instanceof HTMLElement) || !(detail instanceof HTMLDivElement) || !header || header.parentElement !== detail || !main.contains(detail) || !main.contains(outerHeads[0]) || !visible(main) || !visible(detail) || detail.closest('nav,[role="navigation"],aside'))
+            return waiting("plugin-detail-content-unverified");
+        const rows = [{ node: null, action: "plugin-back", item: { id: "plugin-back", label: "Back to connected apps", kind: "submenu" } }];
+        // The actual detail page has a dedicated Skills section: first DIV
+        // section title, second DIV grid of rows. Each row has exactly a title
+        // and description button plus one independently labelled switch.
+        // Read only the title and exact boolean, never adjacent account/permission
+        // metadata, descriptions, identifiers, or any action.
+        const sections = Array.from(detail.children).filter(n => n.matches("section") && visible(n));
+        const skills = sections.filter(section => section.children.length === 2 && section.children[0] instanceof HTMLDivElement &&
+            section.children[1] instanceof HTMLDivElement && ["Beceriler", "Skills"].includes(display(section.children[0])));
+        const counts = { sections: sections.length, skills: skills.length, rows: 0, verified: 0, ambiguous: 0 };
+        if (skills.length === 1) {
+            const grid = skills[0].children[1], candidates = Array.from(grid.children).filter(visible);
+            counts.rows = Math.min(candidates.length, 99);
+            if (candidates.length <= 80) {
+                const proposed = [];
+                const seen = new Set();
+                for (const row of candidates) {
+                    if (!(row instanceof HTMLDivElement) || row.children.length !== 2) {
+                        counts.ambiguous++;
+                        continue;
+                    }
+                    const action = row.children[0], control = row.children[1];
+                    if (!(action instanceof HTMLButtonElement) || action.children.length !== 2 || !(action.children[0] instanceof HTMLDivElement) || !(action.children[1] instanceof HTMLDivElement) || !(control instanceof HTMLDivElement)) {
+                        counts.ambiguous++;
+                        continue;
+                    }
+                    const titleNode = action.children[0], name = display(titleNode);
+                    if (!name || !visible(titleNode) || !bounded(name)) {
+                        counts.ambiguous++;
+                        continue;
+                    }
+                    const walker = document.createTreeWalker(titleNode, NodeFilter.SHOW_TEXT), parts = [];
+                    let scanned = 0;
+                    for (let text = walker.nextNode(); text && scanned < 20; text = walker.nextNode(), scanned++) {
+                        const parent = text.parentElement, raw = text.nodeValue || "";
+                        if (!parent || !visible(parent) || !normalize(raw))
+                            continue;
+                        let opaque = true;
+                        for (let ancestor = parent; ancestor; ancestor = ancestor.parentElement) {
+                            const style = getComputedStyle(ancestor);
+                            if (Number(style.opacity) === 0 || style.clipPath !== "none" || style.clip !== "auto" || style.contentVisibility === "hidden") {
+                                opaque = false;
+                                break;
+                            }
+                        }
+                        if (!opaque)
+                            continue;
+                        const range = document.createRange();
+                        range.selectNodeContents(text);
+                        if (Array.from(range.getClientRects()).some(rect => rect.width > 0 && rect.height > 0))
+                            parts.push(bounded(raw));
+                    }
+                    if (scanned >= 20 || parts.length !== 1 || parts[0] !== name) {
+                        counts.ambiguous++;
+                        continue;
+                    }
+                    const switches = shown(control, 'button[role="switch"]');
+                    if (switches.length !== 1 || shown(control, 'button,input,select,textarea,[role="button"],[role="switch"],[role="checkbox"]').some(n => n !== switches[0])) {
+                        counts.ambiguous++;
+                        continue;
+                    }
+                    const node = switches[0], aria = node.getAttribute("aria-label"), checked = node.getAttribute("aria-checked");
+                    if (seen.has(node) || ![`${name} kullan`, `Use ${name}`].includes(aria || "") || checked !== "true" && checked !== "false") {
+                        counts.ambiguous++;
+                        continue;
+                    }
+                    seen.add(node);
+                    proposed.push({ name, selected: checked === "true" });
+                }
+                for (const [index, item] of proposed.entries()) {
+                    if (proposed.filter(other => equal(other.name, item.name)).length !== 1) {
+                        counts.ambiguous++;
+                        continue;
+                    }
+                    counts.verified++;
+                    rows.push({ node: null, action: "unavailable", item: { id: `plugin-tool:${index}`, label: item.name, selected: item.selected, disabled: true, kind: "choice", control: "switch" } });
+                }
+            }
+            else
+                counts.ambiguous++;
+        }
+        const disconnect = shown(header, 'button').filter(n => n instanceof HTMLButtonElement && n.type === "button" && ["Disconnect", "Bağlantıyı kes"].includes(display(n)) && (!n.hasAttribute("aria-label") || ["Disconnect", "Bağlantıyı kes"].includes(n.getAttribute("aria-label") || "")));
+        if (disconnect.length === 1)
+            rows.push({ node: null, action: "unavailable", item: { id: "plugin-disconnect", label: "Disconnect", disabled: true, kind: "dialog" } });
+        const details = shown(header, 'button').filter(n => ["Ayrıntıları görüntüle", "View details"].includes(display(n)));
+        if (details.length === 1)
+            rows.push({ node: null, action: "unavailable", item: { id: "plugin-view-details", label: "View details", disabled: true, kind: "dialog" } });
+        rows.push({ node: null, action: "unavailable", item: { id: "plugin-detail-diagnostic", label: "Connected app settings are read-only", detail: `plugin-detail: sections=${counts.sections}; skills=${counts.skills}; rows=${counts.rows}; verified=${counts.verified}; ambiguous=${counts.ambiguous}; disconnect=${disconnect.length}; details=${details.length}`, disabled: true, kind: "dialog" } });
+        const fingerprint = JSON.stringify([state.document, route, target.label, rows.map(r => r.item)]);
+        const view = { route, document: state.document, category: "Plugins", title: target.label, fingerprint, items: rows.map(r => r.item), popup: false, partial: true, popupPage: null, popupDiagnostic: "plugin-detail-readonly", pluginDetailOpen: true, navigation: [] };
+        if (input.operation === "read") {
+            state.last = { fingerprint, rows, mode: input.mode, route, category: "Plugins" };
+            return { status: "ready", view };
+        }
+        if (input.operation !== "choose" || input.id !== "plugin-back" || !state.last || state.last.fingerprint !== input.fingerprint || state.last.route !== route || fingerprint !== input.fingerprint)
+            return refuse("plugin-detail-menu-stale");
+        delete state.last;
+        location.assign(target.catalogRoute);
+        return { status: "dispatched", action: "plugin-back", destination: target.catalogRoute };
+    }
     // Concrete provider replacement view, observed on the exact
     // Personalization route. Never read a field value while discovering it.
     const instructionRoute = "https://chatgpt.com/settings/personalization";
@@ -1174,7 +1288,8 @@ function pageSettings(input) {
     function pluginCatalogEvidence() {
         const counts = { region: 0, lists: 0, labelled: 0, rows: 0, linked: 0, permissionLabels: 0, ambiguous: 0, globalLinks: 0, regionLinks: 0, outerLinks: 0, sectionOwned: 0, rowCluster: 0, clusterRows: 0, duplicateLinks: 0, named: 0, unnamed: 0, headingRows: 0, markedRows: 0, uniqueTextRows: 0, linkTextRows: 0, linkAriaRows: 0, linkLinkedRows: 0, siblingNamed: 0, ambiguousTitles: 0, primaryTitle: 0, primaryCandidates: 0, primaryDescriptions: 0, primaryPairs: 0, primaryName: 0, primaryPart: 0, primaryDetail: 0, primaryAll: 0 };
         let names = [];
-        const diagnostic = () => ({ names, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}; primaryTitle=${counts.primaryTitle}; primaryGates=${counts.primaryCandidates}/${counts.primaryDescriptions}/${counts.primaryPairs}/${counts.primaryName}/${counts.primaryPart}/${counts.primaryDetail}/${counts.primaryAll}` });
+        let entries = [];
+        const diagnostic = () => ({ names, entries, detail: `plugin-catalog: region=${counts.region}; lists=${counts.lists}; labelled=${counts.labelled}; rows=${counts.rows}; linkedRows=${counts.linked}; permissionLabels=${counts.permissionLabels}; ambiguous=${counts.ambiguous}; globalLinks=${counts.globalLinks}; regionLinks=${counts.regionLinks}; outerLinks=${counts.outerLinks}; sectionOwned=${counts.sectionOwned}; rowCluster=${counts.rowCluster}; clusterRows=${counts.clusterRows}; duplicateLinks=${counts.duplicateLinks}; named=${counts.named}; unnamed=${counts.unnamed}; headings=${counts.headingRows}; markedTitle=${counts.markedRows}; uniqueText=${counts.uniqueTextRows}; linkText=${counts.linkTextRows}; linkAria=${counts.linkAriaRows}; linkLinked=${counts.linkLinkedRows}; siblingNamed=${counts.siblingNamed}; ambiguousTitle=${counts.ambiguousTitles}; primaryTitle=${counts.primaryTitle}; primaryGates=${counts.primaryCandidates}/${counts.primaryDescriptions}/${counts.primaryPairs}/${counts.primaryName}/${counts.primaryPart}/${counts.primaryDetail}/${counts.primaryAll}` });
         if (category !== "Plugins" || popup || !visible(heading) || !navRoot)
             return diagnostic();
         // First prove actual visible exact source-known settings links outside
@@ -1496,6 +1611,7 @@ function pageSettings(input) {
                                     return "";
                                 });
                                 names = proposed.filter(name => Boolean(name) && proposed.filter(other => equal(other, name)).length === 1);
+                                entries = proposed.flatMap((name, index) => names.includes(name) ? [{ name, link: globalCandidates.find(link => rowChildren[index].contains(link)) }] : []);
                                 counts.named = names.length;
                                 counts.unnamed = proposed.length - names.length;
                             }
@@ -2375,8 +2491,10 @@ function pageSettings(input) {
         if (category === "Plugins") {
             partial = true;
             const catalog = pluginCatalogEvidence();
-            for (const [index, name] of catalog.names.entries())
-                rows.push({ node: null, action: "unavailable", item: { id: `plugin-catalog:${index}`, label: name, disabled: true, kind: "dialog" } });
+            for (const [index, entry] of catalog.entries.entries()) {
+                const canOpen = route === "https://chatgpt.com/settings/plugins-settings";
+                rows.push({ node: canOpen ? entry.link : null, action: canOpen ? "plugin-detail" : "unavailable", ...(canOpen ? { destination: entry.link.href } : {}), item: { id: `plugin-catalog:${index}`, label: entry.name, disabled: !canOpen, kind: canOpen ? "submenu" : "dialog" } });
+            }
             rows.push({ node: null, action: "unavailable", item: { id: "plugin-catalog-diagnostic", label: catalog.names.length ? "Connected app settings are read-only" : "Connected app catalog unavailable", detail: catalog.detail, disabled: true, kind: "dialog" } });
         }
         if (category === "Archived chats") {
@@ -2404,7 +2522,7 @@ function pageSettings(input) {
     if (rows.length === 0 || rows.length > 100 || new Set(rows.map(r => r.item.id)).size !== rows.length)
         return refuse("rows-unverified");
     const fingerprint = JSON.stringify([state.document, route, input.mode, category, Boolean(popup), partial, popupScroll ?? null, rows.map(r => [r.item, r.action, r.value, r.destination])]);
-    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), partial, popupPage, ...(popupScroll !== undefined ? { popupScroll } : {}), popupDiagnostic, ...(rows.some(r => r.action === "edit-instruction-view") ? { instructionView: true } : {}), ...(category === "Archived chats" ? { archiveRestorable: rows.filter(r => r.action === "archive-prepare").map(r => r.item.id) } : {}), navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value, ...(r.destination ? { destination: r.destination } : {}) })) };
+    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), partial, popupPage, ...(popupScroll !== undefined ? { popupScroll } : {}), popupDiagnostic, ...(rows.some(r => r.action === "plugin-detail") ? { pluginEntries: rows.filter(r => r.action === "plugin-detail" && r.destination).map(r => ({ id: r.item.id, label: r.item.label, destination: r.destination })) } : {}), ...(rows.some(r => r.action === "edit-instruction-view") ? { instructionView: true } : {}), ...(category === "Archived chats" ? { archiveRestorable: rows.filter(r => r.action === "archive-prepare").map(r => r.item.id) } : {}), navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value, ...(r.destination ? { destination: r.destination } : {}) })) };
     if (input.operation === "read") {
         state.last = { fingerprint, rows, mode: input.mode, route, category };
         return { status: "ready", view };
@@ -2613,6 +2731,13 @@ function pageSettings(input) {
         drop.page = page;
         return { status: "dispatched", action: "page", expected: String(page) };
     }
+    if (row.action === "plugin-detail" && !popup && category === "Plugins" && route === "https://chatgpt.com/settings/plugins-settings") {
+        const catalog = pluginCatalogEvidence(), entry = catalog.entries.find(x => x.link === node && x.name === row.item.label && x.link.href === row.destination);
+        if (!entry || !row.destination || !visible(entry.link) || !/^https:\/\/chatgpt\.com\/settings\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64}$/u.test(row.destination))
+            return refuse("plugin-detail-target-changed");
+        location.assign(row.destination);
+        return { status: "dispatched", action: "plugin-detail", label: row.item.label, destination: row.destination };
+    }
     if (row.action === "back") {
         if (popup && drop) {
             const focus = document.activeElement;
@@ -2735,7 +2860,7 @@ function pageSettings(input) {
 }
 function canonicalSettingsRoute(value) { try {
     const u = new URL(value);
-    return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+    return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash && /^\/settings(?:\/[a-z0-9-]+|\/plugins-settings\/plugin_asdk_app_[a-f0-9]{24,64})?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
 }
 catch {
     return null;
@@ -2747,6 +2872,7 @@ export function createAssistantAccountSettings(contents) {
     let textEditor = null;
     let privacyGrant = null;
     let archiveGrant = null;
+    let detailTarget = null;
     let current = null;
     const refuse = (reason) => ({ outcome: "refused", reason });
     const uncertain = (reason) => ({ outcome: "uncertain", reason });
@@ -2778,7 +2904,7 @@ export function createAssistantAccountSettings(contents) {
             const expiresAt = Math.min(deadline, Date.now() + 1200);
             let timer;
             try {
-                const script = `(${pageSettings.toString()})(${JSON.stringify({ ...request, owner, nonce: randomUUID(), expiresAt })})`;
+                const script = `(${pageSettings.toString()})(${JSON.stringify({ ...request, ...(detailTarget ? { pluginDetail: detailTarget } : {}), owner, nonce: randomUUID(), expiresAt })})`;
                 const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1004, [{ code: script }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
                 if (!compatible()) {
                     machineReason = "owner-or-route-changed";
@@ -2908,6 +3034,40 @@ export function createAssistantAccountSettings(contents) {
                 if (dismissed?.status !== "dispatched")
                     return uncertain("settings-popup-close-unconfirmed");
                 return await readUntil(mode, v => !v.popup && v.route === view.route, 1300) ? { outcome: "confirmed" } : uncertain("settings-popup-close-unconfirmed");
+            }
+            const pluginEntry = view.pluginEntries?.find(row => row.id === id);
+            if (pluginEntry) {
+                const fresh = await readUntil(mode, v => v.route === view.route && v.category === "Plugins" && !v.popup && v.pluginEntries?.some(row => row.id === pluginEntry.id && row.label === pluginEntry.label && row.destination === pluginEntry.destination) === true, 1800);
+                if (!fresh)
+                    return refuse("plugin-detail-preflight-unconfirmed");
+                detailTarget = { route: pluginEntry.destination, label: pluginEntry.label, catalogRoute: view.route };
+                const dispatched = await call({ operation: "choose", mode, route: fresh.route, document: fresh.document, fingerprint: fresh.fingerprint, id: pluginEntry.id });
+                if (dispatched && dispatched.status !== "dispatched") {
+                    detailTarget = null;
+                    return refuse("plugin-detail-dispatch-unconfirmed");
+                }
+                if (dispatched?.status === "dispatched" && (dispatched.action !== "plugin-detail" || dispatched.destination !== pluginEntry.destination || dispatched.label !== pluginEntry.label)) {
+                    detailTarget = null;
+                    return uncertain("plugin-detail-receipt-mismatch");
+                }
+                const next = await readSettledSection(v => v.pluginDetailOpen === true && v.route === pluginEntry.destination && v.title === pluginEntry.label, 4600);
+                if (next)
+                    return present(next, "section");
+                detailTarget = null;
+                return uncertain("plugin-detail-navigation-unconfirmed");
+            }
+            if (view.pluginDetailOpen && id === "plugin-back") {
+                if (!detailTarget || detailTarget.route !== view.route)
+                    return refuse("plugin-detail-owner-unverified");
+                const expected = detailTarget.catalogRoute;
+                const dispatched = await call({ operation: "choose", mode, route: view.route, document: view.document, fingerprint: view.fingerprint, id });
+                if (dispatched && dispatched.status !== "dispatched")
+                    return refuse("plugin-back-dispatch-unconfirmed");
+                if (dispatched?.status === "dispatched" && (dispatched.action !== "plugin-back" || dispatched.destination !== expected))
+                    return uncertain("plugin-back-receipt-mismatch");
+                const next = await readSettledSection(v => v.route === expected && v.category === "Plugins" && !v.pluginDetailOpen, 4600);
+                detailTarget = null;
+                return next ? present(next, "section") : uncertain("plugin-back-unconfirmed");
             }
             // A category is an explicit read-only navigation, not a settings
             // mutation. Re-observe the same route and source heading before its
@@ -3330,5 +3490,5 @@ export function createAssistantAccountSettings(contents) {
             busy = false;
         }
     }
-    return { act, actText, actPrivacy, actArchive, dispose() { disposed = true; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; } };
+    return { act, actText, actPrivacy, actArchive, allowsPluginRoute(value) { return !disposed && detailTarget !== null && canonicalSettingsRoute(value) === detailTarget.route; }, dispose() { disposed = true; current = null; textEditor = null; privacyGrant = null; archiveGrant = null; detailTarget = null; } };
 }
