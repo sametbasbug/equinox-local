@@ -49,14 +49,89 @@ function pagePluginsWorkspace(query, expiresAt) {
         return refuse("plugins-workspace-expired");
     if (document.readyState === "loading")
         return wait("plugins-workspace-loading");
-    const visible = (node) => {
+    const clips = (value) => /^(?:hidden|clip|auto|scroll|overlay)$/u.test(value);
+    const clippedBounds = (node) => {
         if (!node.isConnected || node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]'))
-            return false;
-        const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
-        return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility === "visible";
+            return null;
+        let bounds = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+        for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
+            const style = getComputedStyle(ancestor);
+            if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) <= 0 ||
+                style.contentVisibility === "hidden" || style.clipPath && style.clipPath !== "none" || style.clip && style.clip !== "auto")
+                return null;
+            if (ancestor !== node && (clips(style.overflowX) || clips(style.overflowY))) {
+                const r = ancestor.getBoundingClientRect();
+                if (clips(style.overflowX)) {
+                    bounds.left = Math.max(bounds.left, r.left + ancestor.clientLeft);
+                    bounds.right = Math.min(bounds.right, r.left + ancestor.clientLeft + ancestor.clientWidth);
+                }
+                if (clips(style.overflowY)) {
+                    bounds.top = Math.max(bounds.top, r.top + ancestor.clientTop);
+                    bounds.bottom = Math.min(bounds.bottom, r.top + ancestor.clientTop + ancestor.clientHeight);
+                }
+            }
+            if (bounds.right <= bounds.left || bounds.bottom <= bounds.top)
+                return null;
+        }
+        return bounds;
     };
-    const shown = (scope, selector) => Array.from(scope.querySelectorAll(selector)).filter(visible);
-    const display = (node, max) => clean(node.innerText || "", max);
+    const visible = (node) => {
+        const bounds = clippedBounds(node), rect = node.getBoundingClientRect();
+        return Boolean(bounds && rect.width > 0 && rect.height > 0 && Math.min(bounds.right, rect.right) > Math.max(bounds.left, rect.left) &&
+            Math.min(bounds.bottom, rect.bottom) > Math.max(bounds.top, rect.top));
+    };
+    const shown = (scope, selector) => {
+        const nodes = scope.querySelectorAll(selector);
+        return nodes.length <= 5000 ? Array.from(nodes).filter(visible) : [];
+    };
+    // A positive exact text range, not mere innerText/textContent equality,
+    // proves the requested characters are actually within the visible
+    // viewport and every clipping ancestor. Truncated or clipped text is
+    // omitted rather than returning the hidden full value.
+    const display = (node, max) => {
+        const value = clean(node.innerText || "", max);
+        if (!value || !visible(node))
+            return "";
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), parts = [];
+        let scanned = 0;
+        const transparent = (value) => value === "transparent" ||
+            /rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(value) || /\/\s*0(?:\.0+)?%?\s*\)$/u.test(value);
+        for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+            if (++scanned > 80 || Date.now() >= expiresAt)
+                return "";
+            const raw = text.nodeValue || "", parent = text.parentElement;
+            if (!normalize(raw) || !parent)
+                continue;
+            const bounds = clippedBounds(parent), style = getComputedStyle(parent);
+            if (!bounds || parent.closest("script,style,template,textarea,[contenteditable]") || parseFloat(style.fontSize) <= 0 ||
+                transparent(style.color) || transparent(style.webkitTextFillColor))
+                return "";
+            const range = document.createRange();
+            range.selectNodeContents(text);
+            // The node's own overflow can clip the text even when its box is
+            // visible (the provider's truncate/ellipsis title is a common case).
+            const own = parent.getBoundingClientRect();
+            if (clips(style.overflowX)) {
+                bounds.left = Math.max(bounds.left, own.left + parent.clientLeft);
+                bounds.right = Math.min(bounds.right, own.left + parent.clientLeft + parent.clientWidth);
+            }
+            if (clips(style.overflowY)) {
+                bounds.top = Math.max(bounds.top, own.top + parent.clientTop);
+                bounds.bottom = Math.min(bounds.bottom, own.top + parent.clientTop + parent.clientHeight);
+            }
+            const rects = Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0);
+            if (!rects.length || rects.some(rect => rect.left < bounds.left - 0.5 || rect.right > bounds.right + 0.5 ||
+                rect.top < bounds.top - 0.5 || rect.bottom > bounds.bottom + 0.5))
+                return "";
+            parts.push(raw);
+        }
+        return parts.length > 0 && clean(parts.join(""), max) === value ? value : "";
+    };
+    // Never read an underlying directory through an active foreign popup
+    // or modal. No popup is opened or dismissed by this read-only adapter.
+    const popupNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]');
+    if (popupNodes.length > 80 || Array.from(popupNodes).some(node => node.matches("dialog[open]") || visible(node)))
+        return refuse("plugins-workspace-popup");
     const outsideNav = (node) => !node.closest('nav,aside,[role="navigation"],[role="complementary"]');
     const headings = shown(document, "main h1,main [role=heading][aria-level='1'],[role=main] h1").filter(outsideNav);
     const ownerHeads = headings.filter(node => ["Plugins", "Eklentiler"].includes(display(node, 80)));
@@ -84,11 +159,12 @@ function pagePluginsWorkspace(query, expiresAt) {
             return false;
         }
     };
-    const links = shown(owner, 'a[href^="/plugins/plugin_"],a[href^="https://chatgpt.com/plugins/plugin_"]').filter(outsideNav).filter(exactLink);
+    const rawLinks = owner.querySelectorAll('a[href^="/plugins/plugin_"],a[href^="https://chatgpt.com/plugins/plugin_"]');
+    if (rawLinks.length > 240)
+        return refuse("plugins-workspace-budget");
+    const links = Array.from(rawLinks).filter(visible).filter(outsideNav).filter(exactLink);
     if (!links.length)
         return wait("plugins-workspace-cards");
-    if (links.length > 240)
-        return refuse("plugins-workspace-budget");
     const rows = [];
     let omitted = 0;
     const seen = new Set();
@@ -132,8 +208,11 @@ function pagePluginsWorkspace(query, expiresAt) {
                 omitted++;
                 continue;
             }
-            const groupHeads = shown(section, "h2");
-            const categoryLinks = shown(section, 'a[href^="/plugins?category="],a[href^="https://chatgpt.com/plugins?category="]');
+            // A visible card can be in a partially scrolled category whose
+            // H2 is not presently rendered. Keep the card's exact section
+            // ownership, but omit that unseen category label.
+            const groupHeads = Array.from(section.querySelectorAll("h2"));
+            const categoryLinks = Array.from(section.querySelectorAll('a[href^="/plugins?category="],a[href^="https://chatgpt.com/plugins?category="]'));
             const valid = categoryLinks.filter(node => {
                 if (!(node instanceof HTMLAnchorElement))
                     return false;
@@ -150,11 +229,11 @@ function pagePluginsWorkspace(query, expiresAt) {
                 omitted++;
                 continue;
             }
-            group = display(groupHeads[0], 80);
-            if (!group || display(valid[0], 80) !== group) {
+            const visibleGroup = display(groupHeads[0], 80);
+            if (visibleGroup && display(valid[0], 80) === visibleGroup)
+                group = visibleGroup;
+            else
                 omitted++;
-                continue;
-            }
         }
         else if (section && owner.contains(section)) {
             // The actual search surface is a single results grid, no categories.
@@ -176,6 +255,8 @@ function pagePluginsWorkspace(query, expiresAt) {
             item.group = group;
         rows.push(item);
     }
+    if (Array.from(document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]')).some(node => node.matches("dialog[open]") || visible(node)))
+        return refuse("plugins-workspace-popup");
     if (!rows.length)
         return wait("plugins-workspace-card-proof");
     // Only the loaded public cards are known. No claim that an infinite
