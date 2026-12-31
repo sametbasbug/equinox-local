@@ -1575,7 +1575,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-project", async (event, value) =
         restorableAssistantUrl(view.contents.getURL()) !== route || typeof token !== "string" || !token || token.length > 256 ||
         typeof projectId !== "string" || !/^(?:project:g-p-[a-f0-9]{32}|group:(?:pinned|projects|recent))$/u.test(projectId) || projectId.startsWith("group:") && operation === "open" ||
         (operation !== "expand" && operation !== "collapse" && operation !== "open") || tab.providerDraftPresent || operation === "open" && tab.nativeDraftPresent ||
-        assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation)
+        assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor)
         return refuse("sidebar-project-stale");
     const prior = tab.readyEvidence, project = prior?.projects?.find(row => row.id === projectId);
     if (prior?.token !== token || prior.route !== route || prior.working || !project || typeof project.expanded !== "boolean")
@@ -1688,7 +1688,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
         !tab.worker && !tab.actionUncertain && !tab.transcriptSession && !tab.attachmentSession?.hasState() && assistantBounds === null && !view.isProviderPresented() &&
         typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
-    if (!shape || !id || !tab || !view || typeof route !== "string" || typeof rowId !== "string" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId) || !compatible() || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation)
+    if (!shape || !id || !tab || !view || typeof route !== "string" || typeof rowId !== "string" || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(rowId) || !compatible() || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor)
         return refuse("sidebar-selection-changed");
     if (operation === "open") {
         if (tab.providerDraftPresent || tab.working || tab.readyEvidence?.route !== route || tab.readyEvidence.working || !tab.readyEvidence.conversationIds.includes(rowId) || view.assistantProvider.hasNativeMenu() || tab.sidebarActions?.isOpen())
@@ -1701,7 +1701,7 @@ ipcMain.handle("equinox-shell:assistant-sidebar-action", async (event, value) =>
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
-            if (!compatible() || tab.sidebarActions !== sidebar || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation)
+            if (!compatible() || tab.sidebarActions !== sidebar || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor)
                 return refuse("sidebar-selection-changed");
             if (operation === "open") {
                 if (tab.providerDraftPresent || tab.working || tab.readyEvidence?.route !== route || !tab.readyEvidence.conversationIds.includes(rowId) || view.assistantProvider.hasNativeMenu())
@@ -1854,7 +1854,7 @@ ipcMain.handle("equinox-shell:assistant-attachment", async (event, value) => {
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
         !tab.worker && !tab.actionUncertain && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
     if (!shape || !bounded(token, 256) || typeof route !== "string" || restorableAssistantUrl(route) !== route || !id || !tab || !view || !parent ||
-        !compatible() || restorableAssistantUrl(view.contents.getURL()) !== route || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation)
+        !compatible() || restorableAssistantUrl(view.contents.getURL()) !== route || assistantHumanActionId !== null || accountSettingsView?.textEditor || accountSettingsView?.privacyConfirmation || accountSettingsView?.shortcutEditor)
         return refuse("attachment-selection-changed");
     if (operation === "pick") {
         if (tab.providerDraftPresent || tab.attachmentSession && !tab.attachmentSession.canPick())
@@ -2031,7 +2031,7 @@ ipcMain.handle("equinox-shell:assistant-account-shortcut", async (event, value) 
         operation === "cancel" ? Object.keys(input).length === 4 && fieldId === undefined && chord === undefined :
             operation === "apply" ? Object.keys(input).length === 5 && fieldId === undefined && validChord(chord) : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && tabIdNow && tabId === tabIdNow && selectedAssistantTab === tabIdNow && epoch === assistantSelectionEpoch && embeddedChat === view && assistantTabs.get(tabIdNow) === tab &&
-        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
+        tab && !tab.worker && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.transcriptSession && view && assistantBounds === null && !view.isProviderPresented() && typeof route === "string" &&
         restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route && settings && accountSettingsView === settings && settings.tabId === tabIdNow && settings.route === route && !settings.view.webContents.isDestroyed() && accountSettingsRoute(settings.view.webContents.getURL()));
     if (!shape || !bounded(token, 256) || !settings || settings.textEditor || settings.privacyConfirmation || !view || !tabIdNow || !compatible() || assistantHumanActionId !== null)
         return refuse("account-shortcut-selection-changed");
