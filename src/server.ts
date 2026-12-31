@@ -3463,20 +3463,24 @@ equinoxLocalControlApi = createEquinoxLocalControlApi({
     downloads: await getTelegramDownloadSettings(),
     taskInbox: telegramTaskInboxController.snapshot(),
   }),
-  updateTelegramRemoteControl: async ({ enabled }) => withMutationLocks(["telegram"], async () => (
+  updateTelegramRemoteControl: async ({ enabled }) => withMutationLocks(["telegram"], () => telegramTaskInboxController.setRemoteControl(enabled, () => (
     setTelegramRemoteControlEnabled({ enabled })
-  )),
+  ))),
   updateTelegramDownloads: async ({ path: downloadPath }) => withMutationLocks(["telegram"], async () => (
     setTelegramDownloadLocation({ downloadPath })
   )),
-  configureTelegram: async (body) => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(async () => {
-    const telegram = await configureTelegramIntegration({
-      botToken: body?.botToken,
-      telegramUserId: body?.telegramUserId,
-    });
-    await syncTelegramCommandMenuSafely("configure");
-    return telegram;
-  }, {persistState:true})),
+  configureTelegram: async (body) => withMutationLocks(["telegram"], () => {
+    let newConnection=false;
+    return telegramTaskInboxController.withConnectionChange(async () => {
+      newConnection=!(await getTelegramIntegrationStatus()).configured;
+      const telegram = await configureTelegramIntegration({
+        botToken: body?.botToken,
+        telegramUserId: body?.telegramUserId,
+      });
+      await syncTelegramCommandMenuSafely("configure");
+      return telegram;
+    }, {persistState:true,when:()=>newConnection});
+  }),
   startTelegramPairing: async (body) => withMutationLocks(["telegram"], () => telegramTaskInboxController.withConnectionChange(() => (
     startTelegramPairing({ botToken: body?.botToken })
   ))),

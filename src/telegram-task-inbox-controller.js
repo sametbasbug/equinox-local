@@ -1790,7 +1790,7 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
                 if (resetOptions?.before)
                     await reset({ persistState: resetOptions.persistState ?? false });
                 const result = await operation();
-                if (resetOptions && !resetOptions.before)
+                if (resetOptions && !resetOptions.before && (!resetOptions.when || resetOptions.when()))
                     await reset({ persistState: resetOptions.persistState ?? false });
                 return result;
             });
@@ -1878,6 +1878,17 @@ export function createTelegramTaskInboxController({ store, autoContinueControlle
             return serialize(shutdown);
         },
         withConnectionChange,
+        setRemoteControl: (enabled, operation) => withConnectionChange(async () => {
+            // Do not begin new inbound command execution until the setting and
+            // pending inbox are reconciled in the same state-writer barrier.
+            const current = await getTelegramStatus();
+            if (enabled && current.remoteControl?.enabled === false)
+                await discardPending();
+            const result = await operation();
+            if (!enabled)
+                await discardPending();
+            return result;
+        }),
         reset: (options) => withConnectionChange(async () => reset(options)),
         cycle: () => serialize(cycle),
         syncTasks: () => serialize(syncTasks),

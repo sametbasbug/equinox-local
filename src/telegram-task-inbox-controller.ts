@@ -1679,14 +1679,14 @@ export function createTelegramTaskInboxController({
     await inboundFlight;
   };
 
-  const withConnectionChange=async<T>(operation:()=>Promise<T>,resetOptions?:{persistState?:boolean;before?:boolean})=>{
+  const withConnectionChange=async<T>(operation:()=>Promise<T>,resetOptions?:{persistState?:boolean;before?:boolean;when?:()=>boolean})=>{
     inboundPaused=true;
     try{
       await stopInbound();
       return await serialize(async()=>{
         if(resetOptions?.before)await reset({persistState:resetOptions.persistState??false});
         const result=await operation();
-        if(resetOptions&&!resetOptions.before)await reset({persistState:resetOptions.persistState??false});
+        if(resetOptions&&!resetOptions.before&&(!resetOptions.when||resetOptions.when()))await reset({persistState:resetOptions.persistState??false});
         return result;
       });
     }finally{
@@ -1770,6 +1770,15 @@ export function createTelegramTaskInboxController({
       return serialize(shutdown);
     },
     withConnectionChange,
+    setRemoteControl: (enabled:boolean,operation:()=>Promise<unknown>) => withConnectionChange(async()=>{
+      // Do not begin new inbound command execution until the setting and
+      // pending inbox are reconciled in the same state-writer barrier.
+      const current=await getTelegramStatus();
+      if(enabled&&current.remoteControl?.enabled===false)await discardPending();
+      const result=await operation();
+      if(!enabled)await discardPending();
+      return result;
+    }),
     reset: (options?: { persistState?: boolean }) => withConnectionChange(async()=>reset(options)),
     cycle: () => serialize(cycle),
     syncTasks: () => serialize(syncTasks),
