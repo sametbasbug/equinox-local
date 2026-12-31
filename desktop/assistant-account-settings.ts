@@ -351,7 +351,49 @@ function pageSettings(input:PageInput):PageResult {
     return name&&safeChoice(name)&&/\p{L}/u.test(name)&&/^[\p{L}\p{M}\p{Zs}\p{Nd}()（）.,'’·・\-–]+$/u.test(name)&&
       !/\b(?:start|open|click|preview|play|call|record|test|navigate|manage|account|settings|cancel|save|reset|remove|disconnect)\b/iu.test(name)?name:"";
   };
-  const optionPresentation=(node:HTMLElement,field:string):{name:string;detail?:string;reason?:string}=>{
+  // Some multilingual option renderers have no HTMLElement.innerText.
+  // Accept fallback text only where a real rendered range or generated
+  // textual CSS literal belongs to this exact visible semantic option.
+  const renderedLanguageEvidence=(node:HTMLElement)=>{
+    const stats={tagOption:node instanceof HTMLOptionElement?1:0,child:0,range:0,pseudo:0,title:node.hasAttribute("title")?1:0,lang:node.hasAttribute("lang")?1:0};
+    const elements=Array.from(node.querySelectorAll("*"));stats.child=Math.min(elements.length,99);
+    if(elements.length>80)return{name:"",stats};
+    const candidates:string[]=[];
+    const visual=(element:Element)=>{
+      if(!visible(element))return false;
+      for(let n:Element|null=element;n;n=n.parentElement){
+        const s=getComputedStyle(n);if(s.display==="none"||s.visibility!=="visible"||Number(s.opacity)===0||s.contentVisibility==="hidden")return false;
+        if(n===node)break;
+      }
+      return true;
+    };
+    const box=node.getBoundingClientRect();
+    const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
+    let count=0;for(let text=walker.nextNode();text&&count<120;text=walker.nextNode(),count++){
+      const parent=text.parentElement,raw=text.nodeValue||"";
+      if(!parent||!normalize(raw)||!visual(parent)||parent.closest("script,style,template,textarea,[contenteditable]"))continue;
+      const range=document.createRange();range.selectNodeContents(text);
+      const shown=Array.from(range.getClientRects()).some(r=>r.width>0&&r.height>0&&r.right>box.left&&r.left<box.right&&r.bottom>box.top&&r.top<box.bottom);
+      if(shown){stats.range++;const name=languageName(raw);if(!name)return{name:"",stats};candidates.push(name);}
+    }
+    if(count>=120)return{name:"",stats};
+    for(const element of [node,...elements]){
+      if(!visual(element))continue;
+      for(const pseudo of ["::before","::after"]){
+        const style=getComputedStyle(element,pseudo),content=style.content;
+        if(style.display==="none"||style.visibility!=="visible"||Number(style.opacity)===0||parseFloat(style.fontSize)<=0||!content||content==="none"||content==="normal"||content==='""')continue;
+        // A resolved, single quoted CSS text literal only; no image, URL,
+        // counter, raw attributes or generated markup is projected.
+        if(!content.startsWith('"')||!content.endsWith('"'))return{name:"",stats};
+        let raw:unknown;try{raw=JSON.parse(content);}catch{return{name:"",stats};}
+        if(typeof raw!=="string"||!normalize(raw))continue;
+        stats.pseudo++;const name=languageName(raw);if(!name)return{name:"",stats};candidates.push(name);
+      }
+    }
+    const unique=[...new Set(candidates)];
+    return{name:unique.length===1?unique[0]!:"",stats};
+  };
+  const optionPresentation=(node:HTMLElement,field:string):{name:string;detail?:string;reason?:string;rendered?:ReturnType<typeof renderedLanguageEvidence>["stats"]}=>{
     const standard=label(node),rawAria=node.getAttribute("aria-label")||"",rawVisible=node.innerText||"";
     const explicitLinked=node.getAttribute("aria-labelledby");
     const refs=(explicitLinked||"").split(/\s+/u).filter(Boolean);
@@ -364,14 +406,17 @@ function pageSettings(input:PageInput):PageResult {
     if(languageField(field)){
       // When rendered language labels have directional wrappers, recover
       // the actual text, not a guessed language catalog or hidden value.
-      const actual=languageName(rawVisible);
-      if(!actual)return rejected();
+      const fallback=!normalize(rawVisible)?renderedLanguageEvidence(node):null;
+      const actual=languageName(rawVisible)||fallback?.name||"";
+      const rejectedLanguage=()=>({...rejected(),...(fallback?{rendered:fallback.stats}:{})});
+      if(!actual)return rejectedLanguage();
       if(rawAria){
         const accessible=languageName(rawAria);
-        if(!accessible||accessible!==actual)return rejected();
+        if(!accessible||accessible!==actual)return rejectedLanguage();
       }
-      if(explicitLinked!==null&&languageName(linkedLabel)!==actual)return rejected();
-      return{name:actual};
+      if(explicitLinked!==null&&languageName(linkedLabel)!==actual)return rejectedLanguage();
+      const title=node.getAttribute("title");if(title!==null&&languageName(title)!==actual)return rejectedLanguage();
+      return{name:actual,...(fallback?{rendered:fallback.stats}:{})};
     }
     if(category==="Personalization"){
       const base=/^(?:Base style and tone|Style and tone)$/iu.test(field);
@@ -470,6 +515,7 @@ function pageSettings(input:PageInput):PageResult {
     const admitted:Array<{node:HTMLElement;name:string;detail?:string;generic:boolean;check:boolean;selected:boolean;disabled:boolean}>=[];
     let generic=0,standard=0,skipped=0,nested=0,actionRejected=0,leafRejected=0,labelRejected=0,stateRejected=0,optionRole=0,radioRole=0,checkRole=0,unsafeLink=0,unsafeForm=0,unsafeChild=0,unsafeAncestor=0;
     const rejectionCounts:Record<string,number>={empty:0,length:0,direction:0,control:0,private:0,unsafe:0};
+    const renderedCounts={tested:0,admitted:0,tagOption:0,child:0,range:0,pseudo:0,title:0,lang:0};
     const currentValue=controlValue(drop.node,drop.label);
     if(candidates.length<=350)for(const node of candidates){
       if(candidates.some(other=>other!==node&&other.contains(node))){nested++;skipped++;continue;}
@@ -485,6 +531,7 @@ function pageSettings(input:PageInput):PageResult {
       }
       if(extra&&(!leafField||!leaf(node))){leafRejected++;skipped++;continue;}
       const presentation=optionPresentation(node,drop.label),name=presentation.name;
+      if(presentation.rendered){renderedCounts.tested++;if(name)renderedCounts.admitted++;for(const key of ["tagOption","child","range","pseudo","title","lang"] as const)renderedCounts[key]+=presentation.rendered[key];}
       if(!safeChoice(name)){labelRejected++;skipped++;const reason=presentation.reason??"unsafe";rejectionCounts[reason]=(rejectionCounts[reason]??0)+1;continue;}
       const {role,check,status,selected}=popupOptionState(node,popup,name,currentValue);
       if(role==="option")optionRole++;else if(role==="radio"||role==="menuitemradio")radioRole++;else if(role==="menuitemcheckbox")checkRole++;
@@ -496,7 +543,7 @@ function pageSettings(input:PageInput):PageResult {
     drop.page=Math.min(drop.page,maxPage);popupPage=drop.page;
     const start=drop.page*pageSize,end=Math.min(start+pageSize,available.length);
     const enabled=available.filter(x=>!x.disabled&&admitted.filter(y=>equal(x.name,y.name)).length===1).length;
-    popupDiagnostic=`popup-options: raw=${Math.min(candidates.length,999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};labelReasons=${Object.values(rejectionCounts).join("/")};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page+1}/${maxPage+1}`;
+    popupDiagnostic=`popup-options: raw=${Math.min(candidates.length,999)};standard=${standard};generic=${generic};admitted=${available.length};enabled=${enabled};skipped=${skipped};nested=${nested};action=${actionRejected};leaf=${leafRejected};label=${labelRejected};labelReasons=${Object.values(rejectionCounts).join("/")};rendered=${Object.values(renderedCounts).map(x=>Math.min(x,9999)).join("/")};state=${stateRejected};roles=${optionRole}/${radioRole}/${checkRole};fences=${unsafeLink}/${unsafeForm}/${unsafeChild}/${unsafeAncestor};page=${drop.page+1}/${maxPage+1}`;
     partial=skipped>0||candidates.length>350||admitted.length>limit||enabled===0;
     if(currentValue&&safeChoice(currentValue)&&!admitted.some(x=>x.selected||equal(x.name,currentValue))&&!(popup.getAttribute("aria-multiselectable")==="true"||admitted.some(x=>x.check))){
       rows.push({node:null,action:"unavailable",item:{id:"current-value",label:currentValue,detail:"Current setting",selected:true,disabled:true,kind:"choice"}});
