@@ -1584,6 +1584,19 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <section id="assistant-native-sidebar-menu" class="assistant-native-menu assistant-native-sidebar-menu" role="dialog" aria-labelledby="assistant-native-sidebar-menu-title" hidden>
+    <header class="assistant-native-menu-header">
+      <strong id="assistant-native-sidebar-menu-title"></strong>
+      <button id="assistant-native-sidebar-menu-close" class="assistant-native-icon" type="button" title="Close" aria-label="Close">×</button>
+    </header>
+    <p id="assistant-native-sidebar-menu-status" class="assistant-native-menu-status" role="status" hidden></p>
+    <div id="assistant-native-sidebar-menu-items" class="assistant-native-menu-items" role="group" aria-label="Conversation actions"></div>
+    <section id="assistant-native-sidebar-rename" class="assistant-native-sidebar-rename" hidden>
+      <label class="field"><span>Rename conversation</span><input id="assistant-native-sidebar-rename-value" type="text" maxlength="200" autocomplete="off"></label>
+      <div class="assistant-native-account-text-actions"><button id="assistant-native-sidebar-rename-cancel" class="button secondary compact" type="button">Cancel</button><button id="assistant-native-sidebar-rename-save" class="button primary compact" type="button">Save</button></div>
+    </section>
+    <button id="assistant-native-sidebar-menu-recover" class="button secondary compact" type="button" hidden>Recover menu</button>
+  </section>
   <div id="assistant-native-account-backdrop" class="assistant-native-account-backdrop" hidden aria-hidden="true"></div>
   <section id="assistant-native-menu" class="assistant-native-menu" aria-labelledby="assistant-native-menu-title" tabindex="-1" hidden>
     <header class="assistant-native-menu-header">

@@ -924,7 +924,7 @@ function projectOperationBlocked(tabId) { return !!tabId && assistantProjectPend
 async function invokeAssistantSidebarProject(id, operation) {
     const bridge = window.equinoxShell, current = assistantPresentationSnapshot, snapshot = current?.snapshot;
     if (!bridge?.assistantSidebarProject || !current || current.tabId !== assistantSelectedTab || !assistantReadySnapshot(snapshot) || !snapshot?.route || !snapshot.token || !assistantPresentationEligible() ||
-        assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || assistantUncertain.has(current.tabId) || attachmentBlocksTab(current.tabId) || projectOperationBlocked(current.tabId) || hasAssistantTabDraft(current.tabId))
+        assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || assistantUncertain.has(current.tabId) || attachmentBlocksTab(current.tabId) || projectOperationBlocked(current.tabId) || hasAssistantTabDraft(current.tabId) || sidebarRowBlocksTab(current.tabId))
         return;
     const row = currentSidebarProject(id, snapshot);
     if (!row || operation === "open" && row.active || operation !== "open" && (typeof row.expanded !== "boolean" || row.expanded === (operation === "expand")))
@@ -956,29 +956,209 @@ async function invokeAssistantSidebarProject(id, operation) {
         syncEmbeddedChatLayout();
     }
 }
+let assistantSidebarRowMenu = null;
+function sidebarRowBlocksTab(tabId) { return !!tabId && assistantSidebarRowMenu?.tabId === tabId; }
+function currentSidebarChat(id) {
+    const current = assistantPresentationSnapshot;
+    if (!current || current.tabId !== assistantSelectedTab || !assistantReadySnapshot(current.snapshot) || !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(id))
+        return null;
+    const matches = current.snapshot.conversations.filter(item => item.id === id);
+    return matches.length === 1 ? matches[0] : null;
+}
+function verifiedSidebarRowMenu(value) {
+    const allowed = ["pin", "unpin", "rename", "archive", "share", "copy-link", "lock", "move-project", "delete"];
+    return value && typeof value.token === "string" && value.token.length > 0 && value.token.length <= 256 && Array.isArray(value.items) && value.items.length <= 20 &&
+        value.items.every(item => item && allowed.includes(item.id) && typeof item.label === "string" && item.label.length > 0 && item.label.length <= 100 && typeof item.disabled === "boolean") &&
+        new Set(value.items.map(item => item.id)).size === value.items.length ? value : null;
+}
+function sidebarRowActionEnabled(item) {
+    return !item.disabled && (item.id === "pin" || item.id === "unpin" || item.id === "rename") && !item.confirmation;
+}
+function sidebarRenameInput() { return $("assistant-native-sidebar-rename-value"); }
+function placeSidebarRowMenu() {
+    const state = assistantSidebarRowMenu, popup = $("assistant-native-sidebar-menu");
+    if (!state || popup.hidden)
+        return;
+    const rect = (state.anchor.isConnected ? state.anchor : $("assistant-native-sidebar")).getBoundingClientRect(), width = Math.min(250, innerWidth - 12), gap = 5;
+    popup.style.width = width + "px";
+    popup.style.left = Math.max(6, Math.min(innerWidth - width - 6, rect.right + gap)) + "px";
+    const height = Math.min(390, Math.max(100, popup.scrollHeight));
+    popup.style.top = Math.max(6, Math.min(innerHeight - height - 6, rect.top)) + "px";
+    popup.style.maxHeight = Math.max(100, innerHeight - 12) + "px";
+}
+function renderSidebarRowMenu(focus = false) {
+    const menu = assistantSidebarRowMenu, popup = $("assistant-native-sidebar-menu"), rows = $("assistant-native-sidebar-menu-items"), rename = $("assistant-native-sidebar-rename");
+    popup.hidden = !menu;
+    if (!menu) {
+        rows.replaceChildren();
+        sidebarRenameInput().value = "";
+        rename.hidden = true;
+        return;
+    }
+    $("assistant-native-sidebar-menu-title").textContent = menu.title;
+    popup.setAttribute("aria-busy", String(menu.busy));
+    const status = $("assistant-native-sidebar-menu-status");
+    status.hidden = !menu.busy && !menu.notice;
+    setText("assistant-native-sidebar-menu-status", menu.busy ? "Loading options…" : menu.notice);
+    $("assistant-native-sidebar-menu-close").disabled = menu.busy;
+    $("assistant-native-sidebar-menu-recover").hidden = !menu.uncertain;
+    $("assistant-native-sidebar-menu-recover").disabled = menu.busy;
+    rename.hidden = !menu.rename;
+    rows.hidden = !!menu.rename;
+    sidebarRenameInput().disabled = menu.busy || menu.uncertain;
+    $("assistant-native-sidebar-rename-save").disabled = menu.busy || menu.uncertain || !sidebarRenameInput().value.trim() || sidebarRenameInput().value === menu.title || sidebarRenameInput().value.length > 200;
+    $("assistant-native-sidebar-rename-cancel").disabled = menu.busy;
+    const options = [];
+    for (const item of menu.menu?.items ?? []) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "assistant-native-menu-item";
+        button.disabled = menu.busy || menu.uncertain || !sidebarRowActionEnabled(item);
+        const label = document.createElement("span");
+        label.textContent = localizeUiText(item.label);
+        button.append(label);
+        if (!sidebarRowActionEnabled(item)) {
+            const unavailable = document.createElement("small");
+            unavailable.textContent = localizeUiText("Unavailable");
+            button.append(unavailable);
+        }
+        button.addEventListener("click", event => {
+            if (!event.isTrusted || button.disabled || assistantSidebarRowMenu !== menu)
+                return;
+            if (item.id === "rename") {
+                menu.rename = true;
+                sidebarRenameInput().value = menu.title;
+                renderSidebarRowMenu(true);
+            }
+            else
+                void invokeSidebarRowMenu(menu, "act", item.id);
+        });
+        options.push(button);
+    }
+    rows.replaceChildren(...options);
+    placeSidebarRowMenu();
+    if (focus)
+        requestAnimationFrame(() => {
+            if (assistantSidebarRowMenu !== menu)
+                return;
+            if (menu.rename && !menu.uncertain)
+                sidebarRenameInput().focus();
+            else
+                (popup.querySelector(menu.uncertain ? "#assistant-native-sidebar-menu-recover:not(:disabled)" : "#assistant-native-sidebar-menu-items button:not(:disabled)") ?? $("assistant-native-sidebar-menu-close")).focus();
+        });
+}
+function forgetSidebarRowMenu(restoreFocus = true) {
+    const menu = assistantSidebarRowMenu;
+    assistantSidebarRowMenu = null;
+    renderSidebarRowMenu();
+    renderAssistantPresentation();
+    if (restoreFocus && menu?.anchor.isConnected)
+        menu.anchor.focus();
+    scheduleAssistantPresentation(0);
+}
+async function invokeSidebarRowMenu(menu, operation, action, text) {
+    const bridge = window.equinoxShell;
+    if (!bridge?.assistantSidebarAction || assistantSidebarRowMenu !== menu || menu.busy || menu.tabId !== assistantSelectedTab)
+        return false;
+    if (operation === "act") {
+        const item = menu.menu?.items.find(row => row.id === action);
+        if (menu.uncertain || !item || !sidebarRowActionEnabled(item) || action === "rename" && (typeof text !== "string" || !text.trim() || text.length > 200 || text === menu.title || /[\u0000-\u001f\u007f]/u.test(text)))
+            return false;
+    }
+    if ((operation === "act" || operation === "close") && !menu.menu?.token)
+        return false;
+    if (operation === "close" && menu.uncertain)
+        return false;
+    menu.busy = true;
+    menu.notice = "";
+    ++assistantPresentationEpoch;
+    clearTimeout(assistantPresentationTimer);
+    renderSidebarRowMenu();
+    renderAssistantPresentation();
+    let receipt = null;
+    try {
+        receipt = await bridge.assistantSidebarAction({ tabId: menu.tabId, route: menu.route, id: menu.id, operation,
+            ...(operation === "act" || operation === "close" ? { token: menu.menu.token } : {}), ...(action ? { action } : {}), ...(text !== undefined ? { text } : {}) });
+    }
+    catch { /* No retry of an ambiguous provider action. */ }
+    if (assistantSidebarRowMenu !== menu)
+        return false;
+    menu.busy = false;
+    const fresh = verifiedSidebarRowMenu(receipt?.menu);
+    if (receipt?.outcome === "confirmed" && fresh && (operation === "open" || operation === "recover")) {
+        menu.menu = fresh;
+        menu.uncertain = false;
+        menu.notice = "";
+        renderSidebarRowMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    if (receipt?.outcome === "confirmed" && !receipt.menu && operation !== "open") {
+        forgetSidebarRowMenu();
+        invalidateAssistantPresentation(true);
+        return true;
+    }
+    if (receipt?.outcome === "refused" && !receipt.pending) {
+        if (operation === "open") {
+            forgetSidebarRowMenu();
+            invalidateAssistantPresentation(true);
+            return true;
+        }
+        menu.notice = "The conversation action was not accepted.";
+        renderSidebarRowMenu(true);
+        renderAssistantPresentation();
+        return false;
+    }
+    menu.uncertain = true;
+    menu.notice = "The conversation action could not be verified. Recover the menu before continuing. No action will be repeated.";
+    renderSidebarRowMenu(true);
+    renderAssistantPresentation();
+    return false;
+}
+async function openSidebarRowMenu(id, anchor) {
+    const current = assistantPresentationSnapshot, chat = currentSidebarChat(id);
+    if (!window.equinoxShell?.assistantSidebarAction || !chat || !current?.snapshot.route || !assistantPresentationEligible() || assistantSidebarRowMenu || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantReconcileBusy || assistantUncertain.has(current.tabId) || attachmentBlocksTab(current.tabId) || projectOperationBlocked(current.tabId))
+        return;
+    assistantSidebarRowMenu = { tabId: current.tabId, route: current.snapshot.route, id, title: chat.title, anchor, busy: false, uncertain: false, notice: "" };
+    renderSidebarRowMenu();
+    await invokeSidebarRowMenu(assistantSidebarRowMenu, "open");
+}
 function renderAssistantSidebar(snapshot) {
     const host = $("assistant-native-conversations"), search = ($("assistant-native-search").value || "").trim().toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US");
     const ready = assistantReadySnapshot(assistantPresentationSnapshot?.snapshot), groups = assistantSidebarGroups(snapshot);
     const old = new Map([...host.children].map(node => [node.dataset.listKey, node]));
     const wanted = new Set();
     let position = 0, shownRows = 0;
-    const locked = !ready || !!assistantNativeAction || !!assistantMenuState || !!assistantUncertain.get(assistantSelectedTab ?? "") || !!currentAssistantDraft().trim() || attachmentBlocksTab(assistantSelectedTab) || projectOperationBlocked(assistantSelectedTab);
+    const locked = !ready || !!assistantNativeAction || !!assistantMenuState || !!assistantUncertain.get(assistantSelectedTab ?? "") || !!currentAssistantDraft().trim() || attachmentBlocksTab(assistantSelectedTab) || projectOperationBlocked(assistantSelectedTab) || sidebarRowBlocksTab(assistantSelectedTab);
+    $("assistant-native-search").disabled = sidebarRowBlocksTab(assistantSelectedTab);
     const visibleChat = (item) => !search || item.title.toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US").includes(search);
     function place(node, key) { if (host.children[position] !== node)
         host.insertBefore(node, host.children[position] ?? null); wanted.add(key); ++position; }
-    function rowButton(item, key, level, project = false) {
-        let button = old.get(key);
-        if (!button) {
-            button = document.createElement("button");
+    function rowButton(item, key, level) {
+        let wrapper = old.get(key);
+        if (!wrapper) {
+            wrapper = document.createElement("div");
+            wrapper.dataset.listKey = key;
+            wrapper.className = "assistant-native-chat-row";
+            const button = document.createElement("button");
             button.type = "button";
-            button.dataset.listKey = key;
+            button.className = "assistant-native-conversation";
             button.append(document.createElement("span"));
+            const more = document.createElement("button");
+            more.type = "button";
+            more.className = "assistant-native-row-overflow";
+            more.textContent = "⋯";
+            more.setAttribute("aria-haspopup", "menu");
             button.addEventListener("click", () => { const id = button.dataset.conversationId; if (id)
                 void actAssistantPresentation("open", id); });
+            more.addEventListener("click", event => { if (event.isTrusted && more.dataset.conversationId)
+                void openSidebarRowMenu(more.dataset.conversationId, more); });
+            wrapper.append(button, more);
         }
-        button.className = "assistant-native-conversation" + (project ? " is-project" : "");
-        button.style.setProperty("--sidebar-depth", String(level));
+        const button = wrapper.querySelector(".assistant-native-conversation"), more = wrapper.querySelector(".assistant-native-row-overflow");
+        wrapper.style.setProperty("--sidebar-depth", String(level));
         button.dataset.conversationId = item.id;
+        more.dataset.conversationId = item.id;
         const label = button.querySelector("span");
         if (label.textContent !== item.title)
             label.textContent = item.title;
@@ -988,13 +1168,18 @@ function renderAssistantSidebar(snapshot) {
             button.setAttribute("aria-current", "page");
         else
             button.removeAttribute("aria-current");
-        const admitted = assistantPresentationSnapshot?.snapshot.conversations.some(row => row.id === item.id && !row.active);
-        button.disabled = locked || item.active || !admitted;
+        const admitted = currentSidebarChat(item.id);
+        button.disabled = locked || sidebarRowBlocksTab(assistantSelectedTab) || item.active || !admitted;
+        more.hidden = !window.equinoxShell?.assistantSidebarAction;
+        more.disabled = !admitted || !!assistantNativeAction || !!assistantMenuState || assistantProviderOpen || !!assistantUncertain.get(assistantSelectedTab ?? "") || attachmentBlocksTab(assistantSelectedTab) || projectOperationBlocked(assistantSelectedTab) || sidebarRowBlocksTab(assistantSelectedTab);
+        more.title = localizeUiText("Conversation actions") + ": " + item.title;
+        more.setAttribute("aria-label", more.title);
+        more.setAttribute("aria-expanded", String(assistantSidebarRowMenu?.id === item.id));
         if (!item.active && attachmentBlocksTab(assistantSelectedTab))
             button.title = localizeUiText("Finish this attachment batch before switching conversations.");
         else if (!item.active && currentAssistantDraft().trim())
             button.title = localizeUiText("Finish this draft or start a new tab before switching chats.");
-        place(button, key);
+        place(wrapper, key);
         shownRows++;
     }
     for (const group of groups) {
@@ -1023,7 +1208,7 @@ function renderAssistantSidebar(snapshot) {
         const expanded = !!search || !assistantSidebarCollapsed.has(groupKey);
         heading.className = "assistant-native-conversation-group is-" + group.kind;
         heading.setAttribute("aria-expanded", String(expanded));
-        heading.disabled = !!search;
+        heading.disabled = !!search || sidebarRowBlocksTab(assistantSelectedTab);
         heading.firstElementChild.textContent = group.label;
         heading.lastElementChild.textContent = expanded ? "⌄" : "›";
         place(heading, groupKey);
@@ -1552,7 +1737,7 @@ function isAssistantAttachmentOption(menu, item) {
 async function invokeAssistantAttachment(operation, name, pickMenu, pickId) {
     const bridge = window.equinoxShell, current = assistantPresentationSnapshot;
     const tabId = assistantSelectedTab;
-    if (!bridge?.assistantAttachment || !tabId || !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantReconcileBusy || assistantUncertain.has(tabId))
+    if (sidebarRowBlocksTab(assistantSelectedTab) || !bridge?.assistantAttachment || !tabId || !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantReconcileBusy || assistantUncertain.has(tabId))
         return false;
     const observed = currentAssistantAttachment(true);
     let request;
@@ -1787,7 +1972,7 @@ function renderAssistantPresentation() {
     const attachment = currentAssistantAttachment(true);
     const attachmentReady = attachment?.state === "ready" && !assistantAttachmentPending.has(assistantSelectedTab ?? "");
     const projectPage = !!snapshot?.sidebar?.projectPage;
-    input.disabled = projectOperationBlocked(assistantSelectedTab) || projectPage || !assistantPresentationActive || (!ready && !attachmentReady) || attachmentLocked && !attachmentReady || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
+    input.disabled = sidebarRowBlocksTab(assistantSelectedTab) || projectOperationBlocked(assistantSelectedTab) || projectPage || !assistantPresentationActive || (!ready && !attachmentReady) || attachmentLocked && !attachmentReady || !!assistantNativeAction || !!uncertain || assistantProviderOpen || !!assistantMenuState;
     renderAssistantAttachment();
     const working = snapshot?.working === true || (!ready && display?.working === true);
     $("assistant-native-send").hidden = working;
@@ -1797,7 +1982,7 @@ function renderAssistantPresentation() {
     $("assistant-native-new").disabled = !!assistantNativeAction || !!assistantMenuState?.busy;
     $("assistant-native-sign-in").disabled = attachmentLocked || assistantSignInBusy || !window.equinoxShell?.assistantSignIn;
     $("assistant-native-retry").disabled = attachmentLocked;
-    const canOpenMenu = !projectOperationBlocked(assistantSelectedTab) && !attachmentLocked && assistantPresentationActive && !!snapshot?.route && !assistantProviderOpen && !assistantNativeAction && !uncertain && !!window.equinoxShell?.assistantNativeMenu;
+    const canOpenMenu = !sidebarRowBlocksTab(assistantSelectedTab) && !projectOperationBlocked(assistantSelectedTab) && !attachmentLocked && assistantPresentationActive && !!snapshot?.route && !assistantProviderOpen && !assistantNativeAction && !uncertain && !!window.equinoxShell?.assistantNativeMenu;
     for (const [kind, id] of Object.entries(assistantMenuAnchors)) {
         const button = $(id);
         const providerDraftLocked = kind !== "account" && !!assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab);
@@ -2477,7 +2662,7 @@ async function dismissAssistantMenu(restoreFocus = true) {
     return invokeAssistantMenu(menu, "close", undefined, restoreFocus);
 }
 async function openAssistantMenu(kind) {
-    if (projectOperationBlocked(assistantSelectedTab) || attachmentBlocksTab(assistantSelectedTab) || assistantNativeAction || assistantProviderOpen || assistantRequiredReview || assistantUncertain.has(assistantSelectedTab ?? ""))
+    if (sidebarRowBlocksTab(assistantSelectedTab) || projectOperationBlocked(assistantSelectedTab) || attachmentBlocksTab(assistantSelectedTab) || assistantNativeAction || assistantProviderOpen || assistantRequiredReview || assistantUncertain.has(assistantSelectedTab ?? ""))
         return;
     if (assistantMenuState?.kind === kind) {
         await dismissAssistantMenu();
@@ -2513,7 +2698,7 @@ function closeAssistantRequiredReview() {
 }
 function assistantContextTarget(statusId) {
     const value = assistantPresentationSnapshot;
-    if (!value || !assistantReadySnapshot(value.snapshot) || !value.snapshot.route || value.tabId !== assistantSelectedTab || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantUncertain.has(value.tabId)) {
+    if (sidebarRowBlocksTab(assistantSelectedTab) || !value || !assistantReadySnapshot(value.snapshot) || !value.snapshot.route || value.tabId !== assistantSelectedTab || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantUncertain.has(value.tabId)) {
         setText(statusId, "The selected conversation is not ready for context.");
         return null;
     }
@@ -2673,6 +2858,8 @@ function observeAssistantTabSelection(value) {
     lastEmbeddedLayout = "";
     if (assistantMenuState)
         forgetAssistantMenu();
+    if (assistantSidebarRowMenu)
+        forgetSidebarRowMenu(false);
     assistantDraftPanelOpen = false;
     assistantAwaitingRefresh = "";
     if (assistantSelectedTab)
@@ -2708,7 +2895,7 @@ async function pollAssistantPresentation() {
     const bridge = window.equinoxShell;
     if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || !bridge?.assistantPresentation)
         return;
-    if (assistantMenuState || assistantReconcileBusy)
+    if (assistantMenuState || assistantSidebarRowMenu || assistantReconcileBusy)
         return;
     if (assistantPresentationBusy) {
         scheduleAssistantPresentation(150);
@@ -2721,7 +2908,7 @@ async function pollAssistantPresentation() {
         // Interactive provider panes need only readiness polling, not a heavy
         // full transcript projection on every provider DOM change.
         const result = await bridge.assistantPresentation(true, assistantProviderOpen);
-        if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || assistantMenuState || revision !== assistantPresentationEpoch)
+        if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || assistantMenuState || assistantSidebarRowMenu || revision !== assistantPresentationEpoch)
             return;
         if (!result || !result.tabId || !result.snapshot) {
             assistantPresentationSnapshot = null;
@@ -2739,6 +2926,16 @@ async function pollAssistantPresentation() {
             assistantInitialHydration = { tabId: result.tabId, until: Date.now() + 1000 };
         }
         assistantSelectedTab = result.tabId;
+        const restored = result.sidebarAction;
+        if (restored && restored.route === result.snapshot.route && typeof restored.id === "string" && /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(restored.id)) {
+            const old = assistantDisplaySnapshot?.tabId === result.tabId ? assistantDisplaySnapshot.snapshot.conversations.find(row => row.id === restored.id) : undefined;
+            const anchor = Array.from(document.querySelectorAll(".assistant-native-row-overflow")).find(node => node.dataset.conversationId === restored.id) ?? $("assistant-native-sidebar");
+            assistantPresentationSnapshot = result;
+            assistantSidebarRowMenu = { tabId: result.tabId, route: restored.route, id: restored.id, title: old?.title ?? localizeUiText("Conversation actions"), anchor, busy: false, uncertain: true, notice: "Recover the conversation menu before continuing." };
+            renderSidebarRowMenu(true);
+            renderAssistantPresentation();
+            return;
+        }
         acceptAssistantPresentation(result, assistantProviderOpen);
         const snap = result.snapshot;
         if (snap.reason === "action_uncertain" && !assistantUncertain.has(result.tabId) && !projectOperationBlocked(result.tabId)) {
@@ -2798,6 +2995,10 @@ function syncAssistantPresentation() {
     if (!assistantDisplaySnapshot)
         setAssistantDraftKey(null);
     if (!active) {
+        if (assistantSidebarRowMenu) {
+            assistantSidebarRowMenu = null;
+            renderSidebarRowMenu();
+        }
         if (assistantMenuState)
             forgetAssistantMenu();
         void window.equinoxShell?.assistantPresentation?.(false).catch(() => { });
@@ -2811,6 +3012,8 @@ function syncAssistantPresentation() {
 }
 function disposeAssistantPresentation() {
     assistantPresentationDisposed = true;
+    assistantSidebarRowMenu = null;
+    renderSidebarRowMenu();
     assistantPresentationActive = false;
     ++assistantPresentationEpoch;
     clearTimeout(assistantPresentationTimer);
@@ -2840,7 +3043,7 @@ function disposeAssistantPresentation() {
 }
 async function actAssistantPresentation(kind, id) {
     const bridge = window.equinoxShell, value = assistantPresentationSnapshot, snapshot = value?.snapshot;
-    if (projectOperationBlocked(assistantSelectedTab) || attachmentBlocksTab(assistantSelectedTab) || !bridge?.assistantPresentationAct || !value || !assistantReadySnapshot(snapshot) || !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantMenuState || assistantUncertain.has(value.tabId))
+    if (sidebarRowBlocksTab(assistantSelectedTab) || projectOperationBlocked(assistantSelectedTab) || attachmentBlocksTab(assistantSelectedTab) || !bridge?.assistantPresentationAct || !value || !assistantReadySnapshot(snapshot) || !assistantPresentationEligible() || assistantProviderOpen || assistantNativeAction || assistantMenuState || assistantUncertain.has(value.tabId))
         return;
     const token = snapshot.token;
     const key = currentAssistantDraftKey(), text = kind === "send" ? $("assistant-native-input").value : undefined;
@@ -3074,6 +3277,34 @@ function bindAssistantPresentation() {
         void invokeAssistantAccountPrivacy(menu, "confirm"); });
     $("assistant-native-account-privacy-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.privacy)
         void invokeAssistantAccountPrivacy(menu, "cancel"); });
+    $("assistant-native-sidebar-menu-close").addEventListener("click", event => { const menu = assistantSidebarRowMenu; if (event.isTrusted && menu && !menu.busy) {
+        if (menu.uncertain)
+            void invokeSidebarRowMenu(menu, "recover");
+        else
+            void invokeSidebarRowMenu(menu, "close");
+    } });
+    $("assistant-native-sidebar-menu-recover").addEventListener("click", event => { const menu = assistantSidebarRowMenu; if (event.isTrusted && menu?.uncertain)
+        void invokeSidebarRowMenu(menu, "recover"); });
+    sidebarRenameInput().addEventListener("input", () => { if (assistantSidebarRowMenu)
+        renderSidebarRowMenu(); });
+    $("assistant-native-sidebar-rename-save").addEventListener("click", event => { const menu = assistantSidebarRowMenu; if (event.isTrusted && menu?.rename && !menu.uncertain)
+        void invokeSidebarRowMenu(menu, "act", "rename", sidebarRenameInput().value); });
+    $("assistant-native-sidebar-rename-cancel").addEventListener("click", event => { const menu = assistantSidebarRowMenu; if (event.isTrusted && menu && !menu.busy && !menu.uncertain) {
+        menu.rename = false;
+        renderSidebarRowMenu(true);
+    } });
+    $("assistant-native-sidebar-menu").addEventListener("keydown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || event.isComposing || event.key !== "Escape" || !menu || menu.busy)
+        return; event.preventDefault(); event.stopPropagation(); if (menu.rename && !menu.uncertain) {
+        menu.rename = false;
+        renderSidebarRowMenu(true);
+    }
+    else if (menu.uncertain)
+        void invokeSidebarRowMenu(menu, "recover");
+    else
+        void invokeSidebarRowMenu(menu, "close"); });
+    document.addEventListener("pointerdown", event => { const menu = assistantSidebarRowMenu; if (!event.isTrusted || !menu || menu.busy || menu.uncertain || !(event.target instanceof Element) || event.target.closest("#assistant-native-sidebar-menu") || event.target.closest(".assistant-native-row-overflow"))
+        return; void invokeSidebarRowMenu(menu, "close"); });
+    window.addEventListener("resize", placeSidebarRowMenu);
     $("assistant-native-account-text-cancel").addEventListener("click", event => { const menu = assistantMenuState; if (event.isTrusted && menu?.editor) {
         if (menu.editor.failed)
             void dismissAssistantMenu();
@@ -3271,8 +3502,17 @@ function bindAssistantTabs() {
         add.setAttribute("aria-label", add.title);
     }
     async function action(action, id) {
-        if (pending || assistantNativeAction || assistantReconcileBusy || assistantMenuState?.busy)
+        if (pending || assistantNativeAction || assistantReconcileBusy || assistantMenuState?.busy || assistantSidebarRowMenu?.busy)
             return;
+        if (assistantSidebarRowMenu) {
+            if (action === "close" && id === assistantSidebarRowMenu.tabId && assistantSidebarRowMenu.uncertain) {
+                if (!window.confirm(localizeUiText("Close this tab with an unverified conversation action?")))
+                    return;
+                forgetSidebarRowMenu(false);
+            }
+            else
+                return;
+        }
         if (assistantMenuState && !await dismissAssistantMenu(false))
             return;
         if (action === "close" && id && hasAssistantTabDraft(id) && !window.confirm(localizeUiText("Close this tab and discard its saved draft?")))

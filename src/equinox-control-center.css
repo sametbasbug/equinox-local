@@ -1466,6 +1466,19 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-conversation { display:flex;flex:none;min-width:0;align-items:center;width:100%;min-height:30px;padding:5px 8px 5px calc(12px + var(--sidebar-depth,0) * 18px);border:0;border-radius:6px;text-align:start;background:transparent;color:var(--text-2);font:inherit;font-size:13px; }
 .assistant-native-conversation:hover:not(:disabled) { background:var(--workspace-hover);color:var(--text); }
 .assistant-native-conversation[aria-current="page"],.assistant-native-conversation[aria-current="page"]:disabled { background:var(--selection-surface);color:var(--text);font-weight:600;opacity:1; }
+.assistant-native-chat-row { display:flex;align-items:center;min-width:0;position:relative;gap:2px;border-radius:6px; }
+.assistant-native-chat-row > .assistant-native-conversation { flex:1; }
+.assistant-native-row-overflow { flex:none;width:27px;height:27px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:19px;line-height:1;opacity:0; }
+.assistant-native-chat-row:hover .assistant-native-row-overflow,.assistant-native-chat-row:focus-within .assistant-native-row-overflow,.assistant-native-row-overflow[aria-expanded="true"] { opacity:1; }
+.assistant-native-chat-row:has(.assistant-native-conversation[aria-current="page"]) .assistant-native-row-overflow { opacity:.8; }
+@media (hover:none) { .assistant-native-row-overflow { opacity:1; } }
+.assistant-native-row-overflow:hover:not(:disabled),.assistant-native-row-overflow:focus-visible { background:var(--workspace-hover);color:var(--text);opacity:1; }
+.assistant-native-sidebar-menu { position:fixed;z-index:110;overflow:auto; }
+.assistant-native-sidebar-menu .assistant-native-menu-header strong { min-width:0;text-align:start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.assistant-native-sidebar-menu .assistant-native-menu-item small { color:var(--muted);font-size:10px; }
+.assistant-native-sidebar-rename { display:grid;gap:10px;padding:7px; }
+.assistant-native-sidebar-rename[hidden],.assistant-native-sidebar-menu[hidden] { display:none; }
+.assistant-native-sidebar-rename input { width:100%;min-width:0; }
 .assistant-native-conversation.is-project { gap:7px;font-weight:550;color:var(--text);padding-inline-start:5px; }
 .assistant-native-project-row { display:flex;align-items:center;gap:2px;min-width:0; }
 .assistant-native-project-row > .assistant-native-conversation { flex:1; }
