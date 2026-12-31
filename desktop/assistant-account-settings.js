@@ -104,7 +104,90 @@ function pageSettings(input) {
         delete state.drop;
     const navCandidates = shown(document, 'button,[role="button"],a[href]').filter(n => categoryIndex(label(n)) >= 0);
     const navIndices = new Map(navCandidates.map(node => [node, categoryIndex(label(node))]));
+    // Genuine category anchors already identify their exact same-origin
+    // settings route. Admit only self-navigation; reject downloads, external
+    // destinations, fragments, query parameters and nested actionable nodes.
+    // No route is inferred from a category label.
+    const categoryDestination = (node) => {
+        if (!(node instanceof HTMLAnchorElement))
+            return null;
+        if (!node.hasAttribute("href") || node.hasAttribute("download") || node.target && node.target !== "_self" ||
+            node.closest('form,[role="link"] [href]') || node.querySelector('button,a,input,textarea,select,[role="button"],[role="link"],[contenteditable]'))
+            return null;
+        try {
+            const u = new URL(node.href);
+            return u.origin === "https://chatgpt.com" && !u.username && !u.password && !u.search && !u.hash &&
+                /^\/settings(?:\/[a-z0-9-]+)?\/?$/u.test(u.pathname) ? u.origin + u.pathname.replace(/\/$/u, "") : null;
+        }
+        catch {
+            return null;
+        }
+    };
     const headings = shown(document, 'h1,[role="heading"][aria-level="1"]').filter(n => categoryIndex(display(n)) >= 0);
+    if (!popup && headings.length === 0) {
+        // Some routes do not expose a recognized section H1. Do not read their
+        // page content or guess a heading. A positively selected exact current
+        // anchor in one semantic category navigation cluster can still support
+        // a read-only catalogue and an explicit subsequent navigation.
+        const roots = shown(document, 'nav,[role="navigation"],aside').filter((node) => node instanceof HTMLElement);
+        if (roots.length > 40 || navCandidates.length > 160)
+            return waiting("section-heading-unverified");
+        const candidates = roots.map(root => {
+            const inside = navCandidates.filter(node => root.contains(node));
+            const unique = categories.map((_, idx) => inside.filter(node => navIndices.get(node) === idx)).filter(nodes => nodes.length === 1).map(nodes => nodes[0]);
+            return { root, unique };
+        }).filter(entry => entry.unique.length >= 5);
+        const maximal = candidates.filter(entry => !candidates.some(other => other !== entry && other.unique.length > entry.unique.length && other.root.contains(entry.root)));
+        const minimal = maximal.filter(entry => !maximal.some(other => other !== entry && entry.root.contains(other.root) && other.unique.length === entry.unique.length));
+        if (minimal.length !== 1)
+            return waiting("section-heading-unverified");
+        const cluster = minimal[0];
+        const selected = navCandidates.filter(node => cluster.root.contains(node) && (node.getAttribute("aria-current") === "page" || node.getAttribute("aria-selected") === "true"));
+        if (selected.length !== 1 || !cluster.unique.includes(selected[0]) || !(selected[0] instanceof HTMLAnchorElement) || categoryDestination(selected[0]) !== route)
+            return waiting("section-heading-unverified");
+        const currentIndex = categoryIndex(label(selected[0])), currentCategory = categories[currentIndex]?.[0];
+        if (!currentCategory)
+            return waiting("section-heading-unverified");
+        const fallbackRows = cluster.unique.map(node => {
+            const name = label(node), idx = categoryIndex(name), destination = categoryDestination(node), safe = node instanceof HTMLAnchorElement ? Boolean(destination) : localAction(node);
+            return { node, action: "navigate", value: categories[idx][0], ...(destination ? { destination } : {}), item: { id: `category:${idx}`, label: name, selected: idx === currentIndex,
+                    disabled: node.hasAttribute("disabled") || node.getAttribute("aria-disabled") === "true" || node.hasAttribute("data-disabled") || !safe, kind: "submenu" } };
+        });
+        if (input.mode === "section")
+            fallbackRows.push({ node: null, action: "back", item: { id: "back", label: "Back to settings", kind: "submenu" } }, { node: null, action: "unavailable", item: { id: "section-unavailable", label: "Section contents unavailable", disabled: true, kind: "dialog" } });
+        const fingerprint = JSON.stringify([state.document, route, input.mode, currentCategory, "catalogue-only", fallbackRows.map(r => [r.item, r.value, r.destination])]);
+        const view = { route, document: state.document, category: currentCategory, title: input.mode === "categories" ? "Settings" : label(selected[0]), fingerprint,
+            items: fallbackRows.map(row => row.item), popup: false, partial: input.mode === "section", popupPage: null, popupDiagnostic: "section-heading-unverified",
+            navigation: fallbackRows.filter(row => row.action === "navigate" && !row.item.disabled).map(row => ({ id: row.item.id, label: row.item.label, category: row.value, ...(row.destination ? { destination: row.destination } : {}) })) };
+        if (input.operation === "read") {
+            state.last = { fingerprint, rows: fallbackRows, mode: input.mode, route, category: currentCategory };
+            return { status: "ready", view };
+        }
+        if (input.operation !== "choose")
+            return refuse("section-content-unavailable");
+        const previousView = state.last, previous = previousView?.rows.find(row => row.item.id === input.id), row = fallbackRows.find(row => row.item.id === input.id);
+        if (!previousView || previousView.fingerprint !== input.fingerprint || previousView.mode !== input.mode || previousView.route !== route || previousView.category !== currentCategory ||
+            !previous || !row || previous.item.disabled || row.item.disabled || previous.action !== row.action || previous.item.label !== row.item.label || previous.value !== row.value || previous.destination !== row.destination)
+            return refuse("menu-evidence-changed");
+        delete state.last;
+        if (row.action === "back" && input.mode === "section")
+            return { status: "dispatched", action: "back" };
+        const node = row.node;
+        if (row.action !== "navigate" || !node || !visible(node))
+            return refuse("category-target-unavailable");
+        if (row.value === currentCategory)
+            return { status: "dispatched", action: "navigate", category: currentCategory, ...(row.destination ? { destination: row.destination } : {}) };
+        if (node instanceof HTMLAnchorElement) {
+            if (!row.destination || categoryDestination(node) !== row.destination)
+                return refuse("category-destination-changed");
+            location.assign(row.destination);
+            return { status: "dispatched", action: "navigate", category: row.value, destination: row.destination };
+        }
+        if (!localAction(node))
+            return refuse("category-target-unavailable");
+        node.click();
+        return { status: "dispatched", action: "navigate", category: row.value };
+    }
     if (!popup && headings.length !== 1)
         return waiting("section-heading-unverified");
     const heading = popup && drop ? drop.heading : headings[0];
@@ -656,7 +739,9 @@ function pageSettings(input) {
             const idx = categoryIndex(name);
             if (idx < 0)
                 continue;
-            rows.push({ node, action: "navigate", value: categories[idx][0], item: { id: `category:${idx}`, label: name, selected: idx === sectionIndex, disabled: disabled(node), kind: "submenu" } });
+            const anchor = node instanceof HTMLAnchorElement, destination = anchor ? categoryDestination(node) : null;
+            const safeNavigation = anchor ? Boolean(destination) : localAction(node);
+            rows.push({ node, action: "navigate", value: categories[idx][0], ...(destination ? { destination } : {}), item: { id: `category:${idx}`, label: name, selected: idx === sectionIndex, disabled: disabled(node) || !safeNavigation, kind: "submenu" } });
         }
     };
     if (popup && drop) {
@@ -868,8 +953,8 @@ function pageSettings(input) {
     }
     if (rows.length === 0 || rows.length > 100 || new Set(rows.map(r => r.item.id)).size !== rows.length)
         return refuse("rows-unverified");
-    const fingerprint = JSON.stringify([state.document, route, input.mode, category, Boolean(popup), partial, rows.map(r => [r.item, r.action, r.value])]);
-    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), partial, popupPage, popupDiagnostic, navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value })) };
+    const fingerprint = JSON.stringify([state.document, route, input.mode, category, Boolean(popup), partial, rows.map(r => [r.item, r.action, r.value, r.destination])]);
+    const view = { route, document: state.document, category, title, fingerprint, items: rows.map(r => r.item), popup: Boolean(popup), partial, popupPage, popupDiagnostic, navigation: rows.filter(r => r.action === "navigate" && r.value && !r.item.disabled).map(r => ({ id: r.item.id, label: r.item.label, category: r.value, ...(r.destination ? { destination: r.destination } : {}) })) };
     if (input.operation === "read") {
         state.last = { fingerprint, rows, mode: input.mode, route, category };
         return { status: "ready", view };
@@ -996,7 +1081,7 @@ function pageSettings(input) {
     // provider actions keep the original strict fingerprint and node checks.
     const previous = prior.rows.find(r => r.item.id === input.id);
     const readOnlyCategory = !popup && row.action === "navigate" && previous?.action === "navigate" &&
-        previous.item.label === row.item.label && previous.value === row.value && !previous.item.disabled;
+        previous.item.label === row.item.label && previous.value === row.value && previous.destination === row.destination && !previous.item.disabled;
     const localBack = input.mode === "section" && !popup && row.action === "back" && row.item.id === "back" && previous?.action === "back" && previous.item.id === "back" && previous.node === null && row.node === null;
     if (!readOnlyCategory && !localBack && (input.fingerprint !== fingerprint || rows.length !== prior.rows.length || rows.some((r, i) => r.action !== "navigate" && r.node !== prior.rows[i].node)))
         return refuse("menu-node-changed");
@@ -1021,7 +1106,15 @@ function pageSettings(input) {
         return refuse("control-unavailable");
     if (row.action === "navigate") {
         if (row.value === category)
-            return { status: "dispatched", action: "navigate", category };
+            return { status: "dispatched", action: "navigate", category, ...(row.destination ? { destination: row.destination } : {}) };
+        if (node instanceof HTMLAnchorElement) {
+            if (!row.destination || categoryDestination(node) !== row.destination)
+                return refuse("category-destination-changed");
+            location.assign(row.destination);
+            return { status: "dispatched", action: "navigate", category: row.value, destination: row.destination };
+        }
+        if (!localAction(node))
+            return refuse("category-target-unavailable");
         node.click();
         return { status: "dispatched", action: "navigate", category: row.value };
     }
@@ -1274,20 +1367,34 @@ export function createAssistantAccountSettings(contents) {
             const requestedCategory = !view.popup ? view.navigation.find(row => row.id === id) : undefined;
             if (requestedCategory) {
                 const fresh = await readUntil(mode, v => v.route === view.route && v.category === view.category && !v.popup &&
-                    v.navigation.some(row => row.id === requestedCategory.id && row.label === requestedCategory.label && row.category === requestedCategory.category), 1800);
-                if (!fresh)
-                    return refuse(`settings-navigation-preflight:${machineReason}`);
+                    v.navigation.some(row => row.id === requestedCategory.id && row.label === requestedCategory.label && row.category === requestedCategory.category && row.destination === requestedCategory.destination), 1800);
+                if (!fresh) {
+                    const reason = `settings-navigation-preflight:${machineReason}`;
+                    const source = await readUntil(mode, v => v.route === view.route && v.category === view.category && !v.popup, 700);
+                    return source ? present(source, mode, "refused", reason) : refuse(reason);
+                }
                 const dispatch = await call({ operation: "choose", mode, route: fresh.route, document: fresh.document, fingerprint: fresh.fingerprint, id: requestedCategory.id });
                 const dispatchReason = machineReason;
-                if (dispatch && dispatch.status !== "dispatched")
-                    return refuse(`settings-navigation-dispatch:${dispatchReason}`);
-                if (dispatch?.status === "dispatched" && (dispatch.action !== "navigate" || dispatch.category !== requestedCategory.category))
+                if (dispatch && dispatch.status !== "dispatched") {
+                    const reason = `settings-navigation-dispatch:${dispatchReason}`;
+                    const source = await readUntil(mode, v => v.route === view.route && v.category === view.category && !v.popup, 700);
+                    return source ? present(source, mode, "refused", reason) : refuse(reason);
+                }
+                if (dispatch?.status === "dispatched" && (dispatch.action !== "navigate" || dispatch.category !== requestedCategory.category || dispatch.destination !== requestedCategory.destination))
                     return uncertain("settings-navigation-receipt-mismatch");
                 // A full navigation can destroy the click's isolated context before
                 // its receipt returns. Never click again. A later exact destination
                 // observation is sufficient only for this non-mutating navigation.
-                const next = await readSettledSection(v => v.category === requestedCategory.category && !v.popup, 5000);
-                return next ? present(next, "section") : uncertain(`settings-navigation-unconfirmed:${dispatchReason}:${machineReason}`);
+                const next = await readSettledSection(v => v.category === requestedCategory.category && !v.popup &&
+                    (!requestedCategory.destination || v.route === requestedCategory.destination), 5000);
+                if (next)
+                    return present(next, "section");
+                const reason = `settings-navigation-unconfirmed:${dispatchReason}:${machineReason}`;
+                // A failed destination observation is not proof of closure or a
+                // second click. Keep only a newly observed exact source menu so the
+                // user can explicitly choose a different category without reopening.
+                const source = await readUntil(mode, v => v.route === view.route && v.category === view.category && !v.popup, 900);
+                return source ? present(source, mode, "uncertain", reason) : uncertain(reason);
             }
             const result = await call({ operation: "choose", mode, route: view.route, document: view.document, fingerprint: view.fingerprint, id: id });
             if (!result)

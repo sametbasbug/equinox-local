@@ -56,6 +56,7 @@ const TR_UI = Object.freeze({
     "Code block could not be verified.": "Kod bloğu doğrulanamadı.",
     "Manage verified settings for your connected account.": "Bağlı hesabındaki doğrulanmış ayarları yönet.",
     "Some settings in this section are not available in Assistant yet.": "Bu bölümdeki bazı ayarlar henüz Asistan’da kullanılamıyor.",
+    "Section contents unavailable": "Bölüm içeriği kullanılamıyor",
     "No supported controls in this section": "Bu bölümde desteklenen bir kontrol yok.",
     "This part of the message is not available in Assistant yet.": "Mesajın bu kısmı henüz Asistan’da kullanılamıyor.",
     "Menu diagnostic": "Menü tanısı",
