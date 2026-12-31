@@ -1,6 +1,31 @@
 import { randomUUID } from "node:crypto";
 const TRANSCRIPT_WORLD = 1017;
-const MAX_DRAFT = 32000;
+const MAX_DRAFT = 12000;
+const validText = (value) => typeof value === "string" && Boolean(value.trim()) && value.length <= MAX_DRAFT && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(value);
+// The preload must synchronously require real user activation for each
+// operation (especially submit-edit) before forwarding the shape to main.
+// The main handler additionally binds exact selection/route/epoch and the
+// shared mutation lane; shape validity alone grants no capability.
+export function parseAssistantTranscriptRequest(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+        return null;
+    const v = value;
+    const opaque = (x, max) => typeof x === "string" && x.length > 0 && x.length <= max && !/[\u0000-\u001f\u007f]/u.test(x);
+    if (!opaque(v.tabId, 256) || typeof v.route !== "string" || exactRoute(v.route) !== v.route)
+        return null;
+    if (v.operation === "menu") {
+        if (Object.keys(v).length !== (v.turnId === undefined ? 5 : 6) || !opaque(v.messageId, 211) || (v.role !== "user" && v.role !== "assistant") || !v.messageId.endsWith(":" + v.role) || v.turnId !== undefined && !opaque(v.turnId, 200))
+            return null;
+        return { tabId: v.tabId, route: v.route, operation: v.operation, messageId: v.messageId, role: v.role, ...(typeof v.turnId === "string" ? { turnId: v.turnId } : {}) };
+    }
+    if (!opaque(v.token, 256))
+        return null;
+    if (v.operation === "submit-edit" && Object.keys(v).length === 5 && validText(v.text))
+        return { tabId: v.tabId, route: v.route, operation: v.operation, token: v.token, text: v.text };
+    if (Object.keys(v).length === 4 && (v.operation === "begin-edit" || v.operation === "open-more" || v.operation === "cancel-edit" || v.operation === "close"))
+        return { tabId: v.tabId, route: v.route, operation: v.operation, token: v.token };
+    return null;
+}
 function exactRoute(value) {
     try {
         const u = new URL(value);
@@ -52,6 +77,41 @@ function transcriptOperation(input) {
     const id = input.target.messageId.slice(0, -(input.target.role.length + 1));
     if (!/^[A-Za-z0-9_:-]{1,200}$/u.test(id) || !input.target.messageId.endsWith(":" + input.target.role))
         return refuse("message-identity-invalid");
+    const world = globalThis;
+    const idValid = (value) => Boolean(value && /^[A-Za-z0-9_:-]{1,200}$/u.test(value));
+    const promptUnits = () => {
+        const found = bounded(transcript, '[data-chatgpt-search-unit-key][data-chatgpt-search-message-ids][data-accepted-prompt-id]', 128);
+        if (!found)
+            return null;
+        const pairs = found.map(node => ({ node, id: node.getAttribute("data-chatgpt-search-message-ids"), accepted: node.getAttribute("data-accepted-prompt-id") }));
+        if (pairs.some(pair => !idValid(pair.id) || pair.accepted !== pair.id) || new Set(pairs.map(pair => pair.id)).size !== pairs.length)
+            return null;
+        return pairs;
+    };
+    const forbidden = '[data-testid*="attachment"],[class*="resource-card"],[data-system-hint-type],[data-prompt-link-href],[data-mcp-app-portal-target],img,audio,video,iframe,canvas,object,embed,input,select,textarea,[contenteditable="false"]';
+    const plainBubble = (unit) => {
+        const nodes = bounded(unit, '.bg-user-message.text-user-message,[data-user-message-bubble]', 8)?.filter(visible);
+        if (!nodes || nodes.length !== 1 || nodes[0].querySelector(forbidden + ',button,[role="button"],a[href]'))
+            return null;
+        return nodes[0].innerText.replace(/\r\n?/gu, "\n");
+    };
+    if (input.operation === "verify-edit") {
+        const prior = world.__equinoxTranscriptActionState;
+        if (!prior || prior.owner !== input.owner || prior.token !== input.token || prior.phase !== "edit-submitted" || prior.transcript !== transcript || JSON.stringify(prior.target) !== JSON.stringify(input.target) || prior.expected !== input.text || prior.index === undefined || !prior.prefix)
+            return refuse("edit-proof-owner-changed");
+        if (prior.editor?.isConnected && visible(prior.editor))
+            return waiting("edit-still-open");
+        const pairs = promptUnits();
+        if (!pairs || pairs.length <= prior.index)
+            return waiting("edit-new-prompt-unavailable");
+        if (prior.prefix.some((previous, i) => pairs[i]?.id !== previous))
+            return refuse("edit-prefix-changed");
+        const delivered = pairs[prior.index];
+        if (delivered.id === id || pairs.some(pair => pair.id === id) || plainBubble(delivered.node) !== prior.expected || !delivered.node.closest('[data-turn-key]') || delivered.node.querySelector('div[contenteditable="true"][data-composer-markdown]'))
+            return waiting("edit-delivery-unconfirmed");
+        delete world.__equinoxTranscriptActionState;
+        return { status: "ready", deliveredMessageId: delivered.id + ":user" };
+    }
     let root = null;
     if (input.target.role === "user") {
         const units = bounded(transcript, '[data-chatgpt-search-unit-key][data-chatgpt-search-message-ids][data-accepted-prompt-id]', 128);
@@ -84,8 +144,52 @@ function transcriptOperation(input) {
     }
     if (!root || !root.isConnected || root.closest('[hidden],[inert],[aria-hidden="true"]'))
         return refuse("transcript-target-unavailable");
-    const world = globalThis;
     const popups = () => bounded(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]', 32)?.filter(visible) ?? null;
+    const noPending = (edit) => {
+        const popup = popups();
+        if (!popup || popup.length)
+            return false;
+        const forms = bounded(document, 'form[data-chatgpt-composer]', 8)?.filter(visible);
+        if (forms?.length !== 1 || forms[0].hasAttribute("data-logged-out"))
+            return false;
+        const main = forms[0];
+        const mainEditor = bounded(main, '#prompt-textarea[contenteditable="true"],[data-composer-markdown][contenteditable="true"][role="textbox"],.ProseMirror[contenteditable="true"][role="textbox"]', 8)?.filter(visible);
+        if (mainEditor?.length !== 1 || mainEditor[0] === edit || (mainEditor[0].innerText || "").replace(/[\s\u200b]/gu, "") || mainEditor[0].querySelector(forbidden))
+            return false;
+        if (main.querySelector('[data-testid*="attachment"],[class*="resource-card"],[data-system-hint-type],[data-prompt-link-href],[aria-busy="true"],[data-testid="stop-button"]'))
+            return false;
+        const inputs = bounded(document, 'input[type="file"]', 32);
+        if (!inputs || inputs.some(n => n instanceof HTMLInputElement && Boolean(n.files?.length)))
+            return false;
+        const active = bounded(main, 'button,[role="button"],[role="switch"]', 128);
+        if (!active || active.some(n => visible(n) && (/^(?:Remove|Turn off|Disable|Kaldır|Devre dışı bırak)\s+|(?:\s+kaldır|\s+devre dışı bırak)$/iu.test(label(n)) || ["aria-pressed", "aria-checked", "aria-selected"].some(a => n.getAttribute(a) === "true") && /^(?:web search|search the web|search|web.de ara|web araması|deep research|derin araştırma|create image|create an image|görsel oluştur|study and learn|çalış ve öğren)$/iu.test(label(n)))))
+            return false;
+        const pending = bounded(document, 'button,[role="button"]', 600);
+        if (!pending || pending.some(n => visible(n) && (/^(?:Stop|Durdur|Stop generating|Stop streaming|Stop response|Yanıtı durdur|Oluşturmayı durdur|Approve|Approve action|Allow|Allow once|Always allow|Deny|Reject|Confirm|Authorize|Onayla|Onayla ve devam et|İzin ver|Bir kez izin ver|Her zaman izin ver|Reddet|Yetkilendir|Proceed|Devam et|Doğrula)$/iu.test(label(n)))))
+            return false;
+        const formsOrApproval = bounded(transcript, 'iframe,input:not([type="hidden"]),select,textarea,[data-testid*="approval"],[role="alertdialog"],[role="dialog"]', 128);
+        if (!formsOrApproval || formsOrApproval.some(visible))
+            return false;
+        const edits = bounded(transcript, '[contenteditable="true"]', 16);
+        return !!edits && edits.filter(visible).every(n => n === edit);
+    };
+    const noFormOverrides = (node) => !["form", "formaction", "formtarget", "formmethod", "formenctype", "formnovalidate", "target"].some(attr => node.hasAttribute(attr)) && !node.closest('a,area,[href],[role="link"]');
+    const safeEditor = (editor, cancel, submit) => {
+        if (!root || editor.closest('[data-accepted-prompt-id]') !== root || cancel.closest('[data-accepted-prompt-id]') !== root || submit.closest('[data-accepted-prompt-id]') !== root ||
+            !visible(editor) || !visible(cancel) || !visible(submit) || cancel.type !== "button" || submit.type !== "submit" || !equal(cancel, ["İptal et", "Cancel"]) || !equal(submit, ["Gönder", "Send", "Send message"]) ||
+            !enabled(cancel) || !noFormOverrides(cancel) || !noFormOverrides(submit) || cancel.querySelector('a,area,[href],button,input,select,textarea,form,[contenteditable="true"],[role="button"]') || submit.querySelector('a,area,[href],button,input,select,textarea,form,[contenteditable="true"],[role="button"]') || editor.querySelector(forbidden + ',a[href],button,[role="button"]') || root.querySelector('[data-testid*="attachment"],[class*="resource-card"],[data-system-hint-type],[data-prompt-link-href]'))
+            return false;
+        const form = submit.form;
+        if (cancel.form !== form || editor.closest("form") !== form)
+            return false;
+        if (form) {
+            if (!root.contains(form) || !form.contains(editor) || !form.contains(submit) || !form.contains(cancel) || form.matches('[data-chatgpt-composer]') || form.action !== route || !["", "_self"].includes((form.getAttribute("target") ?? "").toLowerCase()) || !["", "post"].includes((form.getAttribute("method") ?? "").toLowerCase()) || form.querySelector('[name="action"],[name="target"]'))
+                return false;
+        }
+        if (!["", "_self"].includes((document.querySelector('base[target]')?.getAttribute("target") ?? "").toLowerCase()))
+            return false;
+        return noPending(editor);
+    };
     const controls = () => {
         const buttons = bounded(root, 'button', 128);
         if (!buttons)
@@ -159,10 +263,21 @@ function transcriptOperation(input) {
         if (old.length !== 1 || fresh?.length !== 1 || old[0].button !== fresh[0].button || old[0].item.label !== fresh[0].item.label)
             return refuse("message-control-changed");
         const button = old[0].button;
-        state.phase = kind === "edit" ? "editing" : "more";
         if (kind === "more")
             state.more = button;
-        // No submissions: Edit opens its own local draft; More opens a menu.
+        else {
+            if (!noPending())
+                return refuse("edit-provider-busy");
+            const pairs = promptUnits(), position = pairs?.findIndex(pair => pair.node === root) ?? -1;
+            const original = plainBubble(root);
+            if (pairs && position >= 0 && original !== null && original.length <= 12000) {
+                state.original = original;
+                state.prefix = pairs.slice(0, position).map(pair => pair.id);
+                state.index = position;
+            }
+        }
+        state.phase = kind === "edit" ? "editing" : "more";
+        // Edit opens its own local draft; More opens a menu.
         button.click();
         return { status: "dispatched" };
     };
@@ -187,16 +302,52 @@ function transcriptOperation(input) {
         if (state.editor && state.editor !== field)
             return refuse("edit-owner-changed");
         const draft = field.innerText.replace(/\r\n?/gu, "\n");
-        if (draft.length > 32000)
+        if (draft.length > 12000)
             return refuse("edit-draft-bounded");
         state.editor = field;
         state.cancel = cancels[0];
         state.submit = submits[0];
-        return { status: "ready", text: draft };
+        return { status: "ready", text: draft, canSubmit: state.original === draft && state.index !== undefined && safeEditor(field, state.cancel, state.submit) };
+    }
+    if (input.operation === "insert-edit" || input.operation === "submit-edit") {
+        const editor = state.editor, cancel = state.cancel, submit = state.submit, text = input.text;
+        if (!editor || !cancel || !submit || typeof text !== "string" || !text.trim() || text.length > 12000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\r]/u.test(text) || !state.original || text === state.original || state.index === undefined || !safeEditor(editor, cancel, submit))
+            return refuse("edit-submission-unavailable");
+        const exactText = () => editor.innerText.replace(/\r\n?/gu, "\n");
+        if (input.operation === "insert-edit") {
+            if (state.phase !== "editing" || exactText() !== state.original)
+                return refuse("edit-draft-changed");
+            editor.focus();
+            const selection = document.getSelection();
+            if (document.activeElement !== editor || !selection || !safeEditor(editor, cancel, submit) || exactText() !== state.original)
+                return refuse("edit-focus-changed");
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const selected = selection.rangeCount === 1 ? selection.getRangeAt(0) : null;
+            if (!selected || selected.startContainer !== range.startContainer || selected.endContainer !== range.endContainer || selected.startOffset !== range.startOffset || selected.endOffset !== range.endOffset || !safeEditor(editor, cancel, submit) || exactText() !== state.original || Date.now() >= input.expires)
+                return refuse("edit-range-changed");
+            state.phase = "edit-inserted";
+            state.expected = text;
+            try {
+                if (!document.execCommand("insertText", false, text) || exactText() !== text)
+                    return { status: "dispatched", reason: "edit-insertion-unconfirmed" };
+            }
+            catch {
+                return { status: "dispatched", reason: "edit-insertion-unconfirmed" };
+            }
+            return { status: "dispatched" };
+        }
+        if (state.phase !== "edit-inserted" || state.expected !== text || exactText() !== text || document.activeElement !== editor || !enabled(submit) || Date.now() >= input.expires)
+            return refuse("edit-submission-not-ready");
+        state.phase = "edit-submitted";
+        submit.click(); // one dispatch; never replay
+        return { status: "dispatched" };
     }
     if (input.operation === "cancel") {
         const { editor, cancel, submit } = state;
-        if (state.phase !== "editing" || !editor || !cancel || !submit || !root.contains(editor) || !root.contains(cancel) || !root.contains(submit) || editor.closest('[data-accepted-prompt-id]') !== root || cancel.closest('[data-accepted-prompt-id]') !== root || submit.closest('[data-accepted-prompt-id]') !== root || !visible(editor) || !visible(cancel) || !visible(submit) || !enabled(cancel) || cancel.type !== "button" || !equal(cancel, ["İptal et", "Cancel"]) || !equal(submit, ["Gönder", "Send", "Send message"]) || submit.type !== "submit")
+        if ((state.phase !== "editing" && state.phase !== "edit-inserted") || !editor || !cancel || !submit || !root.contains(editor) || !root.contains(cancel) || !root.contains(submit) || editor.closest('[data-accepted-prompt-id]') !== root || cancel.closest('[data-accepted-prompt-id]') !== root || submit.closest('[data-accepted-prompt-id]') !== root || !visible(editor) || !visible(cancel) || !visible(submit) || !enabled(cancel) || cancel.type !== "button" || !equal(cancel, ["İptal et", "Cancel"]) || !equal(submit, ["Gönder", "Send", "Send message"]) || submit.type !== "submit")
             return refuse("edit-cancel-unverified");
         state.phase = "cancelled";
         cancel.click();
@@ -299,12 +450,12 @@ export function createAssistantTranscriptActions(contents) {
             busy = false;
         }
     };
-    const poll = async (session, operation, generation) => {
-        const expires = Date.now() + 2000;
+    const poll = async (session, operation, generation, text, stillSelected = () => true, timeout = 2000) => {
+        const expires = Date.now() + timeout;
         do {
-            if (epoch !== generation || current !== session)
+            if (epoch !== generation || current !== session || !stillSelected())
                 return null;
-            const result = await evaluate({ owner, token: session.token, target: session.target, operation, expires });
+            const result = await evaluate({ owner, token: session.token, target: session.target, operation, expires, ...(text !== undefined ? { text } : {}) });
             if (!result || result.status !== "waiting")
                 return result;
             await new Promise(resolve => setTimeout(resolve, 75));
@@ -346,7 +497,38 @@ export function createAssistantTranscriptActions(contents) {
             return { outcome: "confirmed", menu: { token, title: "Other actions", items: proof.items ?? [] } };
         if (typeof proof.text !== "string")
             return uncertain("edit-draft-unverified");
-        return { outcome: "confirmed", editor: { token, text: proof.text, maxLength: MAX_DRAFT } };
+        return { outcome: "confirmed", editor: { token, text: proof.text, maxLength: MAX_DRAFT, canSubmit: proof.canSubmit === true } };
+    });
+    const submitEdit = async (token, text, stillSelected = () => true) => run(async () => {
+        const session = current, generation = epoch;
+        if (!session || token !== session.token || session.phase !== "editing" || !validText(text) || !stillSelected())
+            return refuse("edit-token-invalid");
+        const same = () => epoch === generation && current === session && stillSelected() && valid(session.target);
+        const inserted = await evaluate({ owner, token, target: session.target, operation: "insert-edit", text, expires: Date.now() + 2000 });
+        if (!same() || !inserted) {
+            session.phase = "edit-submitted";
+            return uncertain("edit-insertion-delivery-unknown");
+        }
+        if (inserted.status === "refused")
+            return refuse(inserted.reason ?? "edit-insertion-refused");
+        if (inserted.status !== "dispatched" || inserted.reason) {
+            session.phase = "edit-submitted";
+            return uncertain(inserted.reason ?? "edit-insertion-unverified");
+        }
+        // Explicitly admitted human operation, only one click in the same target.
+        // Retire submit admission before dispatch, even if IPC reply is lost.
+        session.phase = "edit-submitted";
+        if (!same())
+            return uncertain("edit-selection-changed");
+        const submitted = await evaluate({ owner, token, target: session.target, operation: "submit-edit", text, expires: Date.now() + 2000 });
+        if (!same() || submitted?.status !== "dispatched")
+            return uncertain(submitted?.reason ?? "edit-delivery-unknown");
+        const proof = await poll(session, "verify-edit", generation, text, stillSelected, 8000);
+        if (proof?.status !== "ready" || !proof.deliveredMessageId)
+            return uncertain(proof?.reason ?? "edit-delivery-unverified");
+        if (current === session)
+            current = null;
+        return { outcome: "confirmed", deliveredMessageId: proof.deliveredMessageId };
     });
     const finish = async (token, edit) => run(async () => {
         const session = current, generation = epoch;
@@ -368,5 +550,5 @@ export function createAssistantTranscriptActions(contents) {
             current = null;
         return { outcome: "confirmed" };
     });
-    return { menu, openMore: (token) => open(token, "more"), beginEdit: (token) => open(token, "editing"), cancelEdit: (token) => finish(token, true), close: (token) => finish(token, false), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", navigation); contents.removeListener("render-process-gone", invalidate); } };
+    return { menu, openMore: (token) => open(token, "more"), beginEdit: (token) => open(token, "editing"), cancelEdit: (token) => finish(token, true), submitEdit, close: (token) => finish(token, false), dispose() { disposed = true; invalidate(); contents.removeListener("did-start-navigation", navigation); contents.removeListener("render-process-gone", invalidate); } };
 }
