@@ -4023,6 +4023,14 @@ function renderTemporaryComposer(ephemeral, snapshot) {
     input.readOnly = !state?.verified || state.uncertain === true || !!assistantNativeAction || state.working || !state.canSend || temporaryPending.has(assistantSelectedTab);
     send.disabled = input.readOnly || !state?.token || !input.value.trim();
     note.textContent = localizeUiText(state?.uncertain || temporaryPending.has(assistantSelectedTab) && !assistantNativeAction ? "Temporary send could not be verified. No message will be repeated. Close this tab to leave." : state?.working ? "Agent is responding…" : state?.verified ? (state.canSend ? "Temporary chat message" : "Temporary message controls unavailable.") : "Temporary chat could not be verified.");
+    const diagnostic = state?.diagnostic;
+    if (typeof diagnostic === "string" && diagnostic.length <= 120 && /^(?:open=(?:route|header|toggle|composer|heading|notice|retention|blank|dispatched|admission|receipt|selection)(?: blank=(?:route|header|toggle|composer|heading|notice|retention|blank|dispatched|admission|receipt|selection))? )?snapshot=(?:route|main|gate|home-marker|thread-marker|messages|composer|submit-state|grant|transition|noncanonical|receipt|unavailable)$/u.test(diagnostic)) {
+        note.dataset.temporaryDiagnostic = diagnostic;
+        if (state && !state.verified && !state.working)
+            note.textContent += " (" + diagnostic + ")";
+    }
+    else
+        delete note.dataset.temporaryDiagnostic;
 }
 async function sendTemporaryComposer() {
     const bridge = window.equinoxShell, current = assistantPresentationSnapshot, input = $("assistant-native-temporary-input"), state = current?.snapshot.temporary;

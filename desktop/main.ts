@@ -84,7 +84,7 @@ type AssistantSidebarProjectReview={id:string;title:string;route:string;operatio
 type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
 type AssistantTranscriptSession=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"editing"|"uncertain"};
 type AssistantTranscriptTerminal={token:string;route:string;receipt:AssistantTranscriptReceipt};
-type AssistantTab={modeEvidence?:ConversationModeEvidence;historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;saved?:SavedAssistantTab;
+type AssistantTab={modeEvidence?:ConversationModeEvidence;historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporaryOpenDiagnostic?:string;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;saved?:SavedAssistantTab;
   readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;sidebarProjectReview?:AssistantSidebarProjectReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>;projectSources?:ReturnType<typeof createAssistantProjectSources>;transcriptActions?:ReturnType<typeof createAssistantTranscriptActions>;transcriptSession?:AssistantTranscriptSession;transcriptTerminal?:AssistantTranscriptTerminal;transcriptCopyDigest?:string};
 let embeddedChat: AssistantView | null = null;
 const assistantTabs=new Map<string,AssistantTab>();
@@ -1231,6 +1231,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
     const same=()=>assistantProjectionActive&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&assistantTabs.get(id)===tab&&embeddedChat===view;
     tab.temporarySession??=createAssistantTemporaryConversation(view.contents);
     const temporary=await tab.temporarySession.snapshot(same);
+    if(!temporary.verified||!temporary.canSend)temporary.diagnostic=(tab.temporaryOpenDiagnostic?tab.temporaryOpenDiagnostic+" ":"")+"snapshot="+(temporary.diagnostic??"unavailable");
     if(!same())return null;
     return {tabId:id,snapshot:{...presentationUnavailable("provider",temporary.verified?"temporary-verified":"temporary-unverified"),title:"Temporary chat",ephemeral: true,temporaryVerified:temporary.verified,temporary}};
   }
@@ -1508,11 +1509,11 @@ ipcMain.handle("equinox-shell:assistant-temporary-open",async(event,value:unknow
     // Sticky for the lifetime of this view, even if the provider unexpectedly
     // loses its privacy marker. No normal snapshot or restore after this point.
     latchAssistantTemporary(tab);
-    const dispatched=await temporaryProbe(view.contents,"open",owner);
+    const dispatched=await temporaryProbe(view.contents,"open",owner,stage=>{tab.temporaryOpenDiagnostic="open="+stage;});
     if(!dispatched)return{outcome:"uncertain"};
     const deadline=Date.now()+3500;
     while(owner()&&Date.now()<deadline){
-      if(exactTemporaryHome(view.contents.getURL())&&await temporaryProbe(view.contents,"blank",owner))return{outcome:"confirmed"};
+      if(exactTemporaryHome(view.contents.getURL())&&await temporaryProbe(view.contents,"blank",owner,stage=>{tab.temporaryOpenDiagnostic="open=dispatched blank="+stage;}))return{outcome:"confirmed"};
       await new Promise(resolve=>setTimeout(resolve,100));
     }
     return{outcome:"uncertain"};
