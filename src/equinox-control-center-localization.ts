@@ -305,6 +305,7 @@ const TR_UI = Object.freeze({
   "Schedule": "Zamanlama",
   "Verified image titles only. Thumbnails, generation, viewing and downloads are unavailable here.": "Yalnızca doğrulanmış görsel başlıkları. Küçük önizleme, oluşturma, görüntüleme ve indirme burada kullanılamaz.",
   "Recommended Space items only. Documents cannot be opened or modified here.": "Yalnızca önerilen Space kayıtları. Belgeler burada açılamaz veya değiştirilemez.",
+  "Selected Space items only. Documents cannot be opened or modified here.": "Yalnızca seçili Space görünümündeki kayıtlar gösterilir. Belgeler burada açılamaz veya düzenlenemez.",
   "Reading provider catalogue…": "Sağlayıcı listesi okunuyor…",
   "The provider catalogue could not be verified. No changes were made.": "Sağlayıcı listesi doğrulanamadı. Değişiklik yapılmadı.",
   "Only verified visible entries are shown. Changes are unavailable in Assistant.": "Yalnızca doğrulanan görünür kayıtlar gösterilir. Assistant’ta düzenleme yapılamaz.",
