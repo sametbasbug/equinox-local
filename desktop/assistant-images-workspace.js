@@ -122,6 +122,22 @@ function pageImagesWorkspace(open, expiresAt, explicitClip, ax) {
     const tabs = [...tablist.querySelectorAll('[role="tab"]')];
     if (tabs.length !== 2 || tabs.some(t => !(t instanceof HTMLButtonElement) || t.type !== "button" || t.form || t.disabled || t.getAttribute("aria-disabled") === "true" || !shown(t) || t.closest('[role="tablist"]') !== tablist || t.querySelector('a,button,input,select,textarea,[role="button"],[href],[contenteditable],[tabindex]') || t.getAttribute('aria-labelledby')))
         return refuse("images-workspace-tab-proof-" + [Math.min(999, tabs.length), Math.min(999, tabs.filter(shown).length)].join("-"));
+    const panelNodes = [...main.querySelectorAll('[role="tabpanel"]')].filter(shown), panel = panelNodes[0];
+    const owns = (tab) => panelNodes.length === 1 && panel && !tablist.contains(panel) && tab.id && document.querySelectorAll('[id]').length <= 5000 && [...document.querySelectorAll('[id]')].filter(e => e.id === tab.id).length === 1 && panel.getAttribute('aria-labelledby') === tab.id && tab.getAttribute('aria-controls') === panel.id && panel.id && [...document.querySelectorAll('[id]')].filter(e => e.id === panel.id).length === 1;
+    // Unknown names are never action choices. Diagnostic labels require the
+    // same physical positive AX tab objects and visible literal text, an exact
+    // selected reciprocal panel, no contradictory names, and a short
+    // letters-only public navigation shape. No IDs or gallery titles are read.
+    if (ax?.diagnostic) {
+        const selectedTabs = tabs.filter(t => t.getAttribute("aria-selected") === "true");
+        if (tabs.some((t, i) => t !== ax.tabs[i] || !["true", "false"].includes(t.getAttribute("aria-selected") ?? "") || ax.selected[i] !== null && String(ax.selected[i]) !== t.getAttribute("aria-selected")) || selectedTabs.length !== 1 || !owns(selectedTabs[0]))
+            return wait(ax.diagnostic + "-owner");
+        const labels = tabs.map((t, i) => {
+            const visible = painted(t, 40), name = ax.names[i] ?? "", aria = t.getAttribute("aria-label"), title = t.getAttribute("title");
+            return visible === name && /^[\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,4}$/u.test(name) && (!aria || clean(aria, 40) === name) && (!title || clean(title, 40) === name) ? name : "";
+        });
+        return { status: "waiting", reason: ax.diagnostic, ...(labels.every(Boolean) && new Set(labels).size === 2 ? { observedTabLabels: labels } : {}) };
+    }
     const exactTab = (t, names) => { const name = painted(t, 60), aria = t.getAttribute("aria-label"), title = t.getAttribute("title"); return names.includes(name) && (!aria || clean(aria, 60) === name) && (!title || clean(title, 60) === name); };
     // Independent bilingual labels, not guessed locale from the heading or
     // an unrelated tablist aria-label. Physical reciprocal panel proof
@@ -132,8 +148,6 @@ function pageImagesWorkspace(open, expiresAt, explicitClip, ax) {
         return refuse("images-workspace-ax-stale");
     if (explores.length !== 1 || personal.length !== 1 || !explore || !yours || explore === yours)
         return wait("images-workspace-tab-label-" + [explores.length, personal.length].join("-"));
-    const panelNodes = [...main.querySelectorAll('[role="tabpanel"]')].filter(shown), panel = panelNodes[0];
-    const owns = (tab) => panelNodes.length === 1 && panel && !tablist.contains(panel) && tab.id && document.querySelectorAll('[id]').length <= 5000 && [...document.querySelectorAll('[id]')].filter(e => e.id === tab.id).length === 1 && panel.getAttribute('aria-labelledby') === tab.id && tab.getAttribute('aria-controls') === panel.id && panel.id && [...document.querySelectorAll('[id]')].filter(e => e.id === panel.id).length === 1;
     if (explore.getAttribute('aria-selected') === 'true' && yours.getAttribute('aria-selected') === 'false') {
         if (!owns(explore))
             return wait("images-workspace-explore-owner");
@@ -208,10 +222,16 @@ async function readImagesAxTabs(contents, current, open, expiresAt) {
         const r = await bounded("DOM.querySelectorAll", { nodeId: parent, selector });
         return r.nodeIds?.length === count && r.nodeIds.every(nodeId) ? r.nodeIds : [];
     };
-    async function exactAx(id, role) {
+    // Bitmask: missing/multiple=1, ignored=2, backend=4, role=8,
+    // missing/unsafe name=16, non-allowlisted name=32, selected count=64,
+    // selected value type=128, disabled count/value=256/512.
+    async function inspectAx(id, role) {
         const result = await bounded("Accessibility.getPartialAXTree", { nodeId: id, fetchRelatives: false });
         const n = result.nodes?.length === 1 ? result.nodes[0] : undefined;
-        return n && n.ignored === false && nodeId(n.backendDOMNodeId) && n.role?.value === role ? n : null;
+        if (!n)
+            return { code: 1 };
+        const code = (n.ignored === false ? 0 : 2) | (nodeId(n.backendDOMNodeId) ? 0 : 4) | (n.role?.value === role ? 0 : 8);
+        return { node: n, code };
     }
     try {
         contents.debugger.attach("1.3");
@@ -228,21 +248,31 @@ async function readImagesAxTabs(contents, current, open, expiresAt) {
         const tabs = await query(group[0], '[role="tab"]', 2);
         if (tabs.length !== 2)
             return failed("count");
-        const groupAx = await exactAx(group[0], "tablist");
-        if (!groupAx)
-            return failed("group-role");
-        const names = [], selected = [], backend = [groupAx.backendDOMNodeId];
+        const groupProof = await inspectAx(group[0], "tablist"), groupAx = groupProof.node;
+        if (groupProof.code || !groupAx)
+            return failed("group-role-" + groupProof.code);
+        const names = [], selected = [], backend = [groupAx.backendDOMNodeId], codes = [];
+        let physical = true;
         for (const id of tabs) {
-            const ax = await exactAx(id, "tab"), name = ax?.name?.value;
+            const proof = await inspectAx(id, "tab"), ax = proof.node, name = ax?.name?.value;
             const state = ax?.properties?.filter(p => p.name === "selected") ?? [], disabled = ax?.properties?.filter(p => p.name === "disabled") ?? [];
-            if (!ax || typeof name !== "string" || !["Explore", "Keşfet", "Your images", "Görsellerin"].includes(name) || state.length !== 1 || typeof state[0]?.value?.value !== "boolean" || disabled.length > 1 || disabled.some(p => p.value?.value !== false))
-                return failed("tab-role");
-            names.push(name);
-            selected.push(state[0].value.value);
+            const safeName = typeof name === "string" && name.length <= 40 && /^[\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,4}$/u.test(name) ? name : "";
+            const selectedValue = state.length === 1 && typeof state[0]?.value?.value === "boolean" ? state[0].value.value : null;
+            const code = proof.code | (!safeName ? 16 : !["Explore", "Keşfet", "Your images", "Görsellerin"].includes(safeName) ? 32 : 0) | (state.length !== 1 ? 64 : 0) | (state.length === 1 && selectedValue === null ? 128 : 0) | (disabled.length > 1 ? 256 : 0) | (disabled.some(p => p.value?.value !== false) ? 512 : 0);
+            codes.push(code);
+            if (proof.code || !ax) {
+                physical = false;
+                continue;
+            }
+            names.push(safeName);
+            selected.push(selectedValue);
             backend.push(ax.backendDOMNodeId);
         }
-        if (new Set(backend).size !== 3 || selected.filter(Boolean).length !== 1 || names.filter(n => ["Explore", "Keşfet"].includes(n)).length !== 1 || names.filter(n => ["Your images", "Görsellerin"].includes(n)).length !== 1)
-            return failed("tab-pair");
+        const diagnostic = codes.some(Boolean) ? "images-workspace-ax-tab-role-" + codes.join("-") : "";
+        if (!physical || new Set(backend).size !== 3)
+            return failed("tab-role-" + codes.join("-"));
+        const pair = selected.filter(Boolean).length === 1 && names.filter(n => ["Explore", "Keşfet"].includes(n)).length === 1 && names.filter(n => ["Your images", "Görsellerin"].includes(n)).length === 1;
+        const diagnosticReason = diagnostic || (!pair ? "images-workspace-ax-tab-pair" : "");
         const tree = await bounded("Page.getFrameTree");
         const frame = tree.frameTree?.frame;
         if (!frame?.id || frame.url !== imagesWorkspaceUrl)
@@ -264,8 +294,13 @@ async function readImagesAxTabs(contents, current, open, expiresAt) {
         }
         if (!mainObject || objects.some(o => !o) || !alive())
             return failed("nodes");
-        const result = await bounded("Runtime.callFunctionOn", { objectId: mainObject, functionDeclaration: `function(group,a,b){return (${pageImagesWorkspace.toString()})(${open},${expiresAt},${applyWorkspaceExplicitClip.toString()},{main:this,group,tabs:[a,b],names:${JSON.stringify(names)},selected:${JSON.stringify(selected)}})}`, arguments: objects.map(objectId => ({ objectId })), returnByValue: true });
-        return !result.exceptionDetails && result.result?.value ? result.result.value : failed("receipt");
+        const result = await bounded("Runtime.callFunctionOn", { objectId: mainObject, functionDeclaration: `function(group,a,b){return (${pageImagesWorkspace.toString()})(${open && !diagnosticReason},${expiresAt},${applyWorkspaceExplicitClip.toString()},{main:this,group,tabs:[a,b],names:${JSON.stringify(names)},selected:${JSON.stringify(selected)},diagnostic:${JSON.stringify(diagnosticReason)}})}`, arguments: objects.map(objectId => ({ objectId })), returnByValue: true });
+        if (result.exceptionDetails || !result.result?.value)
+            return failed("receipt");
+        const value = result.result.value;
+        if (diagnosticReason && value.status !== "ready" && !value.reason.startsWith(diagnosticReason))
+            return { status: "waiting", reason: diagnosticReason + "-dom" };
+        return value;
     }
     catch {
         return { status: "refused", reason: "images-workspace-ax-uncertain" };
@@ -283,6 +318,7 @@ async function readImagesAxTabs(contents, current, open, expiresAt) {
 export async function readImagesWorkspace(contents, stillSelected) {
     const deadline = Date.now() + 6000;
     let dispatched = false, previous = "", stable = 0, lastReason = "images-workspace-loading";
+    let observedTabLabels;
     const current = () => !contents.isDestroyed() && stillSelected() && isImagesWorkspaceRoute(contents.getURL()) && Date.now() < deadline;
     while (current()) {
         if (contents.isLoadingMainFrame()) {
@@ -307,19 +343,21 @@ export async function readImagesWorkspace(contents, stillSelected) {
             // A timed-out isolated execution may already have clicked the tab;
             // no automatic replay of that read-only navigation is permitted.
             if (!result) {
+                observedTabLabels = undefined;
                 dispatched = true;
                 lastReason = "images-workspace-receipt";
                 stable = 0;
                 previous = "";
             }
             else if (result.status === "opened") {
+                observedTabLabels = undefined;
                 dispatched = true;
                 lastReason = result.reason;
                 stable = 0;
                 previous = "";
             }
             else if (result.status === "refused")
-                return { outcome: "refused", reason: result.reason };
+                return { outcome: "refused", reason: result.reason, ...(result.observedTabLabels ? { observedTabLabels: result.observedTabLabels } : {}) };
             else if (result.status === "ready" && Date.now() < deadline) {
                 const fingerprint = JSON.stringify(result.items);
                 stable = previous === fingerprint ? stable + 1 : 1;
@@ -330,11 +368,14 @@ export async function readImagesWorkspace(contents, stillSelected) {
             else {
                 stable = 0;
                 previous = "";
-                if (result.status === "waiting")
+                if (result.status === "waiting") {
                     lastReason = result.reason;
+                    observedTabLabels = result.observedTabLabels;
+                }
             }
         }
         catch {
+            observedTabLabels = undefined;
             dispatched = true;
             lastReason = "images-workspace-isolated-context";
             stable = 0;
@@ -346,5 +387,5 @@ export async function readImagesWorkspace(contents, stillSelected) {
         }
         await new Promise(r => setTimeout(r, 150));
     }
-    return { outcome: "uncertain", reason: lastReason };
+    return { outcome: "uncertain", reason: lastReason, ...(observedTabLabels ? { observedTabLabels } : {}) };
 }
