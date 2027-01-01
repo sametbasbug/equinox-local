@@ -1596,16 +1596,13 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more",async(event,value:unk
     // not quarantine the conversation itself: the next fresh snapshot
     // can truthfully project newly loaded rows, but no scroll is replayed.
     if(typeof projectId==="string"){clearAssistantHistoryCatalogue();return view.assistantProvider.sidebarLoadMore(route,token,compatible,projectId).catch(():AssistantProviderReceipt=>({outcome:"uncertain",reason:"sidebar-history-unconfirmed"}));}
-    let primary:AssistantProviderReceipt={outcome:"refused",reason:"sidebar-history-render-unavailable"};
-    const historyFallback=(stage:string):AssistantProviderReceipt=>({...primary,diagnostic:(primary.diagnostic?primary.diagnostic+" ":"")+"fallback="+stage});
-    if(!existing){
-      primary=await view.assistantProvider.sidebarLoadMore(route,token,compatible).catch(():AssistantProviderReceipt=>({outcome:"uncertain",reason:"sidebar-history-unconfirmed"}));
-      if(primary.outcome==="confirmed")return primary;
-      if(!compatible())return historyFallback("primary-selection");
-      if(primary.outcome!=="refused"||primary.reason!=="sidebar-history-render-unavailable")return historyFallback(primary.outcome==="uncertain"?"primary-uncertain":"primary-not-render");
-    }
-    // Re-observe primary after its read-only attempt. Do not cross an auth,
-    // approval, draft or account/history change even in the same partition.
+    const historyFallback=(stage:string):AssistantProviderReceipt=>({outcome:"refused",reason:"sidebar-history-render-unavailable",diagnostic:"fallback="+stage});
+    // The native provider is explicitly detached (no presented bounds).
+    // It can change scrollTop without delivering render frames or an actual
+    // intersection. Use the compositor-backed catalogue directly, rather
+    // than waiting for a primary scroll that cannot prove additional rows.
+    // Re-observe the unchanged primary before the isolated read; never cross
+    // an auth, approval, draft or account/history change.
     const fresh=await view.assistantProvider.snapshot();
     const prefix=exactRecentRows(fresh);
     if(!compatible())return historyFallback("primary-selection");

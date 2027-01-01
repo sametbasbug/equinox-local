@@ -18,7 +18,7 @@ function retire() {
 }
 const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 /**
- * Internal-only candidate for opt-in history fallback. This does not replace
+ * Internal-only compositor-backed recent history catalogue. This does not replace
  * the primary human provider, publish a view, or grant any navigation/action
  * authority to the returned canonical row IDs. The caller must independently
  * revalidate primary ownership and invalidate any retained result when the
@@ -36,7 +36,7 @@ export async function readOffscreenAssistantHistory(session, baseline, stillSele
         if (active && active.session !== session)
             retire();
         if (!active) {
-            const win = new BrowserWindow({ show: false, width: 960, height: 720, skipTaskbar: true, focusable: false, webPreferences: {
+            const win = new BrowserWindow({ show: false, width: 1280, height: 800, skipTaskbar: true, focusable: false, webPreferences: {
                     session, offscreen: true, backgroundThrottling: false, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true
                 } });
             const contents = win.webContents;
