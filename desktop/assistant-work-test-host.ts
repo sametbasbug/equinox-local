@@ -1,5 +1,7 @@
 import {BrowserWindow,type Session,type WebContents} from "electron";
 import {createWorkComposer,type WorkComposerReceipt} from "./assistant-work-composer.js";
+import {probeConversationMode} from "./assistant-conversation-mode.js";
+import {randomUUID} from "node:crypto";
 
 // Factory-only acceptance harness. The actual provider task is dispatched
 // at most once by an explicit gesture, never as part of a mode-switch/read.
@@ -65,6 +67,16 @@ export async function openWorkTestHost(session:Session,owned:()=>boolean):Promis
     const loaded=await Promise.race([contents.loadURL(HOME).then(()=>true).catch(()=>false),new Promise<false>(resolve=>{loadTimer=setTimeout(()=>resolve(false),12000);})]);
     if(loadTimer){clearTimeout(loadTimer);loadTimer=undefined;}
     if(!loaded||!live()||contents.getURL()!==HOME)return null;
+    // Route commitment is not blank Work readiness. Let the independently
+    // proved, compositor-owned provider form hydrate before staging anything.
+    const deadline=Date.now()+5000;
+    let ready=false;
+    while(live()&&contents.getURL()===HOME&&Date.now()<deadline){
+      const observed=await probeConversationMode(contents,randomUUID(),live);
+      if(observed?.mode==="work"&&observed.idle){ready=true;break;}
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+    if(!ready||!live()||contents.getURL()!==HOME)return null;
     retained=true;
     return {window,prepare:()=>composer.prepare(),inspect:token=>composer.inspect(token),submit:async token=>{
       if(submitted||!live())return{outcome:"refused",reason:"test-already-attempted"};

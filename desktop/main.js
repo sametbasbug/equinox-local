@@ -93,6 +93,8 @@ function closeFactoryWorkTest() {
     factoryWorkTest = null;
     if (!existing)
         return;
+    if (existing.timer)
+        clearTimeout(existing.timer);
     if (existing.phase === "prepared" && existing.composerToken) {
         // Only the exact owned unsent diagnostic draft may be cleared; a
         // stale/uncertain receipt never authorizes editing another document.
@@ -2065,6 +2067,10 @@ ipcMain.handle("equinox-shell:assistant-work-test", async (event, value) => {
                     current.composerToken = receipt.token;
                 if (receipt.outcome === "prepared" && receipt.token)
                     current.phase = "prepared";
+                // Expire before the underlying draft lease; abandoned Factory test
+                // hosts cannot retain an open renderer indefinitely.
+                current.timer = setTimeout(() => { if (factoryWorkTest === current)
+                    closeFactoryWorkTest(); }, 50000);
                 return { ...receipt, token: current.token };
             }
             const current = factoryWorkTest;
@@ -2076,6 +2082,8 @@ ipcMain.handle("equinox-shell:assistant-work-test", async (event, value) => {
                     if (declined.outcome !== "confirmed")
                         return { ...declined, token: current.token };
                 }
+                if (current.timer)
+                    clearTimeout(current.timer);
                 factoryWorkTest = null;
                 current.host.close();
                 return { outcome: "confirmed", reason: "work-test-closed" };
@@ -2100,8 +2108,12 @@ ipcMain.handle("equinox-shell:assistant-work-test", async (event, value) => {
             // Consume before the one native send attempt regardless of receipt.
             factoryWorkTestAttempted = true;
             current.phase = "attempted";
+            if (current.timer)
+                clearTimeout(current.timer);
             const receipt = await current.host.submit(current.composerToken);
             current.receipt = receipt;
+            current.timer = setTimeout(() => { if (factoryWorkTest === current)
+                closeFactoryWorkTest(); }, 120000);
             return { ...receipt, token: current.token };
         }, refuse("work-test-busy"), true);
     }

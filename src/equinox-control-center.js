@@ -4086,7 +4086,7 @@ async function invokeFactoryWorkTest(operation) {
         const receipt = await bridge.assistantWorkTest({ tabId: current.tabId, operation, token });
         if (assistantSelectedTab !== current.tabId)
             return;
-        if (operation === "close" && receipt.outcome === "confirmed") {
+        if (operation === "close" && (receipt.outcome === "confirmed" || receipt.reason === "work-test-owner")) {
             factoryWorkTestUi = null;
             return;
         }

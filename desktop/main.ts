@@ -99,12 +99,13 @@ let assistantSelectionEpoch=0;
 let assistantHumanActionId:string|null=null;
 let assistantHistoryCatalogue:{tabId:string;epoch:number;generation:number;route:string;token:string;prefix:AssistantHistoryCatalogueRow[];rows:AssistantHistoryCatalogueRow[];state:"available"|"at-end"|"limit"|"unavailable"}|null=null;
 let assistantModeBlocked=false;
-type FactoryWorkTest={tabId:string;epoch:number;token:string;host:WorkTestHost;composerToken?:string;phase:"prepared"|"uncertain"|"attempted";receipt?:WorkComposerReceipt;observation?:WorkTestObservation};
+type FactoryWorkTest={tabId:string;epoch:number;token:string;host:WorkTestHost;composerToken?:string;phase:"prepared"|"uncertain"|"attempted";receipt?:WorkComposerReceipt;observation?:WorkTestObservation;timer?:ReturnType<typeof setTimeout>};
 let factoryWorkTest:FactoryWorkTest|null=null;
 let factoryWorkTestAttempted=false;
 function closeFactoryWorkTest(){
   const existing=factoryWorkTest;factoryWorkTest=null;
   if(!existing)return;
+  if(existing.timer)clearTimeout(existing.timer);
   if(existing.phase==="prepared"&&existing.composerToken){
     // Only the exact owned unsent diagnostic draft may be cleared; a
     // stale/uncertain receipt never authorizes editing another document.
@@ -1569,6 +1570,9 @@ ipcMain.handle("equinox-shell:assistant-work-test",async(event,value:unknown)=>{
       const receipt=await host.prepare();current.receipt=receipt;
       if(receipt.token)current.composerToken=receipt.token;
       if(receipt.outcome==="prepared"&&receipt.token)current.phase="prepared";
+      // Expire before the underlying draft lease; abandoned Factory test
+      // hosts cannot retain an open renderer indefinitely.
+      current.timer=setTimeout(()=>{if(factoryWorkTest===current)closeFactoryWorkTest();},50000);
       return {...receipt,token:current.token};
     }
     const current=factoryWorkTest;
@@ -1578,6 +1582,7 @@ ipcMain.handle("equinox-shell:assistant-work-test",async(event,value:unknown)=>{
         const declined=await current.host.decline(current.composerToken);
         if(declined.outcome!=="confirmed")return {...declined,token:current.token};
       }
+      if(current.timer)clearTimeout(current.timer);
       factoryWorkTest=null;current.host.close();return {outcome:"confirmed",reason:"work-test-closed"};
     }
     if(operation==="observe"){
@@ -1594,7 +1599,9 @@ ipcMain.handle("equinox-shell:assistant-work-test",async(event,value:unknown)=>{
     if(operation!=="submit"||factoryWorkTestAttempted||current.receipt?.ready!==true)return refuse("work-test-send-unverified");
     // Consume before the one native send attempt regardless of receipt.
     factoryWorkTestAttempted=true;current.phase="attempted";
+    if(current.timer)clearTimeout(current.timer);
     const receipt=await current.host.submit(current.composerToken);current.receipt=receipt;
+    current.timer=setTimeout(()=>{if(factoryWorkTest===current)closeFactoryWorkTest();},120000);
     return {...receipt,token:current.token};
   },refuse("work-test-busy"),true);}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });

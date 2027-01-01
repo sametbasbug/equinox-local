@@ -2869,7 +2869,7 @@ async function invokeFactoryWorkTest(operation:"prepare"|"inspect"|"submit"|"obs
   try{
     const receipt=await bridge.assistantWorkTest({tabId:current.tabId,operation,token});
     if(assistantSelectedTab!==current.tabId)return;
-    if(operation==="close"&&receipt.outcome==="confirmed"){factoryWorkTestUi=null;return;}
+    if(operation==="close"&&(receipt.outcome==="confirmed"||receipt.reason==="work-test-owner")){factoryWorkTestUi=null;return;}
     const publicToken=receipt.token??state?.token;
     if(publicToken&&typeof publicToken==="string"&&publicToken.length<=128)factoryWorkTestUi={tabId:current.tabId,token:publicToken,receipt,attempted:operation==="submit"||state?.attempted===true};
     else if(operation==="prepare")factoryWorkTestNotice=receipt;
