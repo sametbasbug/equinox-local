@@ -6,16 +6,16 @@ const LOCAL=/^https:\/\/chatgpt\.com\/c\/local-chatgpt%3A[a-f0-9]{8}-[a-f0-9]{4}
 export const temporaryCanonical=(value:string)=>value===TEMPORARY_HOME||THREAD.test(value);
 export const temporaryTransition=(value:string)=>temporaryCanonical(value)||LOCAL.test(value);
 export type TemporaryMessage={id:string;role:"user"|"assistant";text:string;complex:false};
-export type TemporarySnapshot={verified:boolean;token?:string;messages:TemporaryMessage[];canSend:boolean;working:boolean;uncertain?:true};
+export type TemporarySnapshot={verified:boolean;token?:string;messages:TemporaryMessage[];canSend:boolean;working:boolean;uncertain?:true;diagnostic?:string};
 type Input={operation:"read"|"insert"|"ready"|"send";owner:string;lease?:string;route:string;expires:number;text?:string};
-type Probe={status:"ready"|"inserted"|"waiting"|"dispatched"|"refused";messages?:TemporaryMessage[];canSend?:boolean;working?:boolean;lease?:string};
+type Probe={status:"ready"|"inserted"|"waiting"|"dispatched"|"refused";messages?:TemporaryMessage[];canSend?:boolean;working?:boolean;lease?:string;diagnostic?:string};
 // Separate ephemeral DOM lane. No ordinary route normalization, history,
 // task binding, file picker, tools, credential or provider API access.
 function temporaryConversationPage(input:Input):Probe{
-  const refuse=():Probe=>({status:"refused"});
+  const refuse=(diagnostic?:string):Probe=>({status:"refused",...(diagnostic?{diagnostic}:{})});
   const route=location.href,home=route==="https://chatgpt.com/?temporary-chat=true",thread=/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\?temporary-chat=true$/u.test(route);
   const live=()=>location.href===input.route&&route===input.route&&Date.now()<input.expires&&document.readyState!=="loading";
-  if(!live()||!home&&!thread)return refuse();
+  if(!live()||!home&&!thread)return refuse("route");
   const visible=(n:Element)=>{
     if(!n.isConnected||n.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))return false;
     const r=n.getBoundingClientRect();if(r.width<=0||r.height<=0)return false;
@@ -29,7 +29,8 @@ function temporaryConversationPage(input:Input):Probe{
   const exactText=(n:HTMLElement)=>n.innerText.replace(/\r\n?/gu,"\n").replace(/\n$/u,"");
   const noObjects=(n:HTMLElement)=>!n.querySelector('a,img,picture,svg,math,canvas,iframe,object,embed,audio,video,input,textarea,button,select,[contenteditable],[data-inline-selection-pill],[app-mention-name]');
   const popupClear=()=>{const nodes=all(document,'[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-testid*="approval"],iframe,dialog[open],[data-homepage-takeover]:not([data-homepage-takeover="false"])',128);return !!nodes&&!nodes.some(n=>visible(n)||n.getAttribute("data-state")==="open"||n.matches('dialog[open],iframe,[data-testid*="approval"]'));};
-  const main=all(document,'main[data-app-shell-main-surface="browser"]',4);if(main?.length!==1||!(main[0] instanceof HTMLElement)||!visible(main[0])||document.querySelector('form[data-logged-out]')||!popupClear())return refuse();
+  const main=all(document,'main[data-app-shell-main-surface="browser"]',4);if(main?.length!==1||!(main[0] instanceof HTMLElement)||!visible(main[0]))return refuse("main");
+  if(document.querySelector('form[data-logged-out]')||!popupClear())return refuse("gate");
   const scope=main[0];
   const marker=()=>{
     if(home){const titles=all(scope,'h1',8),buttons=all(scope,'[data-testid="app-shell-header-context-menu-surface"] button',16);return titles?.filter(n=>["Geçici sohbet","Temporary chat"].includes(normalize(n.textContent??""))).length===1&&buttons?.filter(n=>visible(n)&&["Geçici sohbeti kapat","Turn off temporary chat"].includes(n.getAttribute("aria-label")??"")).length===1;}
@@ -43,7 +44,7 @@ function temporaryConversationPage(input:Input):Probe{
     const controls=all(headers[0]!,'button',32)?.filter(n=>visible(n)&&["Sohbeti kaydet","Save chat","Save conversation"].includes(n.getAttribute("aria-label")??""));
     return labels===1&&controls?.length===1;
   };
-  if(!marker())return refuse();
+  if(!marker())return refuse(home?"home-marker":"thread-marker");
   const inspectMessages=():TemporaryMessage[]|null=>{
     const accepted=all(scope,'[data-accepted-prompt-id][data-chatgpt-search-message-ids]',100),answers=all(scope,'[data-chatgpt-assistant-response][data-chatgpt-search-message-ids]',100);
     if(!accepted||!answers||home&&(accepted.length||answers.length))return null;
@@ -66,7 +67,7 @@ function temporaryConversationPage(input:Input):Probe{
     if(thread&&!rows.some(r=>r.message.role==="user"))return null;
     return rows.map(row=>row.message);
   };
-  const messages=inspectMessages();if(!messages)return refuse();
+  const messages=inspectMessages();if(!messages)return refuse("messages");
   type Proof={form:HTMLFormElement;editor:HTMLElement;button:HTMLButtonElement};
   const proof=(expected?:string):Proof|null=>{
     if(!live()||!marker()||!popupClear())return null;
@@ -101,7 +102,7 @@ function temporaryConversationPage(input:Input):Probe{
     // in the same document until its exact result is separately observed.
     if(ready&&!(current?.owner===input.owner&&current.document===document&&(current.inserted!==undefined||current.attempted)))world.__equinoxTemporaryConversation={owner:input.owner,document,route,lease:input.lease!,proof:p!,ids};
     const grant=world.__equinoxTemporaryConversation,admitted=ready&&grant?.owner===input.owner&&grant.document===document&&!grant.inserted&&!grant.attempted&&grant.lease===input.lease;
-    return{status:"ready",messages,canSend:!!admitted,working:thread&&messages.at(-1)?.role==="user",...(admitted?{lease:input.lease}:{})};
+    return{status:"ready",messages,canSend:!!admitted,working:thread&&messages.at(-1)?.role==="user",...(!admitted?{diagnostic:!p?"composer":!p.button.disabled?"submit-state":"grant"}:{}),...(admitted?{lease:input.lease}:{})};
   }
   if(!current||current.owner!==input.owner||current.document!==document||current.route!==route||current.lease!==input.lease||current.attempted||!sameIds(current.ids)||!textOK(input.text))return refuse();
   const value=input.text;
@@ -132,13 +133,14 @@ export function createAssistantTemporaryConversation(contents:WebContents){
   }
   async function snapshot(selected:()=>boolean):Promise<TemporarySnapshot>{
     if(disposed||busy||!selected()||contents.isDestroyed())return{verified:false,messages:[],canSend:false,working:busy,...(uncertain?{uncertain:true}:{})};
-    const route=contents.getURL();if(!temporaryCanonical(route))return{verified:false,messages:[],canSend:false,working:temporaryTransition(route),...(uncertain?{uncertain:true}:{})};
+    const route=contents.getURL();if(!temporaryCanonical(route))return{verified:false,messages:[],canSend:false,working:temporaryTransition(route),diagnostic:temporaryTransition(route)?"transition":"noncanonical",...(uncertain?{uncertain:true}:{})};
     const token=randomUUID(),observedRevision=++revision,r=await probe("read",route,selected,token);
     if(busy||disposed||revision!==observedRevision)return{verified:false,messages:[],canSend:false,working:busy,...(uncertain?{uncertain:true}:{})};
     admitted=null;
-    if(r?.status!=="ready"||!r.messages)return{verified:false,messages:[],canSend:false,working:false,...(uncertain?{uncertain:true}:{})};
+    const diagnostic=r?.diagnostic&&["route","main","gate","home-marker","thread-marker","messages","composer","submit-state","grant"].includes(r.diagnostic)?r.diagnostic:undefined;
+    if(r?.status!=="ready"||!r.messages)return{verified:false,messages:[],canSend:false,working:false,diagnostic:diagnostic??"receipt",...(uncertain?{uncertain:true}:{})};
     if(!uncertain&&r.canSend&&r.lease===token)admitted={token,route,messages:r.messages};
-    return{verified:true,messages:r.messages,canSend:!!admitted,working:r.working===true,...(admitted?{token}:{}),...(uncertain?{uncertain:true}:{})};
+    return{verified:true,messages:r.messages,canSend:!!admitted,working:r.working===true,...(!admitted&&diagnostic?{diagnostic}:{}),...(admitted?{token}:{}),...(uncertain?{uncertain:true}:{})};
   }
   async function send(token:string,text:string,selected:()=>boolean):Promise<{outcome:"confirmed"|"refused"|"uncertain"}>{
     const previous=admitted;if(disposed||busy||uncertain||!selected()||!previous||previous.token!==token||contents.getURL()!==previous.route||typeof text!=="string"||!text.trim()||text.length>12000||/[\u0000\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text))return{outcome:"refused"};

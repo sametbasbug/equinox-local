@@ -87,7 +87,7 @@ type AssistantTranscriptReceipt=AssistantProviderReceipt&{menu?:AssistantTranscr
 type AssistantSidebarProjectRequest={tabId:string;route:string;token:string;id:string;operation:"expand"|"collapse"|"open"|"select"};
 type AssistantProviderSnapshot = {
   status:"ready"|"provider"|"loading";route:string|null;token:string|null;title:string;
-  working:boolean;canSend:boolean;canStop:boolean;conversationMode?:{mode:"chat"|"work";token:string|null};modeRestricted?:true;ephemeral?:true;temporaryVerified?:boolean;temporary?:{verified:boolean;token?:string;messages:Array<{id:string;role:"user"|"assistant";text:string;complex:false}>;canSend:boolean;working:boolean;uncertain?:true};temporaryAvailable?:true;returnReady?:boolean;attachment?:AssistantAttachmentState;transcriptAction?:AssistantTranscriptMeta;projectMenu?:{route:string;id:string;pending:boolean};projectSources?:{route:string;id:string;pending:boolean;upload?:AssistantProjectSourceUpload};projectCreate?:{route:string;pending:boolean};
+  working:boolean;canSend:boolean;canStop:boolean;conversationMode?:{mode:"chat"|"work";token:string|null;workDiagnostic?:string};modeRestricted?:true;ephemeral?:true;temporaryVerified?:boolean;temporary?:{verified:boolean;token?:string;messages:Array<{id:string;role:"user"|"assistant";text:string;complex:false}>;canSend:boolean;working:boolean;uncertain?:true;diagnostic?:string};temporaryAvailable?:true;returnReady?:boolean;attachment?:AssistantAttachmentState;transcriptAction?:AssistantTranscriptMeta;projectMenu?:{route:string;id:string;pending:boolean};projectSources?:{route:string;id:string;pending:boolean;upload?:AssistantProjectSourceUpload};projectCreate?:{route:string;pending:boolean};
   messages:Array<{id:string;role:"user"|"assistant";text:string;complex:boolean;blocks?:AssistantProviderBlock[];turnId?:string;projectionReason?:string;providerControls?:boolean}>;
   conversations:Array<{id:string;title:string;active:boolean;group?:string}>;sidebar?:AssistantSidebar;historyCatalogue?:{token:string;rows:Array<{id:string;title:string}>;state:"available"|"at-end"|"limit"|"unavailable"};
   user?:{name:string;avatar:string|null};userName?:string;userAvatar?:string|null;modelLabel?:string;effortLabel?:string;toolLabel?:string;toolOwned?:boolean;toolMode?:"web-search"|"image";toolRemovable?:boolean;activity?:AssistantProviderActivity[];reason?:string;eligibilityReason?:string;
@@ -1063,7 +1063,7 @@ function sidebarSafeWorkspaceDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=260&&/^workspace-gate sidebar=\d{1,3}\/[01] roots=\d{1,3}(?:\/\d{1,3}){3} primary=\d{1,3}(?:\/\d{1,3}){4} dest=\d{1,3}(?:\/\d{1,3}){3} project=\d{1,3}\/\d{1,3}\/[01] header=\d{1,3}\/\d{1,3}\/[01]\/[01]\/\d{1,3} admitted=[01](?:\/[01]){9}$/u.test(value)?value:"";
 }
 function sidebarSafeHistoryWake(value:unknown){
-  return typeof value==="string"&&value.length<=200&&/^(?:history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)(?: )?)?(?:fallback=(?:primary-(?:selection|readiness|prefix)|post-(?:selection|primary|rows)|admission|window|load|selection|exception|unreported|adapter-(?:admission|selection|route|sidebar|idle|owner|rows|hydration|prefix|loaded|at-end|limit|scroll|verify|final|timeout))(?: paints=\d{1,3})?)?$/u.test(value)&&value.length>0?value:"";
+  return typeof value==="string"&&value.length<=200&&/^(?:history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)(?: )?)?(?:fallback=(?:primary-(?:selection|readiness|prefix|uncertain|not-render)|post-(?:selection|primary|rows)|admission|window|load|selection|exception|unreported|adapter-(?:admission|selection|route|sidebar|idle|owner|rows|hydration|prefix|loaded|at-end|limit|scroll|verify|final|timeout))(?: paints=\d{1,3})?)?$/u.test(value)&&value.length>0?value:"";
 }
 function sidebarSafeHistoryDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=220&&/^history-gate group=[01]\/[01]\/[01] scroll=\d{1,3}\/\d{1,3}\/[01] section=\d{1,3}(?:\/[01]){4} metrics=\d{1,6}(?:\/\d{1,6}){5}\/[01] rows=\d{1,3}\/\d{1,3}\/\d{1,3}\/[01]\/[01] overflow=(?:auto|scroll|other) state=(?:available|at-end|limit|unavailable)$/u.test(value)?value:"";
@@ -1794,7 +1794,8 @@ function reconcileAssistantHistory(result:{tabId:string;snapshot:AssistantProvid
   // Retain the prior projection during refresh. No stale ID gains a mutation
   // token: action buttons still require the separate exact current snapshot.
   if(!ids||ids.length<pending.ids.length||pending.ids.some((id,index)=>ids[index]!==id)){
-    assistantHistoryNotice={tabId:pending.tabId,route:pending.route,text:"Additional conversations could not be verified. No request was repeated."};
+    const diagnostic=assistantHistoryNotice?.tabId===pending.tabId&&assistantHistoryNotice.route===pending.route?sidebarSafeHistoryWake(assistantHistoryNotice.diagnostic):"";
+    assistantHistoryNotice={tabId:pending.tabId,route:pending.route,...(diagnostic?{diagnostic}:{}),text:"Additional conversations could not be verified. No request was repeated."};
     if(pending.projectId)assistantHistoryLoad=null;
     return;
   }
@@ -1805,7 +1806,7 @@ function reconcileAssistantHistory(result:{tabId:string;snapshot:AssistantProvid
 let assistantWorkspaceDialog:{dialog:HTMLDialogElement;tabId:string;route:string}|null=null;
 type AssistantWorkspaceRequest={tabId:string;route:string;token:string;kind:"scheduled"|"plugins"|"space"|"images"};
 type AssistantWorkspaceCatalogue={kind:AssistantWorkspaceRequest["kind"];title:string;items:Array<{title:string;detail?:string;status?:string;group?:string}>;partial:boolean};
-type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;catalogue?:AssistantWorkspaceCatalogue};
+type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;diagnostic?:string;catalogue?:AssistantWorkspaceCatalogue};
 function verifiedWorkspaceCatalogue(value:AssistantWorkspaceCatalogue|undefined,kind:AssistantWorkspaceRequest["kind"]){
   const text=(v:unknown,max:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=max&&!/[\u0000-\u001f\u007f]/u.test(v);
   return value&&value.kind===kind&&text(value.title,100)&&typeof value.partial==="boolean"&&Array.isArray(value.items)&&value.items.length<=(kind==="plugins"||kind==="images"?160:100)&&value.items.every(item=>item&&text(item.title,200)&&(item.detail===undefined||text(item.detail,500))&&(item.status===undefined||text(item.status,100))&&(item.group===undefined||text(item.group,100))&&(kind!=="images"||Object.keys(item).length===1))&&(kind!=="images"||value.partial===true&&["Your images","Görsellerin"].includes(value.title))?value:null;
@@ -1845,7 +1846,16 @@ async function openAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"],anc
   const latest=assistantPresentationSnapshot;
   if(latest?.tabId!==current.tabId||latest.snapshot.route!==snapshot.route){dialog.close();return;}
   const catalogue=receipt?.outcome==="confirmed"?verifiedWorkspaceCatalogue(receipt.catalogue,kind):null;
-  if(!catalogue){note.textContent=localizeUiText("The provider catalogue could not be verified. No changes were made.");return;}
+  if(!catalogue){
+    note.textContent=localizeUiText("The provider catalogue could not be verified. No changes were made.");
+    const stage=receipt?.diagnostic;
+    if(typeof stage==="string"&&/^workspace-stage=(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64} paints=\d{1,3}(?: viewport=\d{1,4}\/\d{1,4} main=\d{1,3}\/\d{1,3} headings=\d{1,3} rows=\d{1,3} tiles=\d{1,3})?$/u.test(stage)){
+      const detail=document.createElement("p");detail.className="assistant-workspace-catalogue-note";detail.textContent=stage;body.append(detail);
+    }else if(typeof receipt?.reason==="string"&&/^(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64}$/u.test(receipt.reason)){
+      const detail=document.createElement("p");detail.className="assistant-workspace-catalogue-note";detail.textContent="workspace-stage="+receipt.reason;body.append(detail);
+    }
+    return;
+  }
   title.textContent=kind==="plugins"?localizeUiText(catalogue.title):catalogue.title;note.textContent=localizeUiText(kind==="space"?"Recommended Space items only. Documents cannot be opened or modified here.":kind==="images"?"Verified image titles only. Thumbnails, generation, viewing and downloads are unavailable here.":catalogue.partial?"Only verified visible entries are shown. Changes are unavailable in Assistant.":"Read-only provider catalogue. Changes are unavailable in Assistant.");
   const search=document.createElement("input");search.type="search";search.placeholder=localizeUiText("Filter displayed entries");search.setAttribute("aria-label",search.placeholder);search.className="assistant-workspace-catalogue-search";dialog.insertBefore(search,body);
   function renderCatalogue(){
@@ -2822,6 +2832,8 @@ function renderTemporaryComposer(ephemeral:boolean,snapshot:AssistantProviderSna
   input.readOnly=!state?.verified||state.uncertain===true||!!assistantNativeAction||state.working||!state.canSend||temporaryPending.has(assistantSelectedTab);
   send.disabled=input.readOnly||!state?.token||!input.value.trim();
   note.textContent=localizeUiText(state?.uncertain||temporaryPending.has(assistantSelectedTab)&&!assistantNativeAction?"Temporary send could not be verified. No message will be repeated. Close this tab to leave.":state?.working?"Agent is responding…":state?.verified?(state.canSend?"Temporary chat message":"Temporary message controls unavailable."):"Temporary chat could not be verified.");
+  const diagnostic=state?.diagnostic;
+  if(typeof diagnostic==="string"&&diagnostic.length<=120&&/^(?:open=(?:route|header|toggle|composer|heading|notice|retention|blank|dispatched|admission|receipt|selection)(?: blank=(?:route|header|toggle|composer|heading|notice|retention|blank|dispatched|admission|receipt|selection))? )?snapshot=(?:route|main|gate|home-marker|thread-marker|messages|composer|submit-state|grant|transition|noncanonical|receipt|unavailable)$/u.test(diagnostic)){note.dataset.temporaryDiagnostic=diagnostic;if(state&&!state.verified&&!state.working)note.textContent+=" ("+diagnostic+")";}else delete note.dataset.temporaryDiagnostic;
 }
 async function sendTemporaryComposer(){
   const bridge=window.equinoxShell,current=assistantPresentationSnapshot,input=$("assistant-native-temporary-input") as unknown as HTMLTextAreaElement,state=current?.snapshot.temporary;
@@ -2870,6 +2882,8 @@ function renderAssistantPresentation(){
   if(workMode&&!ephemeral){
     $("assistant-native-empty").hidden=false;$("assistant-native-welcome").textContent=localizeUiText("Work mode");
     $("assistant-native-empty-note").hidden=false;setText("assistant-native-empty-note","The provider mode is synchronized across tabs. Work sending and task controls are not available in Assistant yet. Switch to Chat to continue.");
+    const diagnostic=snapshot?.conversationMode?.mode==="work"?snapshot.conversationMode.workDiagnostic:undefined;
+    if(typeof diagnostic==="string"&&diagnostic.length<=160&&/^work-gate owner=\d{1,3}\/\d{1,3}\/[01]\/[01]\/[01] controls=\d{1,3}(?:\/\d{1,3}){10} flags=[01]\/[01]\/[01]\/[01]\/\d{1,3}\/[01]$/u.test(diagnostic))$("assistant-native-empty-note").textContent+=" ("+diagnostic+")";
     $("assistant-native-retry").hidden=true;$("assistant-native-sign-in").hidden=true;
   }
   const progressRow=$("assistant-native-progress"),progressLabel=$("assistant-native-progress-label");

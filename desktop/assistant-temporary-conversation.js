@@ -7,11 +7,11 @@ export const temporaryTransition = (value) => temporaryCanonical(value) || LOCAL
 // Separate ephemeral DOM lane. No ordinary route normalization, history,
 // task binding, file picker, tools, credential or provider API access.
 function temporaryConversationPage(input) {
-    const refuse = () => ({ status: "refused" });
+    const refuse = (diagnostic) => ({ status: "refused", ...(diagnostic ? { diagnostic } : {}) });
     const route = location.href, home = route === "https://chatgpt.com/?temporary-chat=true", thread = /^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\?temporary-chat=true$/u.test(route);
     const live = () => location.href === input.route && route === input.route && Date.now() < input.expires && document.readyState !== "loading";
     if (!live() || !home && !thread)
-        return refuse();
+        return refuse("route");
     const visible = (n) => {
         if (!n.isConnected || n.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))
             return false;
@@ -33,8 +33,10 @@ function temporaryConversationPage(input) {
     const noObjects = (n) => !n.querySelector('a,img,picture,svg,math,canvas,iframe,object,embed,audio,video,input,textarea,button,select,[contenteditable],[data-inline-selection-pill],[app-mention-name]');
     const popupClear = () => { const nodes = all(document, '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],[data-testid*="approval"],iframe,dialog[open],[data-homepage-takeover]:not([data-homepage-takeover="false"])', 128); return !!nodes && !nodes.some(n => visible(n) || n.getAttribute("data-state") === "open" || n.matches('dialog[open],iframe,[data-testid*="approval"]')); };
     const main = all(document, 'main[data-app-shell-main-surface="browser"]', 4);
-    if (main?.length !== 1 || !(main[0] instanceof HTMLElement) || !visible(main[0]) || document.querySelector('form[data-logged-out]') || !popupClear())
-        return refuse();
+    if (main?.length !== 1 || !(main[0] instanceof HTMLElement) || !visible(main[0]))
+        return refuse("main");
+    if (document.querySelector('form[data-logged-out]') || !popupClear())
+        return refuse("gate");
     const scope = main[0];
     const marker = () => {
         if (home) {
@@ -61,7 +63,7 @@ function temporaryConversationPage(input) {
         return labels === 1 && controls?.length === 1;
     };
     if (!marker())
-        return refuse();
+        return refuse(home ? "home-marker" : "thread-marker");
     const inspectMessages = () => {
         const accepted = all(scope, '[data-accepted-prompt-id][data-chatgpt-search-message-ids]', 100), answers = all(scope, '[data-chatgpt-assistant-response][data-chatgpt-search-message-ids]', 100);
         if (!accepted || !answers || home && (accepted.length || answers.length))
@@ -97,7 +99,7 @@ function temporaryConversationPage(input) {
     };
     const messages = inspectMessages();
     if (!messages)
-        return refuse();
+        return refuse("messages");
     const proof = (expected) => {
         if (!live() || !marker() || !popupClear())
             return null;
@@ -142,7 +144,7 @@ function temporaryConversationPage(input) {
         if (ready && !(current?.owner === input.owner && current.document === document && (current.inserted !== undefined || current.attempted)))
             world.__equinoxTemporaryConversation = { owner: input.owner, document, route, lease: input.lease, proof: p, ids };
         const grant = world.__equinoxTemporaryConversation, admitted = ready && grant?.owner === input.owner && grant.document === document && !grant.inserted && !grant.attempted && grant.lease === input.lease;
-        return { status: "ready", messages, canSend: !!admitted, working: thread && messages.at(-1)?.role === "user", ...(admitted ? { lease: input.lease } : {}) };
+        return { status: "ready", messages, canSend: !!admitted, working: thread && messages.at(-1)?.role === "user", ...(!admitted ? { diagnostic: !p ? "composer" : !p.button.disabled ? "submit-state" : "grant" } : {}), ...(admitted ? { lease: input.lease } : {}) };
     }
     if (!current || current.owner !== input.owner || current.document !== document || current.route !== route || current.lease !== input.lease || current.attempted || !sameIds(current.ids) || !textOK(input.text))
         return refuse();
@@ -207,16 +209,17 @@ export function createAssistantTemporaryConversation(contents) {
             return { verified: false, messages: [], canSend: false, working: busy, ...(uncertain ? { uncertain: true } : {}) };
         const route = contents.getURL();
         if (!temporaryCanonical(route))
-            return { verified: false, messages: [], canSend: false, working: temporaryTransition(route), ...(uncertain ? { uncertain: true } : {}) };
+            return { verified: false, messages: [], canSend: false, working: temporaryTransition(route), diagnostic: temporaryTransition(route) ? "transition" : "noncanonical", ...(uncertain ? { uncertain: true } : {}) };
         const token = randomUUID(), observedRevision = ++revision, r = await probe("read", route, selected, token);
         if (busy || disposed || revision !== observedRevision)
             return { verified: false, messages: [], canSend: false, working: busy, ...(uncertain ? { uncertain: true } : {}) };
         admitted = null;
+        const diagnostic = r?.diagnostic && ["route", "main", "gate", "home-marker", "thread-marker", "messages", "composer", "submit-state", "grant"].includes(r.diagnostic) ? r.diagnostic : undefined;
         if (r?.status !== "ready" || !r.messages)
-            return { verified: false, messages: [], canSend: false, working: false, ...(uncertain ? { uncertain: true } : {}) };
+            return { verified: false, messages: [], canSend: false, working: false, diagnostic: diagnostic ?? "receipt", ...(uncertain ? { uncertain: true } : {}) };
         if (!uncertain && r.canSend && r.lease === token)
             admitted = { token, route, messages: r.messages };
-        return { verified: true, messages: r.messages, canSend: !!admitted, working: r.working === true, ...(admitted ? { token } : {}), ...(uncertain ? { uncertain: true } : {}) };
+        return { verified: true, messages: r.messages, canSend: !!admitted, working: r.working === true, ...(!admitted && diagnostic ? { diagnostic } : {}), ...(admitted ? { token } : {}), ...(uncertain ? { uncertain: true } : {}) };
     }
     async function send(token, text, selected) {
         const previous = admitted;

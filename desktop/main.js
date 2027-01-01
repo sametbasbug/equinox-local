@@ -30,10 +30,7 @@ import { createAssistantProjectSources } from "./assistant-project-sources.js";
 import { createAssistantProjectSourceUpload } from "./assistant-project-source-upload.js";
 import { createAssistantAccountSettings } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions, parseAssistantTranscriptRequest } from "./assistant-transcript-actions.js";
-import { readImagesWorkspace, imagesWorkspaceUrl } from "./assistant-images-workspace.js";
-import { readSpaceWorkspace } from "./assistant-space-workspace.js";
-import { readPluginsWorkspace } from "./assistant-plugins-workspace.js";
-import { readScheduledWorkspace } from "./assistant-scheduled-workspace.js";
+import { readWorkspaceCatalogue } from "./assistant-workspace-host.js";
 import { installContextMenu } from "./context-menu.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
@@ -1576,6 +1573,8 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         const same = () => assistantProjectionActive && selectedAssistantTab === id && assistantSelectionEpoch === epoch && assistantTabs.get(id) === tab && embeddedChat === view;
         tab.temporarySession ??= createAssistantTemporaryConversation(view.contents);
         const temporary = await tab.temporarySession.snapshot(same);
+        if (!temporary.verified || !temporary.canSend)
+            temporary.diagnostic = (tab.temporaryOpenDiagnostic ? tab.temporaryOpenDiagnostic + " " : "") + "snapshot=" + (temporary.diagnostic ?? "unavailable");
         if (!same())
             return null;
         return { tabId: id, snapshot: { ...presentationUnavailable("provider", temporary.verified ? "temporary-verified" : "temporary-unverified"), title: "Temporary chat", ephemeral: true, temporaryVerified: temporary.verified, temporary } };
@@ -1590,7 +1589,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         if (observed) {
             setAssistantModeBlocked(observed.mode !== "chat");
             if (observed.mode !== "unknown")
-                conversationMode = { mode: observed.mode, token: observed.idle ? modeToken : null };
+                conversationMode = { mode: observed.mode, token: observed.idle ? modeToken : null, ...(observed.mode === "work" && typeof observed.workDiagnostic === "string" && observed.workDiagnostic.length <= 160 && /^work-gate owner=\d{1,3}\/\d{1,3}\/[01]\/[01]\/[01] controls=\d{1,3}(?:\/\d{1,3}){10} flags=[01]\/[01]\/[01]\/[01]\/\d{1,3}\/[01]$/u.test(observed.workDiagnostic) ? { workDiagnostic: observed.workDiagnostic } : {}) };
         }
         if (conversationMode)
             tab.modeEvidence = conversationMode;
@@ -1977,12 +1976,12 @@ ipcMain.handle("equinox-shell:assistant-temporary-open", async (event, value) =>
             // Sticky for the lifetime of this view, even if the provider unexpectedly
             // loses its privacy marker. No normal snapshot or restore after this point.
             latchAssistantTemporary(tab);
-            const dispatched = await temporaryProbe(view.contents, "open", owner);
+            const dispatched = await temporaryProbe(view.contents, "open", owner, stage => { tab.temporaryOpenDiagnostic = "open=" + stage; });
             if (!dispatched)
                 return { outcome: "uncertain" };
             const deadline = Date.now() + 3500;
             while (owner() && Date.now() < deadline) {
-                if (exactTemporaryHome(view.contents.getURL()) && await temporaryProbe(view.contents, "blank", owner))
+                if (exactTemporaryHome(view.contents.getURL()) && await temporaryProbe(view.contents, "blank", owner, stage => { tab.temporaryOpenDiagnostic = "open=dispatched blank=" + stage; }))
                     return { outcome: "confirmed" };
                 await new Promise(resolve => setTimeout(resolve, 100));
             }
@@ -2107,15 +2106,13 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more", async (event, value)
                 clearAssistantHistoryCatalogue();
                 return view.assistantProvider.sidebarLoadMore(route, token, compatible, projectId).catch(() => ({ outcome: "uncertain", reason: "sidebar-history-unconfirmed" }));
             }
-            let primary = { outcome: "refused", reason: "sidebar-history-render-unavailable" };
-            if (!existing) {
-                primary = await view.assistantProvider.sidebarLoadMore(route, token, compatible).catch(() => ({ outcome: "uncertain", reason: "sidebar-history-unconfirmed" }));
-                if (primary.outcome !== "refused" || primary.reason !== "sidebar-history-render-unavailable" || !compatible())
-                    return primary;
-            }
-            // Re-observe primary after its read-only attempt. Do not cross an auth,
-            // approval, draft or account/history change even in the same partition.
-            const historyFallback = (stage) => ({ ...primary, diagnostic: (primary.diagnostic ? primary.diagnostic + " " : "") + "fallback=" + stage });
+            const historyFallback = (stage) => ({ outcome: "refused", reason: "sidebar-history-render-unavailable", diagnostic: "fallback=" + stage });
+            // The native provider is explicitly detached (no presented bounds).
+            // It can change scrollTop without delivering render frames or an actual
+            // intersection. Use the compositor-backed catalogue directly, rather
+            // than waiting for a primary scroll that cannot prove additional rows.
+            // Re-observe the unchanged primary before the isolated read; never cross
+            // an auth, approval, draft or account/history change.
             const fresh = await view.assistantProvider.snapshot();
             const prefix = exactRecentRows(fresh);
             if (!compatible())
@@ -2202,37 +2199,12 @@ ipcMain.handle("equinox-shell:assistant-workspace", async (event, value) => {
         typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
     if ((kind !== "scheduled" && kind !== "plugins" && kind !== "space" && kind !== "images") || !id || !tab || !view || !prior || prior.token !== token || prior.route !== route || prior.working || !prior.workspaceIds?.includes(kind) || !compatible() || assistantHumanActionId !== null)
         return refuse("workspace-stale");
-    const target = kind === "scheduled" ? "https://chatgpt.com/scheduled" : kind === "plugins" ? "https://chatgpt.com/plugins" : kind === "space" ? "https://chatgpt.com/space" : imagesWorkspaceUrl;
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
             if (!compatible() || tab.readyEvidence !== prior)
                 return refuse("workspace-stale");
-            const hidden = new WebContentsView({ webPreferences: { session: view.contents.session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } });
-            hidden.setBounds({ x: 0, y: 0, width: 1080, height: 760 });
-            hidden.setVisible(false);
-            const contents = hidden.webContents;
-            contents.setWindowOpenHandler(() => ({ action: "deny" }));
-            const guard = (event) => { if (event.url !== target)
-                event.preventDefault(); };
-            contents.on("will-navigate", guard);
-            contents.on("will-redirect", guard);
-            const current = () => compatible() && !contents.isDestroyed() && contents.getURL() === target;
-            let timeout;
-            try {
-                const loaded = await Promise.race([contents.loadURL(target).then(() => true).catch(() => false), new Promise(resolve => { timeout = setTimeout(() => resolve(false), 12000); })]);
-                if (!loaded || !current())
-                    return refuse("workspace-load-unverified");
-                const result = await Promise.race([kind === "scheduled" ? readScheduledWorkspace(contents, current) : kind === "plugins" ? readPluginsWorkspace(contents, current) : kind === "space" ? readSpaceWorkspace(contents, current) : readImagesWorkspace(contents, current), new Promise(resolve => { if (timeout)
-                        clearTimeout(timeout); timeout = setTimeout(() => resolve(refuse("workspace-catalogue-timeout")), 8000); })]);
-                return current() ? result : refuse("workspace-owner-changed");
-            }
-            finally {
-                if (timeout)
-                    clearTimeout(timeout);
-                if (!contents.isDestroyed())
-                    contents.close();
-            }
+            return readWorkspaceCatalogue(view.contents.session, kind, compatible);
         }, refuse("workspace-busy"));
     }
     finally {

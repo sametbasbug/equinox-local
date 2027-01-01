@@ -14,9 +14,11 @@ export function hasTemporaryMarker(value) {
 // conversation, worker/task identity, recoverable URL or persisted tab URL.
 export function exactTemporaryHome(value) { return value === TEMPORARY_HOME; }
 function temporaryPage(operation, expires) {
+    const no = (stage) => ({ ok: false, stage });
+    const yes = (stage) => ({ ok: true, stage });
     const url = operation === "open" ? "https://chatgpt.com/" : "https://chatgpt.com/?temporary-chat=true";
     if (location.href !== url || Date.now() >= expires)
-        return false;
+        return no("route");
     const visible = (n) => {
         if (!n.isConnected || n.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))
             return false;
@@ -36,15 +38,15 @@ function temporaryPage(operation, expires) {
     const header = contexts[0]?.closest("header");
     if (main.length !== 1 || contexts.length !== 1 || !header || header.parentElement !== main[0] || !visible(header) || !visible(contexts[0]) ||
         document.querySelector('form[data-logged-out]') || Array.from(document.querySelectorAll('[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"],iframe,[data-testid*="approval"]')).some(visible))
-        return false;
-    const names = operation === "open" ? ["Geçici sohbet", "Temporary chat", "Turn on temporary chat"] : ["Geçici sohbeti kapat", "Turn off temporary chat"];
+        return no("header");
+    const names = operation === "open" ? ["Geçici sohbet", "Geçici sohbeti aç", "Temporary chat", "Turn on temporary chat"] : ["Geçici sohbeti kapat", "Turn off temporary chat"];
     const matches = Array.from(header.querySelectorAll('button')).filter(n => names.includes(n.getAttribute("aria-label") ?? ""));
     const button = matches[0];
     if (matches.length !== 1 || !(button instanceof HTMLButtonElement) || !contexts[0].contains(button) || !visible(button) || button.type !== "button" || button.disabled || button.form || button.getAttribute("aria-disabled") === "true" ||
         button.hasAttribute("aria-haspopup") || button.hasAttribute("aria-labelledby") || button.hasAttribute("aria-controls") || button.hasAttribute("aria-owns") || button.hasAttribute("data-disabled") ||
         button.hasAttribute("title") && !names.includes(button.getAttribute("title") ?? "") || clean(button.innerText) && !names.includes(clean(button.innerText)) ||
         button.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]') || button.querySelector('button,a,area,input,select,textarea,[role="button"],[role="link"]'))
-        return false;
+        return no("toggle");
     const forms = document.querySelectorAll('form[data-chatgpt-composer]'), editors = document.querySelectorAll('[contenteditable="true"],textarea');
     const form = forms[0], editor = editors[0];
     const editorNames = operation === "open" ? ["ChatGPT'ye sor", "Ask ChatGPT"] : ["ChatGPT'ye sor Geçici sohbet", "Ask ChatGPT Temporary chat"];
@@ -56,29 +58,35 @@ function temporaryPage(operation, expires) {
         form.querySelector('[aria-busy="true"],[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="upload-progress"],[class*="composer-attachment"],[data-testid="stop-button"],[data-system-hint-type],[data-inline-selection-pill],[app-mention-name]') ||
         Array.from(form.querySelectorAll('button,[role="button"],[role="switch"]')).some(n => ["aria-pressed", "aria-selected", "aria-checked"].some(attr => n.getAttribute(attr) === "true")) ||
         document.querySelector('[data-message-author-role],[data-accepted-prompt-id]'))
-        return false;
+        return no("composer");
     if (operation === "blank") {
         const notices = ["Bu sohbet belleğe, eklentilere ve özel talimatlara başvurabilir ancak geçmişinde görünmez.", "This chat can reference memory, plugins, and custom instructions, but won’t appear in your history."];
         const retention = ["Güvenlik nedeniyle bu sohbetin bir kopyasını 30 güne kadar saklayabiliriz.", "For safety purposes, we may keep a copy of this chat for up to 30 days."];
         const leaf = (texts) => Array.from(main[0].querySelectorAll('p,div,span')).filter(n => !n.children.length && visible(n) && texts.includes(clean(n.textContent ?? ""))).length === 1;
         const headings = Array.from(main[0].querySelectorAll('h1')).filter(n => ["Geçici sohbet", "Temporary chat"].includes(clean(n.textContent ?? "")));
-        return headings.length === 1 && leaf(notices) && leaf(retention);
+        return headings.length !== 1 ? no("heading") : !leaf(notices) ? no("notice") : !leaf(retention) ? no("retention") : yes("blank");
     }
     if (Date.now() >= expires || location.href !== url)
-        return false;
+        return no("route");
     button.click();
-    return true;
+    return yes("dispatched");
 }
-export async function temporaryProbe(contents, operation, stillSelected) {
-    if (contents.isDestroyed() || contents.isLoadingMainFrame() || !stillSelected() || contents.getURL() !== (operation === "open" ? "https://chatgpt.com/" : TEMPORARY_HOME))
+export async function temporaryProbe(contents, operation, stillSelected, diagnose = () => { }) {
+    if (contents.isDestroyed() || contents.isLoadingMainFrame() || !stillSelected() || contents.getURL() !== (operation === "open" ? "https://chatgpt.com/" : TEMPORARY_HOME)) {
+        diagnose("admission");
         return false;
+    }
     const expires = Date.now() + 1500;
     let timer;
     try {
-        const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1021, [{ code: `(${temporaryPage.toString()})(${JSON.stringify(operation)},${expires})` }]), new Promise(resolve => { timer = setTimeout(() => resolve(false), Math.max(1, expires - Date.now())); })]);
-        return !contents.isDestroyed() && stillSelected() && result === true;
+        const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1021, [{ code: `(${temporaryPage.toString()})(${JSON.stringify(operation)},${expires})` }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expires - Date.now())); })]);
+        const stages = ["route", "header", "toggle", "composer", "heading", "notice", "retention", "blank", "dispatched"];
+        const current = !contents.isDestroyed() && stillSelected();
+        diagnose(current && result && stages.includes(result.stage) ? result.stage : current ? "receipt" : "selection");
+        return current && result?.ok === true && (operation === "open" ? result.stage === "dispatched" : result.stage === "blank");
     }
     catch {
+        diagnose("receipt");
         return false;
     }
     finally {
