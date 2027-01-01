@@ -2397,12 +2397,12 @@ async function openAssistantWorkspace(kind, anchor) {
             row.append(label);
             if (item.detail) {
                 const detail = document.createElement("span");
-                detail.textContent = kind === "scheduled" ? localizeUiText("Next run") + ": " + item.detail : item.detail;
+                detail.textContent = item.detail;
                 row.append(detail);
             }
             if (item.status) {
                 const status = document.createElement("small");
-                status.textContent = kind === "scheduled" ? localizeUiText("Schedule") + ": " + item.status : item.status;
+                status.textContent = item.status;
                 row.append(status);
             }
             body.append(row);

@@ -1865,8 +1865,8 @@ async function openAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"],anc
     let lastGroup="";
     for(const item of items){if(item.group&&item.group!==lastGroup){const heading=document.createElement("h3");heading.textContent=item.group;body.append(heading);lastGroup=item.group;}
       const row=document.createElement("article"),label=document.createElement("strong");label.textContent=item.title;row.append(label);
-      if(item.detail){const detail=document.createElement("span");detail.textContent=kind==="scheduled"?localizeUiText("Next run")+": "+item.detail:item.detail;row.append(detail);}
-      if(item.status){const status=document.createElement("small");status.textContent=kind==="scheduled"?localizeUiText("Schedule")+": "+item.status:item.status;row.append(status);}body.append(row);}
+      if(item.detail){const detail=document.createElement("span");detail.textContent=item.detail;row.append(detail);}
+      if(item.status){const status=document.createElement("small");status.textContent=item.status;row.append(status);}body.append(row);}
   }
   search.addEventListener("input",renderCatalogue);renderCatalogue();
 }
