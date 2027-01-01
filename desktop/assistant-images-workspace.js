@@ -1,10 +1,8 @@
+import { BrowserWindow } from "electron";
 import { applyWorkspaceExplicitClip } from "./assistant-workspace-paint.js";
 export const imagesWorkspaceUrl = "https://chatgpt.com/images/";
 export function isImagesWorkspaceRoute(value) { return value === imagesWorkspaceUrl; }
-// Fixed isolated world. Only the exact provider Images surface and its
-// own read-only gallery tab are admitted. No image URLs, pixels, hidden
-// descriptions, prompts, IDs, downloads or creative actions are returned.
-function pageImagesWorkspace(open, expiresAt, explicitClip) {
+function pageImagesWorkspace(open, expiresAt, explicitClip, ax) {
     const refuse = (reason) => ({ status: "refused", reason });
     const wait = (reason) => ({ status: "waiting", reason });
     if (location.href !== "https://chatgpt.com/images/" || Date.now() >= expiresAt)
@@ -32,7 +30,11 @@ function pageImagesWorkspace(open, expiresAt, explicitClip) {
             if (clipCode)
                 return no(clipCode);
             ({ left, right, top, bottom } = clipBounds);
-            if (s.filter !== "none" || s.maskImage && s.maskImage !== "none")
+            if (s.filter !== "none")
+                return no(71);
+            // Only the physical, independently AX-verified tablist may use a
+            // mask. No other element (including all gallery items) is exempt.
+            if (s.maskImage && s.maskImage !== "none" && n !== ax?.group)
                 return no(7);
             const noClipBox = s.display === "contents" || s.display === "inline" && /^(?:SPAN|B|I|EM|STRONG|SMALL|LABEL)$/u.test(n.tagName);
             const paint = /(?:^|\s)(?:paint|strict|content)(?:\s|$)/u.test(s.contain) || s.contentVisibility === "auto";
@@ -111,6 +113,8 @@ function pageImagesWorkspace(open, expiresAt, explicitClip) {
     // Its exact two individually painted children and reciprocal selected
     // panel below prove the group; do not require its own viewport rectangle.
     // No hidden/inert/zero-opacity ancestor or clipping guard is relaxed.
+    if (ax && (ax.main !== main || ax.group !== tablist || !tablist.isConnected || getComputedStyle(tablist).filter !== "none" || getComputedStyle(tablist).maskImage === "none"))
+        return refuse("images-workspace-ax-group");
     let groupCode = 0;
     const groupBounds = bounds(tablist, v => { groupCode = v; });
     if (!groupBounds)
@@ -124,10 +128,12 @@ function pageImagesWorkspace(open, expiresAt, explicitClip) {
     // below remains mandatory before the single personal-gallery click.
     const explores = tabs.filter(t => exactTab(t, ["Keşfet", "Explore"])), personal = tabs.filter(t => exactTab(t, ["Görsellerin", "Your images"]));
     const explore = explores[0], yours = personal[0];
+    if (ax && (tabs.some((t, i) => t !== ax.tabs[i] || painted(t, 60) !== ax.names[i] || t.getAttribute("aria-selected") !== String(ax.selected[i])) || ax.selected.filter(Boolean).length !== 1))
+        return refuse("images-workspace-ax-stale");
     if (explores.length !== 1 || personal.length !== 1 || !explore || !yours || explore === yours)
         return wait("images-workspace-tab-label-" + [explores.length, personal.length].join("-"));
     const panelNodes = [...main.querySelectorAll('[role="tabpanel"]')].filter(shown), panel = panelNodes[0];
-    const owns = (tab) => panelNodes.length === 1 && panel && tab.id && document.querySelectorAll('[id]').length <= 5000 && [...document.querySelectorAll('[id]')].filter(e => e.id === tab.id).length === 1 && panel.getAttribute('aria-labelledby') === tab.id && tab.getAttribute('aria-controls') === panel.id && panel.id && [...document.querySelectorAll('[id]')].filter(e => e.id === panel.id).length === 1;
+    const owns = (tab) => panelNodes.length === 1 && panel && !tablist.contains(panel) && tab.id && document.querySelectorAll('[id]').length <= 5000 && [...document.querySelectorAll('[id]')].filter(e => e.id === tab.id).length === 1 && panel.getAttribute('aria-labelledby') === tab.id && tab.getAttribute('aria-controls') === panel.id && panel.id && [...document.querySelectorAll('[id]')].filter(e => e.id === panel.id).length === 1;
     if (explore.getAttribute('aria-selected') === 'true' && yours.getAttribute('aria-selected') === 'false') {
         if (!owns(explore))
             return wait("images-workspace-explore-owner");
@@ -171,6 +177,109 @@ function pageImagesWorkspace(open, expiresAt, explicitClip) {
     // Pagination is unverified; report only loaded visible tiles.
     return { status: "ready", title: painted(yours, 60), items, partial: true };
 }
+// CDP is restricted to the one-shot, hidden, compositor-owned Images
+// BrowserWindow. No generic debugger operation or arbitrary selectors are
+// exposed to the renderer. Resolve the same physical nodes into an isolated
+// execution context, so a replacement with the same IDs cannot reuse proof.
+async function readImagesAxTabs(contents, current, open, expiresAt) {
+    const failed = (reason) => ({ status: "waiting", reason: "images-workspace-ax-" + reason });
+    const owner = BrowserWindow.fromWebContents(contents);
+    if (!owner || owner.isDestroyed() || owner.isVisible() || !contents.isOffscreen() || contents.debugger.isAttached() || !current())
+        return failed("owner");
+    let attached = false, timer;
+    const alive = () => current() && Date.now() < expiresAt && !owner.isDestroyed() && !owner.isVisible() && contents.isOffscreen() && !contents.isLoadingMainFrame();
+    const bounded = async (method, params = {}) => {
+        if (!alive())
+            throw new Error("stale");
+        try {
+            const result = await Promise.race([contents.debugger.sendCommand(method, params), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("deadline")), Math.max(1, expiresAt - Date.now())); })]);
+            if (!alive())
+                throw new Error("stale");
+            return result;
+        }
+        finally {
+            if (timer)
+                clearTimeout(timer);
+            timer = undefined;
+        }
+    };
+    const nodeId = (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+    const query = async (parent, selector, count) => {
+        const r = await bounded("DOM.querySelectorAll", { nodeId: parent, selector });
+        return r.nodeIds?.length === count && r.nodeIds.every(nodeId) ? r.nodeIds : [];
+    };
+    async function exactAx(id, role) {
+        const result = await bounded("Accessibility.getPartialAXTree", { nodeId: id, fetchRelatives: false });
+        const n = result.nodes?.length === 1 ? result.nodes[0] : undefined;
+        return n && n.ignored === false && nodeId(n.backendDOMNodeId) && n.role?.value === role ? n : null;
+    }
+    try {
+        contents.debugger.attach("1.3");
+        attached = true;
+        const d = await bounded("DOM.getDocument", { depth: 0 });
+        if (!nodeId(d.root?.nodeId))
+            return failed("document");
+        const main = await query(d.root.nodeId, "main[data-app-shell-main-surface]", 1);
+        if (!main[0])
+            return failed("main");
+        const group = await query(main[0], '[role="tablist"]', 1);
+        if (!group[0])
+            return failed("group");
+        const tabs = await query(group[0], '[role="tab"]', 2);
+        if (tabs.length !== 2)
+            return failed("count");
+        const groupAx = await exactAx(group[0], "tablist");
+        if (!groupAx)
+            return failed("group-role");
+        const names = [], selected = [], backend = [groupAx.backendDOMNodeId];
+        for (const id of tabs) {
+            const ax = await exactAx(id, "tab"), name = ax?.name?.value;
+            const state = ax?.properties?.filter(p => p.name === "selected") ?? [], disabled = ax?.properties?.filter(p => p.name === "disabled") ?? [];
+            if (!ax || typeof name !== "string" || !["Explore", "Keşfet", "Your images", "Görsellerin"].includes(name) || state.length !== 1 || typeof state[0]?.value?.value !== "boolean" || disabled.length > 1 || disabled.some(p => p.value?.value !== false))
+                return failed("tab-role");
+            names.push(name);
+            selected.push(state[0].value.value);
+            backend.push(ax.backendDOMNodeId);
+        }
+        if (new Set(backend).size !== 3 || selected.filter(Boolean).length !== 1 || names.filter(n => ["Explore", "Keşfet"].includes(n)).length !== 1 || names.filter(n => ["Your images", "Görsellerin"].includes(n)).length !== 1)
+            return failed("tab-pair");
+        const tree = await bounded("Page.getFrameTree");
+        const frame = tree.frameTree?.frame;
+        if (!frame?.id || frame.url !== imagesWorkspaceUrl)
+            return failed("frame");
+        const context = await bounded("Page.createIsolatedWorld", { frameId: frame.id, worldName: "EL Images AX proof" });
+        if (!nodeId(context.executionContextId))
+            return failed("world");
+        const resolve = async (params) => {
+            const r = await bounded("DOM.resolveNode", { ...params, executionContextId: context.executionContextId, objectGroup: "EL Images AX proof" });
+            return r.object?.objectId;
+        };
+        const mainObject = await resolve({ nodeId: main[0] });
+        const objects = [];
+        for (const backendNodeId of backend) {
+            const object = await resolve({ backendNodeId });
+            if (!object)
+                return failed("nodes");
+            objects.push(object);
+        }
+        if (!mainObject || objects.some(o => !o) || !alive())
+            return failed("nodes");
+        const result = await bounded("Runtime.callFunctionOn", { objectId: mainObject, functionDeclaration: `function(group,a,b){return (${pageImagesWorkspace.toString()})(${open},${expiresAt},${applyWorkspaceExplicitClip.toString()},{main:this,group,tabs:[a,b],names:${JSON.stringify(names)},selected:${JSON.stringify(selected)}})}`, arguments: objects.map(objectId => ({ objectId })), returnByValue: true });
+        return !result.exceptionDetails && result.result?.value ? result.result.value : failed("receipt");
+    }
+    catch {
+        return { status: "refused", reason: "images-workspace-ax-uncertain" };
+    }
+    finally {
+        if (timer)
+            clearTimeout(timer);
+        if (attached && !contents.isDestroyed() && contents.debugger.isAttached())
+            try {
+                contents.debugger.detach();
+            }
+            catch { }
+    }
+}
 export async function readImagesWorkspace(contents, stillSelected) {
     const deadline = Date.now() + 6000;
     let dispatched = false, previous = "", stable = 0, lastReason = "images-workspace-loading";
@@ -183,9 +292,18 @@ export async function readImagesWorkspace(contents, stillSelected) {
         const expiresAt = Math.min(deadline, Date.now() + 1300);
         let timer;
         try {
-            const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1015, [{ code: `(${pageImagesWorkspace.toString()})(${!dispatched},${expiresAt},${applyWorkspaceExplicitClip.toString()})` }]), new Promise(r => { timer = setTimeout(() => r(null), Math.max(1, expiresAt - Date.now())); })]);
+            let result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1015, [{ code: `(${pageImagesWorkspace.toString()})(${!dispatched},${expiresAt},${applyWorkspaceExplicitClip.toString()})` }]), new Promise(r => { timer = setTimeout(() => r(null), Math.max(1, expiresAt - Date.now())); })]);
+            if (timer) {
+                clearTimeout(timer);
+                timer = undefined;
+            }
             if (!current())
                 break;
+            if (result?.status === "waiting" && result.reason === "images-workspace-tab-group-7") {
+                result = await readImagesAxTabs(contents, current, !dispatched, Math.min(deadline, Date.now() + 1300));
+                if (!current())
+                    break;
+            }
             // A timed-out isolated execution may already have clicked the tab;
             // no automatic replay of that read-only navigation is permitted.
             if (!result) {
@@ -202,7 +320,7 @@ export async function readImagesWorkspace(contents, stillSelected) {
             }
             else if (result.status === "refused")
                 return { outcome: "refused", reason: result.reason };
-            else if (result.status === "ready" && Date.now() < expiresAt) {
+            else if (result.status === "ready" && Date.now() < deadline) {
                 const fingerprint = JSON.stringify(result.items);
                 stable = previous === fingerprint ? stable + 1 : 1;
                 previous = fingerprint;

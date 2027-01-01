@@ -119,7 +119,7 @@ function spaceCatalogue(expiresAt, paint, clip) {
     return { catalogue: { kind: "space", title: "Space", items, partial: true } };
 }
 export async function readSpaceWorkspace(contents, stillSelected) {
-    const deadline = Date.now() + 6000;
+    const deadline = Date.now() + 7000;
     const compatible = () => !contents.isDestroyed() && stillSelected() && contents.getURL() === "https://chatgpt.com/space" && Date.now() < deadline && !contents.isLoadingMainFrame();
     let fingerprint = "", stable = 0, lastReason = "workspace-space-unverified";
     while (Date.now() < deadline) {
@@ -129,7 +129,7 @@ export async function readSpaceWorkspace(contents, stillSelected) {
             await new Promise(resolve => setTimeout(resolve, 120));
             continue;
         }
-        const expiresAt = Math.min(deadline, Date.now() + 1300);
+        const expiresAt = Math.min(deadline, Date.now() + 2200);
         let timer;
         try {
             const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1014, [{ code: `(${spaceCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()},${applyWorkspaceExplicitClip.toString()})` }]),

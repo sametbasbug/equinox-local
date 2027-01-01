@@ -53,7 +53,11 @@ export async function readWorkspaceCatalogue(session:Session,kind:AssistantWorks
   try{
     const loaded=await Promise.race([contents.loadURL(target).then(()=>true).catch(()=>false),new Promise<false>(resolve=>{timer=setTimeout(()=>resolve(false),12000);})]);
     if(timer){clearTimeout(timer);timer=undefined;}
-    if(!loaded||!current())return refuse("workspace-load-unverified","workspace-stage=workspace-load-unverified paints="+paints);
+    // A subresource or same-document load cancellation can reject the
+    // navigation promise after the exact guarded main document committed
+    // and produced a frame. In that case read only through the independent
+    // route, ready-state and stable structural catalogue proof below.
+    if(!current()||!loaded&&paints===0)return refuse("workspace-load-unverified","workspace-stage=workspace-load-unverified paints="+paints);
     const result=await Promise.race([
       kind==="scheduled"?readScheduledWorkspace(contents,current):kind==="plugins"?readPluginsWorkspace(contents,current):kind==="space"?readSpaceWorkspace(contents,current):readImagesWorkspace(contents,current),
       new Promise<AssistantWorkspaceReceipt>(resolve=>{timer=setTimeout(()=>resolve(refuse("workspace-catalogue-timeout")),8000);})
