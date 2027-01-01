@@ -4575,6 +4575,17 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return uncertain(routeReason,menuDiagnostic);
     }finally{busy=false;admitted=null;cached=null;capture=null;projectionRevision++;}
   }
+  // Read-only transfer proof for the exact current native project menu.
+  // Retain its existing token and physical menu as the primary lock;
+  // the independently rendered settings host may not act on other rows.
+  async function admitProjectSettingsHost(route:string,id:string,token:string,stillSelected:()=>boolean){
+    const session=projectMenuSession,start=epoch,same=()=>alive()&&stillSelected()&&stableDocument()&&epoch===start&&canonicalRoute(contents.getURL())===route&&projectMenuSession===session;
+    if(busy||!session||session.route!==route||session.id!==id||session.epoch!==start||session.phase!=="open"||session.token!==token||!session.title||!session.items?.some(i=>i.id==="settings"&&!i.disabled)||!same())return false;
+    busy=true;try{
+      const receipt=await evaluate({nonce:randomUUID(),expectedRoute:route,expiresAt:Date.now()+WAIT_MS,sidebarProject:{id,document:session.document,operation:"read-menu",menuOnly:true}});
+      return Boolean(same()&&receipt?.documentNonce===session.document&&receipt.sidebarProject?.status==="confirmed"&&receipt.sidebarProject.title===session.title&&receipt.sidebarProject.items?.some(i=>i.id==="settings"&&!i.disabled));
+    }catch{return false;}finally{busy=false;}
+  }
   async function sidebarProjectMenu(route:string,id:string,operation:"open"|"act"|"close"|"recover"|"rename-save"|"rename-cancel"|"settings-show-instructions"|"settings-close",token:string|undefined,choice:string|undefined,stillSelected:()=>boolean,text?:string):Promise<AssistantProjectMenuReceipt>{
     const refused=(reason:string,closed=false):AssistantProjectMenuReceipt=>({outcome:"refused",reason,pending:Boolean(projectMenuSession),...(closed?{menuClosed:true}: {})});
     const uncertain=(reason:string):AssistantProjectMenuReceipt=>({outcome:"uncertain",reason,pending:Boolean(projectMenuSession)});
@@ -5268,5 +5279,5 @@ export function createAssistantProviderAdapter(contents:WebContents) {
   }
   function dispose(){if(disposed)return;disposed=true;invalidate();resetRunner();
     contents.removeListener("did-start-navigation",onNavigation);contents.removeListener("render-process-gone",onGone);}
-  return{snapshot,openHistoryCatalogue,readHistoryCatalogue,act,nativeMenu,sidebarProject,sidebarProjectMenu,projectCreate,sidebarLoadMore,hasProjectCreate:()=>Boolean(projectCreateSession),observeProjectCreate:()=>projectCreateSession?{route:projectCreateSession.route,pending:projectCreateSession.phase!=="editing"}:null,observeProjectCreateTerminal:()=>projectCreateTerminal?{route:projectCreateTerminal.route,originRoute:projectCreateTerminal.originRoute}:null,retireProjectCreateTerminal:()=>{projectCreateTerminal=null;},hasProjectMenu:()=>Boolean(projectMenuSession),observeProjectMenu:()=>projectMenuSession?{route:projectMenuSession.route,id:projectMenuSession.id,pending:projectMenuSession.phase!=="open",title:projectMenuSession.title}:null,observeProjectMenuTerminal:()=>projectMenuTerminal?{id:projectMenuTerminal.id,originRoute:projectMenuTerminal.originRoute,route:projectMenuTerminal.route}:null,retireProjectMenuTerminal:()=>{projectMenuTerminal=null;},hasNativeMenu:()=>Boolean(nativeSession||projectMenuSession||projectCreateSession),hasActiveNativeMenu:()=>Boolean(nativeSession||projectMenuSession||projectCreateSession),prepareAttachment,checkAttachmentAdmission,confirmAttachment,cancelAttachment,removeOwnedAttachment,sendOwnedAttachment,dispose};
+  return{snapshot,openHistoryCatalogue,readHistoryCatalogue,act,nativeMenu,sidebarProject,sidebarProjectMenu,admitProjectSettingsHost,projectCreate,sidebarLoadMore,hasProjectCreate:()=>Boolean(projectCreateSession),observeProjectCreate:()=>projectCreateSession?{route:projectCreateSession.route,pending:projectCreateSession.phase!=="editing"}:null,observeProjectCreateTerminal:()=>projectCreateTerminal?{route:projectCreateTerminal.route,originRoute:projectCreateTerminal.originRoute}:null,retireProjectCreateTerminal:()=>{projectCreateTerminal=null;},hasProjectMenu:()=>Boolean(projectMenuSession),observeProjectMenu:()=>projectMenuSession?{route:projectMenuSession.route,id:projectMenuSession.id,pending:projectMenuSession.phase!=="open",title:projectMenuSession.title}:null,observeProjectMenuTerminal:()=>projectMenuTerminal?{id:projectMenuTerminal.id,originRoute:projectMenuTerminal.originRoute,route:projectMenuTerminal.route}:null,retireProjectMenuTerminal:()=>{projectMenuTerminal=null;},hasNativeMenu:()=>Boolean(nativeSession||projectMenuSession||projectCreateSession),hasActiveNativeMenu:()=>Boolean(nativeSession||projectMenuSession||projectCreateSession),prepareAttachment,checkAttachmentAdmission,confirmAttachment,cancelAttachment,removeOwnedAttachment,sendOwnedAttachment,dispose};
 }

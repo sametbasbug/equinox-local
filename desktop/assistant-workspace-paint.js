@@ -2,21 +2,33 @@
 export function createWorkspacePaintProof(expiresAt) {
     // Reject clipped or invisible ancestor chains, including hidden paint
     // (opacity, clip-path, filters) rather than trusting the element's rect.
-    const paintBounds = (e) => {
+    const paintBounds = (e, failed) => {
+        const no = (code) => { failed?.(code); return null; };
         if (!e.isConnected)
-            return null;
+            return no(1);
         let left = 0, top = 0, right = innerWidth, bottom = innerHeight, depth = 0, alpha = 1;
         for (let node = e; node; node = node.parentElement) {
-            if (Date.now() >= expiresAt || ++depth > 96 || node.hasAttribute("hidden") || node.hasAttribute("inert") || node.getAttribute("aria-hidden") === "true")
-                return null;
+            if (Date.now() >= expiresAt || ++depth > 96)
+                return no(2);
+            if (node.hasAttribute("hidden") || node.hasAttribute("inert") || node.getAttribute("aria-hidden") === "true" || node.getAttribute("data-state") === "closed")
+                return no(3);
             const style = getComputedStyle(node), opacity = Number(style.opacity);
             alpha *= opacity;
-            if (style.visibility !== "visible" || style.display === "none" || !Number.isFinite(opacity) || alpha < 0.05 || style.contentVisibility === "hidden" ||
-                style.clipPath !== "none" || style.clip !== "auto" || style.filter !== "none" || style.maskImage && style.maskImage !== "none")
-                return null;
-            if (node instanceof HTMLElement) {
+            if (style.visibility !== "visible" || style.display === "none" || style.contentVisibility === "hidden")
+                return no(4);
+            if (!Number.isFinite(opacity) || alpha < 0.05)
+                return no(5);
+            if (style.clipPath !== "none" || style.clip !== "auto")
+                return no(6);
+            if (style.filter !== "none" || style.maskImage && style.maskImage !== "none")
+                return no(7);
+            // Overflow does not establish a clipping box on display:contents or a
+            // non-replaced inline text wrapper. Their positive descendant range
+            // still has to pass every real clipping ancestor and the viewport.
+            const noClipBox = style.display === "contents" || style.display === "inline" && /^(?:SPAN|B|I|EM|STRONG|SMALL|LABEL)$/u.test(node.tagName);
+            if (node instanceof HTMLElement && !noClipBox) {
                 const rect = node.getBoundingClientRect(), x = rect.left + node.clientLeft, y = rect.top + node.clientTop;
-                const containPaint = /(?:^|\s)(?:paint|strict|content)(?:\s|$)/u.test(style.contain);
+                const containPaint = /(?:^|\s)(?:paint|strict|content)(?:\s|$)/u.test(style.contain) || style.contentVisibility === "auto";
                 if (containPaint || ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowX)) {
                     left = Math.max(left, x);
                     right = Math.min(right, x + node.clientWidth);
@@ -27,7 +39,7 @@ export function createWorkspacePaintProof(expiresAt) {
                 }
             }
             if (right - left <= 0 || bottom - top <= 0)
-                return null;
+                return no(8);
         }
         return { left, right, top, bottom };
     };
@@ -36,6 +48,11 @@ export function createWorkspacePaintProof(expiresAt) {
         return !!bound && rect.width > 0 && rect.height > 0 &&
             Math.min(bound.right, rect.right) > Math.max(bound.left, rect.left) && Math.min(bound.bottom, rect.bottom) > Math.max(bound.top, rect.top);
     };
+    // Numeric failure categories only: 0 shown, 1 disconnected, 2 budget,
+    // 3 hidden/inert, 4 display/visibility, 5 opacity, 6 explicit clip,
+    // 7 filter/mask, 8 empty clipping bounds, 9 zero/outside physical rect.
+    const audit = (e) => { let code = 0; const b = paintBounds(e, v => { code = v; }); if (!b)
+        return code; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && Math.min(b.right, r.right) > Math.max(b.left, r.left) && Math.min(b.bottom, r.bottom) > Math.max(b.top, r.top) ? 0 : 9; };
     const clean = (v, max) => { const x = (v ?? "").trim(); return x && x.length <= max && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(x) ? x : ""; };
     const paintedLeaf = (node, max) => {
         if (!(node instanceof HTMLElement) || node.children.length || !shown(node) || node.childNodes.length > 16)
@@ -66,5 +83,11 @@ export function createWorkspacePaintProof(expiresAt) {
         }
         return glyphs ? text : "";
     };
-    return { shown, clean, paintedLeaf };
+    const activePopup = () => {
+        const nodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]');
+        return nodes.length > 80 || Array.from(nodes).some(n => n.matches("dialog[open]") || shown(n) ||
+            n.matches('[aria-modal="true"],[data-state="open"],[role="dialog"],[role="alertdialog"]') && !n.closest('[hidden],[inert],[data-state="closed"]') &&
+                n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0 && getComputedStyle(n).display !== "none" && getComputedStyle(n).visibility === "visible");
+    };
+    return { shown, clean, paintedLeaf, audit, activePopup };
 }

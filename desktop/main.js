@@ -18,6 +18,8 @@ import { openShellPreferences } from "./shell-preferences.js";
 import { probeConversationMode, otherConversationModeIdle } from "./assistant-conversation-mode.js";
 import { hasTemporaryMarker, exactTemporaryHome, temporaryProbe } from "./assistant-temporary.js";
 import { createAssistantTemporaryConversation } from "./assistant-temporary-conversation.js";
+import { openTemporaryOffscreenHost } from "./assistant-temporary-host.js";
+import { openProjectSettingsHost } from "./assistant-project-settings-host.js";
 import { openAssistantSession, restorableAssistantUrl } from "./assistant-session.js";
 import { createEmbeddedChat } from "./embedded-chat.js";
 import { readOffscreenAssistantHistory, retireOffscreenAssistantHistory } from "./assistant-history-catalogue.js";
@@ -1160,6 +1162,8 @@ function removeAssistantTab(id) {
         embeddedChat = null;
     }
     tab.temporarySession?.dispose();
+    tab.temporaryHost?.close();
+    tab.projectSettingsHost?.host.close();
     tab.attachmentSession?.dispose();
     tab.sidebarActions?.dispose();
     tab.projectSources?.dispose();
@@ -1189,6 +1193,8 @@ function disposeAssistantTabs() {
     embeddedChat = null;
     for (const tab of assistantTabs.values()) {
         tab.temporarySession?.dispose();
+        tab.temporaryHost?.close();
+        tab.projectSettingsHost?.host.close();
         tab.attachmentSession?.dispose();
         tab.sidebarActions?.dispose();
         tab.projectSources?.dispose();
@@ -1571,8 +1577,12 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         latchAssistantTemporary(tab);
     if (tab.ephemeral) {
         const same = () => assistantProjectionActive && selectedAssistantTab === id && assistantSelectionEpoch === epoch && assistantTabs.get(id) === tab && embeddedChat === view;
-        tab.temporarySession ??= createAssistantTemporaryConversation(view.contents);
-        const temporary = await tab.temporarySession.snapshot(same);
+        // An explicitly opened private host never falls back to the original
+        // detached document if host admission failed or the host was destroyed.
+        if (!tab.temporaryHostAttempted)
+            tab.temporarySession ??= createAssistantTemporaryConversation(view.contents);
+        const temporary = tab.temporarySession ? await tab.temporarySession.snapshot(same) :
+            { verified: false, messages: [], canSend: false, working: false, diagnostic: "unavailable" };
         if (!temporary.verified || !temporary.canSend)
             temporary.diagnostic = (tab.temporaryOpenDiagnostic ? tab.temporaryOpenDiagnostic + " " : "") + "snapshot=" + (temporary.diagnostic ?? "unavailable");
         if (!same())
@@ -1829,6 +1839,31 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
             delete tab.readyEvidence;
             delete tab.actionReview;
             delete tab.terminalReview;
+            const isolated = tab.projectSettingsHost;
+            if (isolated) {
+                if (isolated.route !== route || isolated.id !== projectId || !(operation === "settings-close" || operation === "settings-show-instructions" || operation === "recover"))
+                    return refuse("project-settings-host-stale");
+                const selected = () => compatible() && routeMatches() && tab.projectSettingsHost === isolated && !isolated.host.window.isDestroyed();
+                const receipt = await isolated.host.adapter.sidebarProjectMenu("https://chatgpt.com/", projectId, operation, typeof token === "string" ? token : undefined, undefined, selected);
+                if (operation === "settings-close" && receipt.outcome === "confirmed" && receipt.menuClosed === true) {
+                    isolated.host.close();
+                    delete tab.projectSettingsHost;
+                    return view.assistantProvider.sidebarProjectMenu(route, projectId, "close", isolated.primaryToken, undefined, compatible);
+                }
+                return receipt;
+            }
+            if (operation === "act" && action === "settings" && typeof token === "string" && before?.title) {
+                const selected = () => compatible() && routeMatches() && Boolean(view.assistantProvider.observeProjectMenu()?.id === projectId);
+                if (!await view.assistantProvider.admitProjectSettingsHost(route, projectId, token, selected))
+                    return { outcome: "refused", reason: "project-settings-host-admission", pending: true };
+                const opened = await openProjectSettingsHost(view.contents.session, projectId, before.title, selected);
+                if (!opened.host || !selected()) {
+                    opened.host?.close();
+                    return opened.receipt;
+                }
+                tab.projectSettingsHost = { host: opened.host, route, id: projectId, primaryToken: token };
+                return opened.receipt;
+            }
             const result = await view.assistantProvider.sidebarProjectMenu(route, projectId, operation, typeof token === "string" ? token : undefined, typeof action === "string" ? action : undefined, compatible, typeof text === "string" ? text : undefined)
                 .catch(() => ({ outcome: "uncertain", reason: "project-menu-unconfirmed", pending: view.assistantProvider.hasProjectMenu() }));
             if (operation === "recover" && terminalRecovery() && result.outcome === "confirmed" && tab.sidebarProjectReview?.id === projectId) {
@@ -1981,8 +2016,24 @@ ipcMain.handle("equinox-shell:assistant-temporary-open", async (event, value) =>
                 return { outcome: "uncertain" };
             const deadline = Date.now() + 3500;
             while (owner() && Date.now() < deadline) {
-                if (exactTemporaryHome(view.contents.getURL()) && await temporaryProbe(view.contents, "blank", owner, stage => { tab.temporaryOpenDiagnostic = "open=dispatched blank=" + stage; }))
+                if (exactTemporaryHome(view.contents.getURL())) {
+                    // The ordinary document was proved empty before the exact privacy
+                    // toggle. Its detached viewport cannot reliably paint the private
+                    // marker/composer. Admit only a new blank offscreen temporary home
+                    // after that observed route, preserving the sticky native tab.
+                    tab.temporaryHostAttempted = true;
+                    tab.temporarySession?.dispose();
+                    delete tab.temporarySession;
+                    const selected = () => owner() && tab.ephemeral === true && !view.contents.isDestroyed() && exactTemporaryHome(view.contents.getURL());
+                    const host = await openTemporaryOffscreenHost(view.contents.session, selected, stage => { tab.temporaryOpenDiagnostic = "open=dispatched blank=" + stage; });
+                    if (!host || !selected()) {
+                        host?.close();
+                        return { outcome: "uncertain" };
+                    }
+                    tab.temporaryHost = host;
+                    tab.temporarySession = createAssistantTemporaryConversation(host.window.webContents);
                     return { outcome: "confirmed" };
+                }
                 await new Promise(resolve => setTimeout(resolve, 100));
             }
             return { outcome: "uncertain" };

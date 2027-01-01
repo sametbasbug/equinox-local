@@ -5933,6 +5933,25 @@ export function createAssistantProviderAdapter(contents) {
             projectionRevision++;
         }
     }
+    // Read-only transfer proof for the exact current native project menu.
+    // Retain its existing token and physical menu as the primary lock;
+    // the independently rendered settings host may not act on other rows.
+    async function admitProjectSettingsHost(route, id, token, stillSelected) {
+        const session = projectMenuSession, start = epoch, same = () => alive() && stillSelected() && stableDocument() && epoch === start && canonicalRoute(contents.getURL()) === route && projectMenuSession === session;
+        if (busy || !session || session.route !== route || session.id !== id || session.epoch !== start || session.phase !== "open" || session.token !== token || !session.title || !session.items?.some(i => i.id === "settings" && !i.disabled) || !same())
+            return false;
+        busy = true;
+        try {
+            const receipt = await evaluate({ nonce: randomUUID(), expectedRoute: route, expiresAt: Date.now() + WAIT_MS, sidebarProject: { id, document: session.document, operation: "read-menu", menuOnly: true } });
+            return Boolean(same() && receipt?.documentNonce === session.document && receipt.sidebarProject?.status === "confirmed" && receipt.sidebarProject.title === session.title && receipt.sidebarProject.items?.some(i => i.id === "settings" && !i.disabled));
+        }
+        catch {
+            return false;
+        }
+        finally {
+            busy = false;
+        }
+    }
     async function sidebarProjectMenu(route, id, operation, token, choice, stillSelected, text) {
         const refused = (reason, closed = false) => ({ outcome: "refused", reason, pending: Boolean(projectMenuSession), ...(closed ? { menuClosed: true } : {}) });
         const uncertain = (reason) => ({ outcome: "uncertain", reason, pending: Boolean(projectMenuSession) });
@@ -6970,5 +6989,5 @@ export function createAssistantProviderAdapter(contents) {
         contents.removeListener("did-start-navigation", onNavigation);
         contents.removeListener("render-process-gone", onGone);
     }
-    return { snapshot, openHistoryCatalogue, readHistoryCatalogue, act, nativeMenu, sidebarProject, sidebarProjectMenu, projectCreate, sidebarLoadMore, hasProjectCreate: () => Boolean(projectCreateSession), observeProjectCreate: () => projectCreateSession ? { route: projectCreateSession.route, pending: projectCreateSession.phase !== "editing" } : null, observeProjectCreateTerminal: () => projectCreateTerminal ? { route: projectCreateTerminal.route, originRoute: projectCreateTerminal.originRoute } : null, retireProjectCreateTerminal: () => { projectCreateTerminal = null; }, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, observeProjectMenuTerminal: () => projectMenuTerminal ? { id: projectMenuTerminal.id, originRoute: projectMenuTerminal.originRoute, route: projectMenuTerminal.route } : null, retireProjectMenuTerminal: () => { projectMenuTerminal = null; }, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
+    return { snapshot, openHistoryCatalogue, readHistoryCatalogue, act, nativeMenu, sidebarProject, sidebarProjectMenu, admitProjectSettingsHost, projectCreate, sidebarLoadMore, hasProjectCreate: () => Boolean(projectCreateSession), observeProjectCreate: () => projectCreateSession ? { route: projectCreateSession.route, pending: projectCreateSession.phase !== "editing" } : null, observeProjectCreateTerminal: () => projectCreateTerminal ? { route: projectCreateTerminal.route, originRoute: projectCreateTerminal.originRoute } : null, retireProjectCreateTerminal: () => { projectCreateTerminal = null; }, hasProjectMenu: () => Boolean(projectMenuSession), observeProjectMenu: () => projectMenuSession ? { route: projectMenuSession.route, id: projectMenuSession.id, pending: projectMenuSession.phase !== "open", title: projectMenuSession.title } : null, observeProjectMenuTerminal: () => projectMenuTerminal ? { id: projectMenuTerminal.id, originRoute: projectMenuTerminal.originRoute, route: projectMenuTerminal.route } : null, retireProjectMenuTerminal: () => { projectMenuTerminal = null; }, hasNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), hasActiveNativeMenu: () => Boolean(nativeSession || projectMenuSession || projectCreateSession), prepareAttachment, checkAttachmentAdmission, confirmAttachment, cancelAttachment, removeOwnedAttachment, sendOwnedAttachment, dispose };
 }
