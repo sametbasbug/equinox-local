@@ -248,7 +248,7 @@ const DYNAMIC_TEXT_IDS = new Set([
     "browser-control-state", "apply-browser-settings", "browser-settings-note", "permissions-list", "agent-access-badge",
     "draft-dialog-copy", "draft-dialog-save", "task-draft-note", "chat-provider-status",
     "assistant-native-title", "assistant-native-status", "assistant-native-history-note", "assistant-native-welcome",
-    "assistant-native-empty-note", "assistant-native-notice", "assistant-native-home-avatar", "assistant-native-home-name",
+    "assistant-native-work-test", "assistant-native-work-test-status", "assistant-native-work-test-prepare", "assistant-native-work-test-inspect", "assistant-native-work-test-submit", "assistant-native-work-test-observe", "assistant-native-work-test-close", "assistant-native-empty-note", "assistant-native-notice", "assistant-native-home-avatar", "assistant-native-home-name",
     "assistant-native-account-name", "assistant-native-account-avatar", "assistant-native-account-caption",
     "assistant-native-progress-label", "assistant-native-model-label", "assistant-native-effort-label", "assistant-provider-note", "assistant-native-reconcile-note",
     "agent-control-badge", "agent-control-copy", "active-terminal-count", "active-process-count", "active-work-count",
@@ -4024,6 +4024,89 @@ function renderAssistantAttachment() {
             void invokeAssistantAttachment("acknowledge"); });
     }
 }
+let factoryWorkTestUi = null;
+let factoryWorkTestBusy = false;
+let factoryWorkTestNotice = null;
+function renderFactoryWorkTest(workMode, snapshot) {
+    const panel = $("assistant-native-work-test"), current = assistantSelectedTab;
+    if (factoryWorkTestUi && factoryWorkTestUi.tabId !== current) {
+        factoryWorkTestUi = null;
+        factoryWorkTestNotice = null;
+    }
+    const state = factoryWorkTestUi, available = Boolean(workMode && window.equinoxShell?.assistantWorkTest && (snapshot?.workTestAvailable || state));
+    panel.hidden = !available;
+    if (!available)
+        return;
+    const receipt = state?.receipt ?? factoryWorkTestNotice, controls = receipt?.controls, observation = receipt?.observation;
+    const safeReason = typeof receipt?.reason === "string" && /^[a-z0-9-]{1,100}$/u.test(receipt.reason) ? receipt.reason : "";
+    const parts = [];
+    if (factoryWorkTestBusy)
+        parts.push(localizeUiText("Checking Work test…"));
+    else if (observation?.phase === "answered" && observation.answer === "4")
+        parts.push(localizeUiText("Verified task answer:") + " 4");
+    else if (observation)
+        parts.push(localizeUiText("Task observation") + ": " + observation.phase + " (" + observation.route + ")");
+    else if (receipt)
+        parts.push(localizeUiText("Test status") + ": " + receipt.outcome + (safeReason ? " (" + safeReason + ")" : ""));
+    else
+        parts.push(localizeUiText("No task has been sent."));
+    if (controls && Array.isArray(controls.unknownTypes) && controls.unknownTypes.length === 4 && [controls.total, controls.submit, controls.buttons, controls.send, controls.safeSend, controls.startWork, controls.attach, controls.project, controls.skills, controls.desktop, controls.tools, controls.model, controls.popup, controls.unknown, controls.disabled, controls.fileInputs, ...(Array.isArray(controls.unknownTypes) ? controls.unknownTypes : [])].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 128)) {
+        parts.push("Controls: total=" + controls.total + " submit=" + controls.submit + " send=" + controls.send + " safe=" + controls.safeSend + " start=" + controls.startWork + " attachments=" + controls.attach + " project=" + controls.project + " skills=" + controls.skills + " desktop=" + controls.desktop + " tools=" + controls.tools + " model=" + controls.model + " popup=" + controls.popup + " unknown=" + controls.unknown + " disabled=" + controls.disabled + " files=" + controls.fileInputs + " unknown type=" + controls.unknownTypes.join("/"));
+        if (Array.isArray(controls.publicLabels) && controls.publicLabels.length <= 32 && controls.publicLabels.every(v => typeof v === "string" && v.length <= 80 && !/https?:|www\.|@|[\u0000-\u001f\u007f]/iu.test(v)))
+            parts.push(controls.publicLabels.join(" / "));
+    }
+    if (observation && typeof observation.diagnostic === "string" && /^[a-z0-9-]{1,80}$/u.test(observation.diagnostic))
+        parts.push(observation.diagnostic);
+    $("assistant-native-work-test-status").textContent = parts.join("\n");
+    const prepare = $("assistant-native-work-test-prepare"), inspect = $("assistant-native-work-test-inspect"), submit = $("assistant-native-work-test-submit"), observe = $("assistant-native-work-test-observe"), close = $("assistant-native-work-test-close");
+    prepare.hidden = !!state;
+    prepare.disabled = factoryWorkTestBusy || !snapshot?.conversationMode?.token;
+    inspect.hidden = !state || state.attempted || receipt?.outcome !== "prepared";
+    inspect.disabled = factoryWorkTestBusy;
+    submit.hidden = !state || state.attempted || receipt?.outcome !== "prepared" || receipt.ready !== true;
+    submit.disabled = factoryWorkTestBusy;
+    observe.hidden = !state?.attempted;
+    observe.disabled = factoryWorkTestBusy;
+    close.hidden = !state;
+    close.disabled = factoryWorkTestBusy;
+}
+async function invokeFactoryWorkTest(operation) {
+    const bridge = window.equinoxShell, current = assistantPresentationSnapshot, snapshot = current?.snapshot, state = factoryWorkTestUi;
+    if (!bridge?.assistantWorkTest || !current || current.tabId !== assistantSelectedTab || !snapshot?.modeRestricted || factoryWorkTestBusy)
+        return;
+    const token = operation === "prepare" ? snapshot.conversationMode?.token : state?.tabId === current.tabId ? state.token : undefined;
+    if (!token || operation === "prepare" && (!snapshot.workTestAvailable || state) || operation === "submit" && (!state || state.attempted || state.receipt.ready !== true || state.receipt.outcome !== "prepared"))
+        return;
+    factoryWorkTestBusy = true;
+    factoryWorkTestNotice = null;
+    if (operation === "submit" && state)
+        state.attempted = true;
+    renderFactoryWorkTest(true, snapshot);
+    try {
+        const receipt = await bridge.assistantWorkTest({ tabId: current.tabId, operation, token });
+        if (assistantSelectedTab !== current.tabId)
+            return;
+        if (operation === "close" && receipt.outcome === "confirmed") {
+            factoryWorkTestUi = null;
+            return;
+        }
+        const publicToken = receipt.token ?? state?.token;
+        if (publicToken && typeof publicToken === "string" && publicToken.length <= 128)
+            factoryWorkTestUi = { tabId: current.tabId, token: publicToken, receipt, attempted: operation === "submit" || state?.attempted === true };
+        else if (operation === "prepare")
+            factoryWorkTestNotice = receipt;
+    }
+    catch {
+        if (state)
+            state.receipt = { outcome: "uncertain", reason: "work-test-ipc-uncertain" };
+        else
+            factoryWorkTestNotice = { outcome: "uncertain", reason: "work-test-ipc-uncertain" };
+    }
+    finally {
+        factoryWorkTestBusy = false;
+        renderAssistantPresentation();
+    }
+}
 function renderTemporaryComposer(ephemeral, snapshot) {
     const form = $("assistant-native-temporary-form"), input = $("assistant-native-temporary-input"), send = $("assistant-native-temporary-send"), note = $("assistant-native-temporary-note");
     if (!ephemeral || temporaryDraftTab !== assistantSelectedTab) {
@@ -4140,6 +4223,7 @@ function renderAssistantPresentation() {
         $("assistant-native-retry").hidden = true;
         $("assistant-native-sign-in").hidden = true;
     }
+    renderFactoryWorkTest(workMode && !ephemeral, snapshot);
     const progressRow = $("assistant-native-progress"), progressLabel = $("assistant-native-progress-label");
     const progressChanged = progressRow.hidden !== (!progress || assistantProviderOpen) || progressLabel.textContent !== localizeUiText(progress);
     progressRow.hidden = !progress || assistantProviderOpen;
@@ -5950,6 +6034,9 @@ function bindAssistantPresentation() {
             return;
         void sendAssistantComposer(event);
     });
+    for (const [id, operation] of [["assistant-native-work-test-prepare", "prepare"], ["assistant-native-work-test-inspect", "inspect"], ["assistant-native-work-test-submit", "submit"], ["assistant-native-work-test-observe", "observe"], ["assistant-native-work-test-close", "close"]])
+        $(id).addEventListener("click", event => { if (event.isTrusted)
+            void invokeFactoryWorkTest(operation); });
     $("assistant-native-temporary-form").addEventListener("submit", event => event.preventDefault());
     $("assistant-native-temporary-send").addEventListener("click", event => { if (event.isTrusted)
         void sendTemporaryComposer(); });

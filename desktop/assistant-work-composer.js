@@ -27,20 +27,26 @@ function workPage(input) {
     const exactText = (editor) => ({ text: editor.textContent ?? "", render: editor.innerText });
     const empty = (editor) => { const value = exactText(editor); return !value.text.replace(/[\s\u200b]/gu, "") && !value.render.replace(/[\s\u200b]/gu, ""); };
     const valueIs = (editor, expected) => expected ? exactText(editor).text === expected && exactText(editor).render === expected : empty(editor);
+    let ownerFailure = "route";
     function owner(expected) {
+        ownerFailure = "route";
         if (!validTime())
             return null;
+        ownerFailure = "header";
         const mains = document.querySelectorAll('main[data-app-shell-main-surface="browser"]'), surfaces = document.querySelectorAll('[data-testid="app-shell-header-context-menu-surface"]'), groups = document.querySelectorAll('[role="group"][aria-label="Oluşturucu modu"],[role="group"][aria-label="Composer mode"]');
         const main = mains[0], group = groups[0], header = group?.closest("header");
         if (mains.length !== 1 || surfaces.length !== 1 || groups.length !== 1 || !main || !(group instanceof HTMLDivElement) || !(header instanceof HTMLElement) || header.parentElement !== main || surfaces[0]?.closest("header") !== header || !visible(main) || !visible(group) || !visible(header))
             return null;
+        ownerFailure = "mode";
         const modeButtons = [...group.querySelectorAll("button")], modeNames = [["Sohbet", "Chat"], ["Çalışma", "Work"]];
         if (modeButtons.length !== 2 || modeButtons.some((b, i) => b.parentElement !== group || b.type !== "button" || b.hasAttribute("form") || b.form || b.disabled || b.id || b.getAttribute("data-state") !== "closed" || b.hasAttribute("aria-label") || b.hasAttribute("aria-labelledby") || b.hasAttribute("aria-haspopup") || b.hasAttribute("aria-controls") || b.hasAttribute("aria-owns") || b.hasAttribute("aria-disabled") || b.hasAttribute("data-disabled") || b.hasAttribute("role") || b.closest('a,area,form,[role="link"],[target],[href]') || b.querySelector('button,a,input,textarea,select,[role="button"],[contenteditable]') || !visible(b) || !modeNames[i]?.includes(b.innerText.trim()) || b.hasAttribute("title") && !modeNames[i]?.includes(b.getAttribute("title") ?? "") || b.getAttribute("aria-pressed") !== (i === 1 ? "true" : "false")))
             return null;
+        ownerFailure = "composer";
         const editors = [...document.querySelectorAll('[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"],textarea')], forms = [...document.querySelectorAll('form[data-composer-placement="home"][data-thread-find-composer="true"]')];
         const editor = editors[0], form = forms[0];
-        if (editors.length !== 1 || forms.length !== 1 || !(editor instanceof HTMLElement) || !(form instanceof HTMLFormElement) || !main.contains(form) || !form.contains(editor) || form.hasAttribute("data-chatgpt-composer") || !visible(form) || !visible(editor) || !editor.matches('[contenteditable="true"][data-composer-markdown][role="textbox"][aria-multiline="true"]') || !["ChatGPT ile çalış", "Work with ChatGPT"].includes(editor.getAttribute("aria-label") ?? "") || editor.hasAttribute("aria-labelledby") || editor.hasAttribute("aria-disabled") || editor.hasAttribute("aria-readonly") || !valueIs(editor, expected) || editor.querySelector('a,img,svg,button,iframe,input,select,textarea,video,audio,canvas,[contenteditable],[data-inline-selection-pill],[app-mention-name]'))
+        if (editors.length !== 1 || forms.length !== 1 || !(editor instanceof HTMLElement) || !(form instanceof HTMLFormElement) || !main.contains(form) || !form.contains(editor) || form.hasAttribute("data-chatgpt-composer") || !visible(form) || !visible(editor) || !editor.matches('[contenteditable="true"][data-composer-markdown][role="textbox"][aria-multiline="true"]') || !["ChatGPT ile çalış", "Work with ChatGPT"].includes(editor.getAttribute("aria-label") ?? "") || editor.hasAttribute("aria-labelledby") || editor.getAttribute("aria-disabled") === "true" || editor.getAttribute("aria-readonly") === "true" || !valueIs(editor, expected) || editor.querySelector('a,img,svg,button,iframe,input,select,textarea,video,audio,canvas,[contenteditable],[data-inline-selection-pill],[app-mention-name]'))
             return null;
+        ownerFailure = "context";
         if (document.querySelector('[data-message-author-role],[data-accepted-prompt-id],form[data-logged-out],[data-testid*="approval"],iframe') ||
             [...document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]')].some(n => visible(n) || n.getAttribute("data-state") === "open" || n.matches("dialog[open],[aria-modal=true]") && !n.closest('[hidden],[inert],[data-state="closed"]')) ||
             [...form.querySelectorAll('input,select,textarea')].some(n => !(n instanceof HTMLInputElement) || n.type !== "file" || n.form !== form || n.files?.length !== 0) ||
@@ -48,7 +54,8 @@ function workPage(input) {
             form.querySelector('[aria-busy="true"],[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="upload-progress"],[class*="composer-attachment"],[data-testid="stop-button"],[data-system-hint-type],[data-inline-selection-pill],[app-mention-name],[data-testid*="project-chip"],[data-testid*="skill-chip"],[data-testid*="context-chip"]') ||
             [...form.querySelectorAll('button,[role="button"],[role="switch"],[role="checkbox"],[role="combobox"]')].some(n => ["aria-pressed", "aria-selected", "aria-checked", "aria-expanded"].some(a => n.getAttribute(a) === "true")))
             return null;
-        if (form.getAttribute("aria-busy") === "true" || form.getAttribute("aria-disabled") === "true" || [...form.elements].some(e => !form.contains(e)) || form.action !== location.href || form.target || document.querySelector('base[target]:not([target="_self"])') || form.hasAttribute("novalidate") || !validTime())
+        ownerFailure = "form";
+        if (form.getAttribute("aria-busy") === "true" || form.getAttribute("aria-disabled") === "true" || [...form.elements].some(e => !form.contains(e)) || form.action !== location.href || form.target || document.querySelector('base[target]:not([target="_self"])') || !validTime())
             return null;
         return { main, header, group, modeButtons, form, editor };
     }
@@ -119,7 +126,7 @@ function workPage(input) {
             return refuse("work-test-already-prepared");
         const o = owner("");
         if (!o)
-            return refuse("work-blank-owner");
+            return refuse("work-blank-" + ownerFailure);
         const lease = { token: input.token, expires: input.leaseExpires, owner: o, button: null, spent: false };
         world.__elWorkTestLease = lease;
         if (!selectEditor(o, "")) {
