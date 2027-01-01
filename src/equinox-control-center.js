@@ -4294,6 +4294,8 @@ function renderAssistantPresentation() {
     const externalDraft = !attachmentLocked && !!assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab) && !assistantProviderOpen;
     $("assistant-native-external-draft").hidden = !externalDraft;
     $("assistant-native-check-draft").disabled = !!assistantNativeAction || !!assistantMenuState || !!uncertain || assistantPresentationBusy;
+    $("assistant-native-recover-test-draft").hidden = !externalDraft || snapshot?.route !== "https://chatgpt.com/" || !snapshot?.factoryTestRecovery;
+    $("assistant-native-recover-test-draft").disabled = $("assistant-native-check-draft").disabled;
     const notice = assistantNativeNotice || (projectOperationBlocked(assistantSelectedTab) ? "Sidebar navigation could not be verified. Close this tab and reopen it to continue." : "") || (recovery && !ready ? "A menu needs recovery before conversation actions can continue." : externalDraft ? "The provider draft is preserved." : tool && !snapshot?.toolOwned ? "Confirm the selected tool in Files and tools before sending." : unsupported && !attachmentLocked && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
     $("assistant-native-notice").hidden = !notice;
     setText("assistant-native-notice", notice);
@@ -6223,6 +6225,16 @@ function bindAssistantPresentation() {
         const menu = assistantMenuState, query = $("assistant-native-history-query").value;
         if (menu?.kind === "history" && !menu.busy && menu.menu?.token && query.length <= 160)
             void invokeAssistantMenu(menu, "query", undefined, true, query);
+    });
+    $("assistant-native-recover-test-draft").addEventListener("click", async () => {
+        const current = assistantPresentationSnapshot, bridge = window.equinoxShell, status = $("assistant-native-recover-test-status");
+        if (!current || current.tabId !== assistantSelectedTab || !current.snapshot.factoryTestRecovery || !bridge?.assistantWorkTest)
+            return;
+        $("assistant-native-recover-test-draft").disabled = true;
+        const r = await bridge.assistantWorkTest({ tabId: current.tabId, operation: "recover-test-draft", token: "recover-test-draft" }).catch(() => ({ outcome: "uncertain", reason: "work-recovery-ipc" }));
+        status.hidden = false;
+        status.textContent = r.outcome === "confirmed" ? "Exact Factory test draft cleared." : "Draft preserved: " + r.reason;
+        invalidateAssistantPresentation(true);
     });
     $("assistant-native-check-draft").addEventListener("click", () => {
         if (assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab))
