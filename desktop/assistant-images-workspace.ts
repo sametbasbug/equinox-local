@@ -85,7 +85,7 @@ function pageImagesWorkspace(open:boolean,expiresAt:number,explicitClip:typeof a
   // Independent bilingual labels, not guessed locale from the heading or
   // an unrelated tablist aria-label. Physical reciprocal panel proof
   // below remains mandatory before the single personal-gallery click.
-  const explores=tabs.filter(t=>exactTab(t,["Keşfet","Explore"])),personal=tabs.filter(t=>exactTab(t,["Görsellerin","Your images"]));
+  const explores=tabs.filter(t=>exactTab(t,["Keşfet","Explore","Discover"])),personal=tabs.filter(t=>exactTab(t,["Görsellerin","Your images","Yours"]));
   const explore=explores[0],yours=personal[0];
   if(ax&&(tabs.some((t,i)=>t!==ax.tabs[i]||painted(t,60)!==ax.names[i]||t.getAttribute("aria-selected")!==String(ax.selected[i]))||ax.selected.filter(Boolean).length!==1))return refuse("images-workspace-ax-stale");
   if(explores.length!==1||personal.length!==1||!explore||!yours||explore===yours)return wait("images-workspace-tab-label-"+[explores.length,personal.length].join("-"));
@@ -171,14 +171,14 @@ async function readImagesAxTabs(contents:WebContents,current:()=>boolean,open:bo
       const state=ax?.properties?.filter(p=>p.name==="selected")??[],disabled=ax?.properties?.filter(p=>p.name==="disabled")??[];
       const safeName=typeof name==="string"&&name.length<=40&&/^[\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,4}$/u.test(name)?name:"";
       const selectedValue=state.length===1&&typeof state[0]?.value?.value==="boolean"?state[0].value!.value as boolean:null;
-      const code=proof.code|(!safeName?16:!["Explore","Keşfet","Your images","Görsellerin"].includes(safeName)?32:0)|(state.length!==1?64:0)|(state.length===1&&selectedValue===null?128:0)|(disabled.length>1?256:0)|(disabled.some(p=>p.value?.value!==false)?512:0);
+      const code=proof.code|(!safeName?16:!["Explore","Keşfet","Discover","Your images","Görsellerin","Yours"].includes(safeName)?32:0)|(state.length!==1?64:0)|(state.length===1&&selectedValue===null?128:0)|(disabled.length>1?256:0)|(disabled.some(p=>p.value?.value!==false)?512:0);
       codes.push(code);
       if(proof.code||!ax){physical=false;continue;}
       names.push(safeName);selected.push(selectedValue);backend.push(ax.backendDOMNodeId!);
     }
     const diagnostic=codes.some(Boolean)?"images-workspace-ax-tab-role-"+codes.join("-"):"";
     if(!physical||new Set(backend).size!==3)return failed("tab-role-"+codes.join("-"));
-    const pair=selected.filter(Boolean).length===1&&names.filter(n=>["Explore","Keşfet"].includes(n)).length===1&&names.filter(n=>["Your images","Görsellerin"].includes(n)).length===1;
+    const pair=selected.filter(Boolean).length===1&&names.filter(n=>["Explore","Keşfet","Discover"].includes(n)).length===1&&names.filter(n=>["Your images","Görsellerin","Yours"].includes(n)).length===1;
     const diagnosticReason=diagnostic||(!pair?"images-workspace-ax-tab-pair":"");
     const tree=await bounded("Page.getFrameTree") as {frameTree?:{frame?:{id?:string;url?:string}}};
     const frame=tree.frameTree?.frame;

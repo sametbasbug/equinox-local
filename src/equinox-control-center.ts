@@ -1809,7 +1809,7 @@ type AssistantWorkspaceCatalogue={kind:AssistantWorkspaceRequest["kind"];title:s
 type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;diagnostic?:string;observedTabLabels?:string[];catalogue?:AssistantWorkspaceCatalogue};
 function verifiedWorkspaceCatalogue(value:AssistantWorkspaceCatalogue|undefined,kind:AssistantWorkspaceRequest["kind"]){
   const text=(v:unknown,max:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=max&&!/[\u0000-\u001f\u007f]/u.test(v);
-  return value&&value.kind===kind&&text(value.title,100)&&typeof value.partial==="boolean"&&Array.isArray(value.items)&&value.items.length<=(kind==="plugins"||kind==="images"?160:100)&&value.items.every(item=>item&&text(item.title,200)&&(item.detail===undefined||text(item.detail,500))&&(item.status===undefined||text(item.status,100))&&(item.group===undefined||text(item.group,100))&&(kind!=="images"||Object.keys(item).length===1))&&(kind!=="images"||value.partial===true&&["Your images","Görsellerin"].includes(value.title))?value:null;
+  return value&&value.kind===kind&&text(value.title,100)&&typeof value.partial==="boolean"&&Array.isArray(value.items)&&value.items.length<=(kind==="plugins"||kind==="images"?160:100)&&value.items.every(item=>item&&text(item.title,200)&&(item.detail===undefined||text(item.detail,500))&&(item.status===undefined||text(item.status,100))&&(item.group===undefined||text(item.group,100))&&(kind!=="images"||Object.keys(item).length===1))&&(kind!=="images"||value.partial===true&&["Your images","Görsellerin","Yours"].includes(value.title))?value:null;
 }
 function canReadAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"]){
   const current=assistantPresentationSnapshot,snapshot=current?.snapshot;

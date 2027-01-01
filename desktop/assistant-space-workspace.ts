@@ -1,10 +1,12 @@
-import type { WebContents } from "electron";
+import {BrowserWindow,type WebContents} from "electron";
 import type { AssistantWorkspaceCatalogue, AssistantWorkspaceReceipt } from "./assistant-scheduled-workspace.js";
 import {createWorkspacePaintProof,applyWorkspaceExplicitClip} from "./assistant-workspace-paint.js";
 
 // Only exact visible names and the existing provider file/page label.
 // No preview/editor text, page content, identifiers, links, exports or clicks.
-function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,clip:typeof applyWorkspaceExplicitClip):{catalogue?:AssistantWorkspaceCatalogue;reason?:string}{
+type SpacePageResult={catalogue?:AssistantWorkspaceCatalogue;reason?:string;axCandidates?:number[];axReady?:number[]};
+type SpaceAxProof={grid:Element;links:Element[];names?:string[]};
+function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,clip:typeof applyWorkspaceExplicitClip,ax?:SpaceAxProof):SpacePageResult{
   if(location.href!=="https://chatgpt.com/space"||Date.now()>=expiresAt||document.readyState==="loading")return {reason:"workspace-space-route"};
   const {shown,clean,paintedLeaf,audit,activePopup}=paint(expiresAt,clip);
   const rawMains=[...document.querySelectorAll('main[data-app-shell-main-surface]')];
@@ -40,8 +42,53 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
   const exactRoute=(link:HTMLAnchorElement)=>{
     try{const u=new URL(link.href);return u.origin==="https://chatgpt.com"&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/space\/(?:page_[a-f0-9]{32}|file\/libfile_[a-f0-9]{32})$/u.test(u.pathname)?u.pathname:null;}catch{return null;}
   };
+  if(ax&&ax.grid!==grid)return {reason:"workspace-space-ax-grid"};
+  const allLinks=[...grid.querySelectorAll('a[data-library-item-action]')];
+  if(allLinks.length>160)return {reason:"workspace-space-link-budget"};
   const paths=new Map<string,number>();
-  for(const link of grid.querySelectorAll('a[data-library-item-action]')){if(Date.now()>=expiresAt)return {reason:"workspace-space-budget"};if(!(link instanceof HTMLAnchorElement))continue;const route=exactRoute(link);if(route)paths.set(route,(paths.get(route)??0)+1);}
+  for(const link of allLinks){if(Date.now()>=expiresAt)return {reason:"workspace-space-budget"};if(!(link instanceof HTMLAnchorElement))continue;const route=exactRoute(link);if(route)paths.set(route,(paths.get(route)??0)+1);}
+  // A fallback title must be the exact leaf inside a visible, typed
+  // canonical link's own visible name cell. Logical presentation only:
+  // never permit hidden/inert, zero-opacity, filter or arbitrary clipping.
+  const logicalTitle=(title:Element,link:HTMLAnchorElement,name:Element,row:Element)=>{
+    if(!(title instanceof HTMLElement)||title.tagName!=="SPAN"||title.children.length||title.childNodes.length>16||!shown(name)||!shown(row)||title.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]')||link.hasAttribute("aria-labelledby")||link.hasAttribute("title")||row.hasAttribute("aria-labelledby"))return "";
+    const text=clean(title.textContent,200);
+    if(!text||clean(title.innerText,200)!==text||title.hasAttribute("aria-labelledby")||title.hasAttribute("aria-label")&&clean(title.getAttribute("aria-label"),200)!==text||title.hasAttribute("title")&&clean(title.getAttribute("title"),200)!==text||link.hasAttribute("role")&&link.getAttribute("role")!=="link"||![7,9].includes(audit(title)))return "";
+    if([...title.childNodes].some(n=>n.nodeType!==Node.TEXT_NODE&&n.nodeType!==Node.COMMENT_NODE))return "";
+    let depth=0,mask=false,alpha=1;const bounds={left:0,top:0,right:innerWidth,bottom:innerHeight};
+    for(let n:Element|null=title;n&&n!==row;n=n.parentElement){
+      if(++depth>20||Date.now()>=expiresAt)return "";
+      const v=getComputedStyle(n),opacity=Number(v.opacity);alpha*=opacity;
+      if(n.matches('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]')||v.display==="none"||v.visibility!=="visible"||v.contentVisibility==="hidden"||!Number.isFinite(alpha)||alpha<0.05||v.filter!=="none")return "";
+      if(clip(n,v,bounds,expiresAt))return "";
+      const noBox=v.display==="contents"||v.display==="inline"&&/^(?:SPAN|B|I|EM|STRONG|SMALL|LABEL)$/u.test(n.tagName);
+      if(n instanceof HTMLElement&&!noBox){
+        const r=n.getBoundingClientRect(),x=r.left+n.clientLeft,y=r.top+n.clientTop;
+        const contain=/(?:^|\s)(?:paint|strict|content)(?:\s|$)/u.test(v.contain)||v.contentVisibility==="auto";
+        if(contain||["hidden","clip","scroll","auto"].includes(v.overflowX)){bounds.left=Math.max(bounds.left,x);bounds.right=Math.min(bounds.right,x+n.clientWidth);}
+        if(contain||["hidden","clip","scroll","auto"].includes(v.overflowY)){bounds.top=Math.max(bounds.top,y);bounds.bottom=Math.min(bounds.bottom,y+n.clientHeight);}
+      }
+      if(bounds.right<=bounds.left||bounds.bottom<=bounds.top)return "";
+      if(v.maskImage&&v.maskImage!=="none")mask=true;
+    }
+    const tstyle=getComputedStyle(title);
+    if(parseFloat(tstyle.fontSize)<=0||[tstyle.color,tstyle.webkitTextFillColor].some(v=>v==="transparent"||/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(v)||/\/\s*0(?:\.0+)?%?\s*\)$/u.test(v)))return "";
+    const cell=name.getBoundingClientRect(),rr=row.getBoundingClientRect();
+    const inside=(r:DOMRect)=>r.width>0&&r.height>0&&r.left>=Math.max(cell.left,rr.left,bounds.left)-1&&r.right<=Math.min(cell.right,rr.right,bounds.right)+1&&r.top>=Math.max(cell.top,rr.top,bounds.top)-1&&r.bottom<=Math.min(cell.bottom,rr.bottom,bounds.bottom)+1;
+    // A true boxless leaf can lack its own rect, but its direct text
+    // must still have a positive range inside its verified visible cell.
+    if(!mask&&tstyle.display!=="contents"&&getComputedStyle(link).display!=="contents")return "";
+    let glyphs=0;
+    for(const child of title.childNodes){
+      if(!child.textContent?.trim())continue;
+      const range=document.createRange();range.selectNodeContents(child);
+      const rects=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+      if(!rects.length||rects.length>64||rects.some(r=>!inside(r)))return "";
+      glyphs+=rects.length;
+    }
+    return glyphs?text:"";
+  };
+  const candidates:number[]=[],ready:number[]=[],titleAudit=new Map<number,number>();
   const items:AssistantWorkspaceCatalogue["items"]=[];let rowOK=0,columnsOK=0,linkOK=0,pathOK=0,labelOK=0;const linkShape=[0,0,0,0,0,0,0];
   for(const row of rows){
     if(Date.now()>=expiresAt)return {reason:"workspace-space-budget"};
@@ -56,10 +103,21 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
     // A hidden/clip/opacity ancestor still defeats the title's full proof.
     const shape=[links.length===1&&row.querySelectorAll('a[data-library-item-action]').length===1,titles.length===1&&row.querySelectorAll('[data-library-item-title]').length===1,link instanceof HTMLAnchorElement,Boolean(link&&title&&link.contains(title)&&title.closest('a')===link),Boolean(title&&shown(title)),Boolean(link&&!link.hasAttribute('download')&&!link.hasAttribute('target')),Boolean(link&&!link.querySelector('a,button,input,textarea,select,[role="button"],[contenteditable],iframe'))];
     shape.forEach((ok,index)=>{if(ok)linkShape[index]!++;});
-    if(shape.some(ok=>!ok)||!(link instanceof HTMLAnchorElement)||!title)continue;
+    if(shape.some((ok,index)=>index!==4&&!ok)||!(link instanceof HTMLAnchorElement)||!title)continue;
     linkOK++;const path=exactRoute(link);if(!path||paths.get(path)!==1)continue;
-    pathOK++;const label=paintedLeaf(title,200),accessible=clean(link.getAttribute('aria-label'),210),rowLabel=clean(row.getAttribute('aria-label'),210);
-    if(!label||!accessible||accessible!==rowLabel)continue;
+    pathOK++;let label=shape[4]?paintedLeaf(title,200):"";const accessible=clean(link.getAttribute('aria-label'),210),rowLabel=clean(row.getAttribute('aria-label'),210);
+    if(!accessible||accessible!==rowLabel)continue;
+    if(!label){
+      const code=audit(title);titleAudit.set(code,(titleAudit.get(code)??0)+1);const logical=logicalTitle(title,link,name,row);
+      if(!logical||(path.startsWith('/space/page_')?logical!==accessible:!accessible.startsWith(logical)||!/^\.[a-z0-9]{1,8}$/iu.test(accessible.slice(logical.length))))continue;
+      if(ax){
+        const index=ax.links.indexOf(link);
+        if(index<0)continue;
+        if(!ax.names){ready.push(index);continue;}
+        if(ax.names[index]!==accessible)continue;
+        label=logical;
+      }else{const index=allLinks.indexOf(link);if(index>=0&&candidates.length<24)candidates.push(index);continue;}
+    }
     labelOK++;if(path.startsWith('/space/page_')){if(accessible!==label)continue;items.push({title:label,...(group?{group}:{}),status:knownTR?"Sayfa":"Page"});}
     else{
       if(!accessible.startsWith(label))continue;
@@ -69,10 +127,78 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
     }
     if(items.length>=100)break;
   }
-  if(!items.length||Date.now()>=expiresAt)return {reason:columnsOK&&!linkOK?"workspace-space-link-"+linkShape.join("-"):"workspace-space-item-proof-"+[rows.length,rowOK,columnsOK,linkOK,pathOK,labelOK].join("-")};
+  if(ax&&!ax.names)return {axReady:ready};
+  if(!items.length||Date.now()>=expiresAt)return {...(candidates.length&&!ax?{axCandidates:candidates}:{}),reason:columnsOK&&!linkOK?"workspace-space-link-"+linkShape.join("-"):"workspace-space-item-proof-"+[rows.length,rowOK,columnsOK,linkOK,pathOK,labelOK,...[0,3,4,5,7,8,9].map(code=>titleAudit.get(code)??0)].join("-")};
   // The visible Space catalogue is intrinsically a partial library view; no claim
   // that all Space documents are loaded, visible or accessible.
   return {catalogue:{kind:"space",title:"Space",items,partial:true}};
+}
+// Only this owned, hidden Space compositor may use fixed CDP methods.
+// Stage exact candidate physical objects in an isolated execution context,
+// re-prove visibility/ownership before requesting any AX name, then bind the
+// same object references and matching AX names to a final DOM read.
+async function readSpaceAxLinks(contents:WebContents,current:()=>boolean,indices:number[],expiresAt:number):Promise<SpacePageResult>{
+  const fail=(reason:string):SpacePageResult=>({reason:"workspace-space-ax-"+reason});
+  const owner=BrowserWindow.fromWebContents(contents);
+  if(!owner||owner.isDestroyed()||owner.isVisible()||!contents.isOffscreen()||contents.debugger.isAttached()||!current()||!indices.length||indices.length>24||new Set(indices).size!==indices.length||indices.some(i=>!Number.isSafeInteger(i)||i<0||i>=160))return fail("owner");
+  let attached=false,timer:ReturnType<typeof setTimeout>|undefined;
+  const alive=()=>current()&&Date.now()<expiresAt&&!owner.isDestroyed()&&!owner.isVisible()&&contents.isOffscreen();
+  const bounded=async(method:string,params:Record<string,unknown>={})=>{
+    if(!alive())throw new Error("stale");
+    try{
+      const v=await Promise.race([contents.debugger.sendCommand(method,params),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("deadline")),Math.max(1,expiresAt-Date.now()));})]);
+      if(!alive())throw new Error("stale");return v;
+    }finally{if(timer)clearTimeout(timer);timer=undefined;}
+  };
+  const nodeId=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>0;
+  const query=async(parent:number,selector:string,maximum:number)=>{
+    const result=await bounded("DOM.querySelectorAll",{nodeId:parent,selector}) as {nodeIds?:unknown[]};
+    return result.nodeIds&&result.nodeIds.length<=maximum&&result.nodeIds.every(nodeId)?result.nodeIds:[];
+  };
+  try{
+    contents.debugger.attach("1.3");attached=true;
+    const doc=await bounded("DOM.getDocument",{depth:0}) as {root?:{nodeId?:number}};
+    if(!nodeId(doc.root?.nodeId))return fail("document");
+    const main=await query(doc.root.nodeId,'main[data-app-shell-main-surface]',1);
+    if(main.length!==1)return fail("main");
+    const grids=await query(main[0]!,'[role="grid"]',1);
+    if(grids.length!==1)return fail("grid");
+    const anchors=await query(grids[0]!,'a[data-library-item-action]',160);
+    if(indices.some(i=>!anchors[i]))return fail("count");
+    const tree=await bounded("Page.getFrameTree") as {frameTree?:{frame?:{id?:string;url?:string}}};
+    const frame=tree.frameTree?.frame;
+    if(!frame?.id||frame.url!=="https://chatgpt.com/space")return fail("frame");
+    const world=await bounded("Page.createIsolatedWorld",{frameId:frame.id,worldName:"EL Space AX proof"}) as {executionContextId?:number};
+    if(!nodeId(world.executionContextId))return fail("world");
+    const resolve=async(nodeId:number)=>{
+      const r=await bounded("DOM.resolveNode",{nodeId,executionContextId:world.executionContextId,objectGroup:"EL Space AX proof"}) as {object?:{objectId?:string}};
+      return r.object?.objectId;
+    };
+    const gridObject=await resolve(grids[0]!);
+    if(!gridObject)return fail("grid-object");
+    const links:string[]=[];
+    for(const i of indices){const object=await resolve(anchors[i]!);if(!object)return fail("link-object");links.push(object);}
+    const run=async(names?:string[])=>{
+      const result=await bounded("Runtime.callFunctionOn",{objectId:gridObject,functionDeclaration:`function(...links){return (${spaceCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()},${applyWorkspaceExplicitClip.toString()},{grid:this,links${names?",names:"+JSON.stringify(names):""}})}`,arguments:links.map(objectId=>({objectId})),returnByValue:true}) as {result?:{value?:SpacePageResult};exceptionDetails?:unknown};
+      return !result.exceptionDetails&&result.result?.value?result.result.value:fail("receipt");
+    };
+    const initial=await run();
+    const admitted=initial.axReady;
+    if(!admitted?.length||admitted.length>links.length||new Set(admitted).size!==admitted.length||admitted.some(i=>!Number.isSafeInteger(i)||i<0||i>=links.length))return fail("preflight");
+    const names=Array<string>(links.length).fill("");
+    for(const i of admitted){
+      // Re-prove physical ownership and visibility immediately before
+      // reading the exact link node; never inspect the full AX tree.
+      const fresh=await run();if(!fresh.axReady?.includes(i))continue;
+      const ax=await bounded("Accessibility.getPartialAXTree",{objectId:links[i],fetchRelatives:false}) as {nodes?:Array<{ignored?:boolean;backendDOMNodeId?:number;role?:{value?:unknown};name?:{value?:unknown}}>};
+      const n=ax.nodes?.length===1?ax.nodes[0]:undefined,name=n?.name?.value;
+      if(n?.ignored!==false||!nodeId(n.backendDOMNodeId)||n.role?.value!=="link"||typeof name!=="string"||!name||name.length>210||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(name))continue;
+      names[i]=name;
+    }
+    if(!names.some(Boolean))return fail("link-role");
+    return await run(names);
+  }catch{return fail("uncertain");}
+  finally{if(timer)clearTimeout(timer);if(attached&&!contents.isDestroyed()&&contents.debugger.isAttached())try{contents.debugger.detach();}catch{}}
 }
 export async function readSpaceWorkspace(contents:WebContents,stillSelected:()=>boolean):Promise<AssistantWorkspaceReceipt>{
   const deadline=Date.now()+7000;
@@ -83,11 +209,14 @@ export async function readSpaceWorkspace(contents:WebContents,stillSelected:()=>
     if(!compatible()){await new Promise<void>(resolve=>setTimeout(resolve,120));continue;}
     const expiresAt=Math.min(deadline,Date.now()+2200);let timer:ReturnType<typeof setTimeout>|undefined;
     try{
-      const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1014,[{code:`(${spaceCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()},${applyWorkspaceExplicitClip.toString()})`}]),
-        new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expiresAt-Date.now()));})]) as {catalogue?:AssistantWorkspaceCatalogue;reason?:string}|null;
+      let result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1014,[{code:`(${spaceCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()},${applyWorkspaceExplicitClip.toString()})`}]),
+        new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expiresAt-Date.now()));})]) as SpacePageResult|null;
+      if(timer){clearTimeout(timer);timer=undefined;}
+      if(!compatible())break;
+      if(!result?.catalogue&&result?.axCandidates?.length)result=await readSpaceAxLinks(contents,compatible,result.axCandidates,Math.min(deadline,Date.now()+2200));
       const catalogue=result?.catalogue;if(result?.reason&&/^workspace-space-[a-z0-9-]{1,48}$/u.test(result.reason))lastReason=result.reason;
       if(!compatible())break;
-      if(catalogue&&Date.now()<expiresAt){const current=JSON.stringify(catalogue);stable=fingerprint===current?stable+1:1;fingerprint=current;if(stable>=2)return{outcome:"confirmed",catalogue};}
+      if(catalogue&&compatible()){const current=JSON.stringify(catalogue);stable=fingerprint===current?stable+1:1;fingerprint=current;if(stable>=2)return{outcome:"confirmed",catalogue};}
       else{stable=0;fingerprint="";}
     }catch{stable=0;fingerprint="";}finally{if(timer)clearTimeout(timer);}
     await new Promise<void>(resolve=>setTimeout(resolve,180));
