@@ -87,7 +87,7 @@ type AssistantTranscriptReceipt=AssistantProviderReceipt&{menu?:AssistantTranscr
 type AssistantSidebarProjectRequest={tabId:string;route:string;token:string;id:string;operation:"expand"|"collapse"|"open"|"select"};
 type AssistantProviderSnapshot = {
   status:"ready"|"provider"|"loading";route:string|null;token:string|null;title:string;
-  working:boolean;canSend:boolean;canStop:boolean;conversationMode?:{mode:"chat"|"work";token:string|null};modeRestricted?:true;ephemeral?:true;temporaryVerified?:boolean;temporary?:{verified:boolean;token?:string;messages:Array<{id:string;role:"user"|"assistant";text:string;complex:false}>;canSend:boolean;working:boolean;uncertain?:true;diagnostic?:string};temporaryAvailable?:true;returnReady?:boolean;attachment?:AssistantAttachmentState;transcriptAction?:AssistantTranscriptMeta;projectMenu?:{route:string;id:string;pending:boolean};projectSources?:{route:string;id:string;pending:boolean;upload?:AssistantProjectSourceUpload};projectCreate?:{route:string;pending:boolean};
+  working:boolean;canSend:boolean;canStop:boolean;conversationMode?:{mode:"chat"|"work";token:string|null;workDiagnostic?:string};modeRestricted?:true;ephemeral?:true;temporaryVerified?:boolean;temporary?:{verified:boolean;token?:string;messages:Array<{id:string;role:"user"|"assistant";text:string;complex:false}>;canSend:boolean;working:boolean;uncertain?:true;diagnostic?:string};temporaryAvailable?:true;returnReady?:boolean;attachment?:AssistantAttachmentState;transcriptAction?:AssistantTranscriptMeta;projectMenu?:{route:string;id:string;pending:boolean};projectSources?:{route:string;id:string;pending:boolean;upload?:AssistantProjectSourceUpload};projectCreate?:{route:string;pending:boolean};
   messages:Array<{id:string;role:"user"|"assistant";text:string;complex:boolean;blocks?:AssistantProviderBlock[];turnId?:string;projectionReason?:string;providerControls?:boolean}>;
   conversations:Array<{id:string;title:string;active:boolean;group?:string}>;sidebar?:AssistantSidebar;historyCatalogue?:{token:string;rows:Array<{id:string;title:string}>;state:"available"|"at-end"|"limit"|"unavailable"};
   user?:{name:string;avatar:string|null};userName?:string;userAvatar?:string|null;modelLabel?:string;effortLabel?:string;toolLabel?:string;toolOwned?:boolean;toolMode?:"web-search"|"image";toolRemovable?:boolean;activity?:AssistantProviderActivity[];reason?:string;eligibilityReason?:string;
@@ -2882,6 +2882,8 @@ function renderAssistantPresentation(){
   if(workMode&&!ephemeral){
     $("assistant-native-empty").hidden=false;$("assistant-native-welcome").textContent=localizeUiText("Work mode");
     $("assistant-native-empty-note").hidden=false;setText("assistant-native-empty-note","The provider mode is synchronized across tabs. Work sending and task controls are not available in Assistant yet. Switch to Chat to continue.");
+    const diagnostic=snapshot?.conversationMode?.mode==="work"?snapshot.conversationMode.workDiagnostic:undefined;
+    if(typeof diagnostic==="string"&&diagnostic.length<=160&&/^work-gate owner=\d{1,3}\/\d{1,3}\/[01]\/[01]\/[01] controls=\d{1,3}(?:\/\d{1,3}){10} flags=[01]\/[01]\/[01]\/[01]\/\d{1,3}\/[01]$/u.test(diagnostic))$("assistant-native-empty-note").textContent+=" ("+diagnostic+")";
     $("assistant-native-retry").hidden=true;$("assistant-native-sign-in").hidden=true;
   }
   const progressRow=$("assistant-native-progress"),progressLabel=$("assistant-native-progress-label");

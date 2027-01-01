@@ -1239,7 +1239,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
     const modeToken=randomUUID();
     const observed=await probeConversationMode(view.contents,modeToken,same);
     if(!same())return null;
-    if(observed){setAssistantModeBlocked(observed.mode!=="chat");if(observed.mode!=="unknown")conversationMode={mode:observed.mode,token:observed.idle?modeToken:null};}
+    if(observed){setAssistantModeBlocked(observed.mode!=="chat");if(observed.mode!=="unknown")conversationMode={mode:observed.mode,token:observed.idle?modeToken:null,...(observed.mode==="work"&&typeof observed.workDiagnostic==="string"&&observed.workDiagnostic.length<=160&&/^work-gate owner=\d{1,3}\/\d{1,3}\/[01]\/[01]\/[01] controls=\d{1,3}(?:\/\d{1,3}){10} flags=[01]\/[01]\/[01]\/[01]\/\d{1,3}\/[01]$/u.test(observed.workDiagnostic)?{workDiagnostic:observed.workDiagnostic}:{})};}
     if(conversationMode)tab.modeEvidence=conversationMode;else delete tab.modeEvidence;
   }else delete tab.modeEvidence;
   if(assistantModeBlocked)return {tabId:id,snapshot:{...presentationUnavailable("provider","work-mode"),title:"Work mode",conversationMode,modeRestricted:true}};

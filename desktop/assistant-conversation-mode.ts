@@ -1,11 +1,11 @@
 import type {WebContents} from "electron";
 export type ConversationMode="chat"|"work";
-export type ConversationModeEvidence={mode:ConversationMode;token:string|null};
+export type ConversationModeEvidence={mode:ConversationMode;token:string|null;workDiagnostic?:string};
 export type ConversationModeReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string};
 const HOME="https://chatgpt.com/";
 // The mode is synchronized across provider tabs. Only the exact blank
 // root composer and the existing, independently owned toggle are admitted.
-function modePage(input:{op:"read"|"switch";token:string;mode?:ConversationMode;expires:number}):{mode:ConversationMode|"unknown";idle:boolean;dispatched?:true}|null{
+function modePage(input:{op:"read"|"switch";token:string;mode?:ConversationMode;expires:number}):{mode:ConversationMode|"unknown";idle:boolean;dispatched?:true;workDiagnostic?:string}|null{
   if(location.href!=="https://chatgpt.com/"||Date.now()>=input.expires||document.readyState==="loading")return null;
   const visible=(n:Element)=>{const r=n.getBoundingClientRect();if(!n.isConnected||r.width<=0||r.height<=0||n.closest('[hidden],[inert],[aria-hidden="true"],.sr-only'))return false;for(let p:Element|null=n,d=0;p&&d<32;p=p.parentElement,d++){const s=getComputedStyle(p);if(s.visibility!=="visible"||s.display==="none"||Number(s.opacity)===0)return false;}return true;};
   const mains=document.querySelectorAll('main[data-app-shell-main-surface="browser"]'),surfaces=document.querySelectorAll('[data-testid="app-shell-header-context-menu-surface"]');
@@ -33,10 +33,49 @@ function modePage(input:{op:"read"|"switch";token:string;mode?:ConversationMode;
     Array.from(form.querySelectorAll('input,select,textarea')).every(n=>n instanceof HTMLInputElement&&n.type==='file'&&n.files?.length===0)&&Array.from(document.querySelectorAll('input[type="file"]')).every(n=>n instanceof HTMLInputElement&&n.files?.length===0)&&
     !form.querySelector('[aria-busy="true"],[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="upload-progress"],[class*="composer-attachment"],[data-testid="stop-button"],[data-system-hint-type],[data-inline-selection-pill],[app-mention-name]')&&
     !Array.from(form.querySelectorAll('button,[role="button"],[role="switch"]')).some(n=>['aria-pressed','aria-selected','aria-checked'].some(a=>n.getAttribute(a)==='true')));
+  // Work uses a distinct provider composer. This is a structural census,
+  // not a send or tool admission. No project names, prompt values, IDs,
+  // routes, raw labels or HTML leave the isolated context.
+  const workStructure=()=>{
+    const bit=(v:unknown)=>v?1:0,count=(v:number)=>Math.min(999,v);
+    const root=Boolean(forms.length===1&&form instanceof HTMLFormElement&&main?.contains(form)&&!form.hasAttribute("data-chatgpt-composer")&&visible(form));
+    const field=Boolean(root&&editorNodes.length===1&&editor instanceof HTMLElement&&form!.contains(editor)&&editor.matches('[contenteditable="true"][data-composer-markdown][role="textbox"][aria-multiline="true"]')&&visible(editor)&&["ChatGPT ile çalış","Work with ChatGPT"].includes(label??'')&&!editor.hasAttribute("aria-labelledby"));
+    const prefix="work-gate owner="+[count(forms.length),count(editorNodes.length),bit(root),bit(field),bit(idle)].join("/");
+    if(!root||!field||!(form instanceof HTMLFormElement))return prefix+" controls=0/0/0/0/0/0/0/0/0/0/0 flags=0/0/0/0/0/0";
+    const rows=form.querySelectorAll('button,[role="button"],[role="switch"],[role="checkbox"],[role="combobox"]'),fields=form.querySelectorAll('input,select,textarea');
+    if(rows.length>128||fields.length>64||Date.now()>=input.expires)return prefix+" controls=999/0/0/0/0/0/0/0/0/0/0 flags=0/0/0/0/0/0";
+    const controls=Array.from(rows).filter(n=>visible(n)&&n.closest('form')===form&&!n.parentElement?.closest('button,[role="button"],[role="switch"],[role="checkbox"],[role="combobox"]'));
+    const names=[
+      /^(?:Send|Send prompt|Send message|Gönder|İlet|Mesajı gönder)$/u,
+      /^(?:Add files and more|Dosya ve daha fazlasını ekle|Dosyaları ve daha fazlasını ekle|Attach files|Dosya ekle)$/u,
+      /^(?:Project|Select project|Choose project|Proje|Proje seç)$/u,
+      /^(?:Skills|Select skills|Choose skills|Beceriler|Beceri seç)$/u,
+      /^(?:Desktop|Computer use|Masaüstü|Bilgisayar kullanımı)$/u,
+      /^(?:Tools|Select tools|Choose tools|Araçlar|Araç seç)$/u,
+      /^(?:Choose model|Select model|Choose ChatGPT model|Model seç|ChatGPT modelini seç)$/u
+    ];
+    const exact=(node:Element,pattern:RegExp)=>{
+      const collapse=(text:string)=>text.replace(/\s+/gu," ").trim();
+      const evidence=[node.getAttribute("aria-label"),node.getAttribute("title"),node instanceof HTMLElement?node.innerText:null].filter(v=>v!==null&&Boolean(collapse(v))).map(v=>collapse(v!));
+      if(node.hasAttribute("aria-labelledby"))return false;
+      return evidence.length>0&&evidence.every(v=>pattern.test(v));
+    };
+    const buckets=names.map(pattern=>controls.filter(node=>exact(node,pattern)));
+    const unknown=controls.filter(node=>!buckets.some(bucket=>bucket.includes(node))).length;
+    const submit=controls.filter(n=>n instanceof HTMLButtonElement&&n.type==="submit"&&n.form===form);
+    const send=buckets[0]!.filter(n=>submit.includes(n));
+    const button=send.length===1&&send[0] instanceof HTMLButtonElement?send[0]:null;
+    const safeSend=Boolean(button&&!button.hasAttribute("form")&&!button.matches('[formaction],[formmethod],[formtarget],[formenctype],[formnovalidate]')&&!button.hasAttribute("aria-haspopup")&&!button.hasAttribute("aria-controls")&&!button.hasAttribute("aria-owns")&&!button.closest('a,area,[role="link"]')&&!button.querySelector('a,button,input,select,textarea,[role="button"]'));
+    const popup=controls.filter(n=>["menu","dialog","listbox"].includes(n.getAttribute("aria-haspopup")??"")).length;
+    const files=Array.from(fields).filter(n=>n instanceof HTMLInputElement&&n.type==="file"&&n.form===form);
+    const sameAction=form.action===location.href&&!form.target&&!document.querySelector('base[target]:not([target="_self"])');
+    return prefix+" controls="+[controls.length,submit.length,...buckets.map(b=>b.length),popup,unknown].map(count).join("/")+
+      " flags="+[bit(sameAction),bit(button),bit(safeSend),bit(button?.disabled||button?.getAttribute("aria-disabled")==="true"),count(files.length),bit(files.every(file=>file instanceof HTMLInputElement&&file.files!==null&&file.files.length===0))].join("/");
+  };
   const world=window as Window&{__equinoxModeAdmission?:{token:string;group:Element;buttons:Element[];mode:ConversationMode;expires:number}};
   if(input.op==='read'){
     if(idle)world.__equinoxModeAdmission={token:input.token,group,buttons,mode,expires:input.expires+2500};else delete world.__equinoxModeAdmission;
-    return{mode,idle};
+    return{mode,idle,...(mode==="work"?{workDiagnostic:workStructure()}: {})};
   }
   const prior=world.__equinoxModeAdmission;delete world.__equinoxModeAdmission;
   if(!prior||prior.token!==input.token||Date.now()>=prior.expires||!idle||prior.group!==group||prior.mode!==mode||prior.buttons.some((b,i)=>b!==buttons[i])||!input.mode||input.mode===mode||Date.now()>=input.expires)return{mode,idle};
@@ -46,7 +85,7 @@ export async function probeConversationMode(contents:WebContents,token:string,st
   if(contents.isDestroyed()||contents.isLoadingMainFrame()||contents.getURL()!==HOME||!still())return null;
   const expires=Date.now()+1000;let timer:ReturnType<typeof setTimeout>|undefined;
   try{const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1022,[{code:`(${modePage.toString()})(${JSON.stringify({op:mode?'switch':'read',token,mode,expires})})`}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),1000);})]);
-    return still()&&!contents.isDestroyed()&&contents.getURL()===HOME&&result&&['chat','work','unknown'].includes(result.mode)&&typeof result.idle==='boolean'?result as {mode:ConversationMode|"unknown";idle:boolean;dispatched?:true}:null;
+    return still()&&!contents.isDestroyed()&&contents.getURL()===HOME&&result&&['chat','work','unknown'].includes(result.mode)&&typeof result.idle==='boolean'?result as {mode:ConversationMode|"unknown";idle:boolean;dispatched?:true;workDiagnostic?:string}:null;
   }catch{return null;}finally{if(timer)clearTimeout(timer);}
 }
 
