@@ -23,6 +23,7 @@ import { openShellPreferences } from "./shell-preferences.js";
 import {probeConversationMode,otherConversationModeIdle,type ConversationModeEvidence} from "./assistant-conversation-mode.js";
 import {hasTemporaryMarker,exactTemporaryHome,temporaryProbe} from "./assistant-temporary.js";
 import {createAssistantTemporaryConversation} from "./assistant-temporary-conversation.js";
+import {openTemporaryOffscreenHost,type AssistantTemporaryHost} from "./assistant-temporary-host.js";
 import { openAssistantSession, restorableAssistantUrl, type SavedAssistantTab } from "./assistant-session.js";
 import { createEmbeddedChat, type EmbeddedChatLoadState } from "./embedded-chat.js";
 import type { AssistantProviderAction, AssistantProviderReceipt, AssistantProviderSnapshot, AssistantNativeMenuReceipt, AssistantProjectMenuReceipt, AssistantProjectCreateReceipt, AssistantHistoryCatalogueRow } from "./assistant-provider-adapter.js";
@@ -82,7 +83,7 @@ type AssistantSidebarProjectReview={id:string;title:string;route:string;operatio
 type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
 type AssistantTranscriptSession=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"editing"|"uncertain"};
 type AssistantTranscriptTerminal={token:string;route:string;receipt:AssistantTranscriptReceipt};
-type AssistantTab={modeEvidence?:ConversationModeEvidence;historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporaryOpenDiagnostic?:string;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;saved?:SavedAssistantTab;
+type AssistantTab={modeEvidence?:ConversationModeEvidence;historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporaryOpenDiagnostic?:string;temporaryHostAttempted?:true;temporaryHost?:AssistantTemporaryHost;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;saved?:SavedAssistantTab;
   readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;sidebarProjectReview?:AssistantSidebarProjectReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>;projectSources?:ReturnType<typeof createAssistantProjectSources>;transcriptActions?:ReturnType<typeof createAssistantTranscriptActions>;transcriptSession?:AssistantTranscriptSession;transcriptTerminal?:AssistantTranscriptTerminal;transcriptCopyDigest?:string};
 let embeddedChat: AssistantView | null = null;
 const assistantTabs=new Map<string,AssistantTab>();
@@ -902,7 +903,7 @@ function removeAssistantTab(id:string){
   const ids=[...assistantTabs.keys()],index=ids.indexOf(id);
   assistantTabs.delete(id);
   if(selectedAssistantTab===id){clearAssistantHistoryCatalogue();closeAccountSettingsView("tab-removed");++assistantSelectionEpoch;selectedAssistantTab=null;embeddedChat=null;}
-  tab.temporarySession?.dispose();tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.projectSources?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();
+  tab.temporarySession?.dispose();tab.temporaryHost?.close();tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.projectSources?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();
   if(!selectedAssistantTab){
     const next=ids[index-1]??ids[index+1];
     if(next&&assistantTabs.has(next))selectAssistantTab(next);
@@ -914,7 +915,7 @@ function removeAssistantTab(id:string){
 function disposeAssistantTabs(){
   clearAssistantHistoryCatalogue();closeAccountSettingsView("dispose");
   assistantBounds=null;assistantProjectionActive=false;++assistantSelectionEpoch;assistantHumanActionId=null;selectedAssistantTab=null;embeddedChat=null;
-  for(const tab of assistantTabs.values()){tab.temporarySession?.dispose();tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.projectSources?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();}
+  for(const tab of assistantTabs.values()){tab.temporarySession?.dispose();tab.temporaryHost?.close();tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.projectSources?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();}
   assistantTabs.clear();
 }
 function cleanupPresentation(): void {
@@ -1227,8 +1228,11 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
   if(hasTemporaryMarker(view.contents.getURL()))latchAssistantTemporary(tab);
   if(tab.ephemeral){
     const same=()=>assistantProjectionActive&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&assistantTabs.get(id)===tab&&embeddedChat===view;
-    tab.temporarySession??=createAssistantTemporaryConversation(view.contents);
-    const temporary=await tab.temporarySession.snapshot(same);
+    // An explicitly opened private host never falls back to the original
+    // detached document if host admission failed or the host was destroyed.
+    if(!tab.temporaryHostAttempted)tab.temporarySession??=createAssistantTemporaryConversation(view.contents);
+    const temporary=tab.temporarySession?await tab.temporarySession.snapshot(same):
+      {verified:false,messages:[],canSend:false,working:false,diagnostic:"unavailable"};
     if(!temporary.verified||!temporary.canSend)temporary.diagnostic=(tab.temporaryOpenDiagnostic?tab.temporaryOpenDiagnostic+" ":"")+"snapshot="+(temporary.diagnostic??"unavailable");
     if(!same())return null;
     return {tabId:id,snapshot:{...presentationUnavailable("provider",temporary.verified?"temporary-verified":"temporary-unverified"),title:"Temporary chat",ephemeral: true,temporaryVerified:temporary.verified,temporary}};
@@ -1511,7 +1515,18 @@ ipcMain.handle("equinox-shell:assistant-temporary-open",async(event,value:unknow
     if(!dispatched)return{outcome:"uncertain"};
     const deadline=Date.now()+3500;
     while(owner()&&Date.now()<deadline){
-      if(exactTemporaryHome(view.contents.getURL())&&await temporaryProbe(view.contents,"blank",owner,stage=>{tab.temporaryOpenDiagnostic="open=dispatched blank="+stage;}))return{outcome:"confirmed"};
+      if(exactTemporaryHome(view.contents.getURL())){
+        // The ordinary document was proved empty before the exact privacy
+        // toggle. Its detached viewport cannot reliably paint the private
+        // marker/composer. Admit only a new blank offscreen temporary home
+        // after that observed route, preserving the sticky native tab.
+        tab.temporaryHostAttempted=true;tab.temporarySession?.dispose();delete tab.temporarySession;
+        const selected=()=>owner()&&tab.ephemeral===true&&!view.contents.isDestroyed()&&exactTemporaryHome(view.contents.getURL());
+        const host=await openTemporaryOffscreenHost(view.contents.session,selected,stage=>{tab.temporaryOpenDiagnostic="open=dispatched blank="+stage;});
+        if(!host||!selected()){host?.close();return{outcome:"uncertain"};}
+        tab.temporaryHost=host;tab.temporarySession=createAssistantTemporaryConversation(host.window.webContents);
+        return{outcome:"confirmed"};
+      }
       await new Promise(resolve=>setTimeout(resolve,100));
     }
     return{outcome:"uncertain"};

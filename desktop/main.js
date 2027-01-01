@@ -18,6 +18,7 @@ import { openShellPreferences } from "./shell-preferences.js";
 import { probeConversationMode, otherConversationModeIdle } from "./assistant-conversation-mode.js";
 import { hasTemporaryMarker, exactTemporaryHome, temporaryProbe } from "./assistant-temporary.js";
 import { createAssistantTemporaryConversation } from "./assistant-temporary-conversation.js";
+import { openTemporaryOffscreenHost } from "./assistant-temporary-host.js";
 import { openAssistantSession, restorableAssistantUrl } from "./assistant-session.js";
 import { createEmbeddedChat } from "./embedded-chat.js";
 import { readOffscreenAssistantHistory, retireOffscreenAssistantHistory } from "./assistant-history-catalogue.js";
@@ -1160,6 +1161,7 @@ function removeAssistantTab(id) {
         embeddedChat = null;
     }
     tab.temporarySession?.dispose();
+    tab.temporaryHost?.close();
     tab.attachmentSession?.dispose();
     tab.sidebarActions?.dispose();
     tab.projectSources?.dispose();
@@ -1189,6 +1191,7 @@ function disposeAssistantTabs() {
     embeddedChat = null;
     for (const tab of assistantTabs.values()) {
         tab.temporarySession?.dispose();
+        tab.temporaryHost?.close();
         tab.attachmentSession?.dispose();
         tab.sidebarActions?.dispose();
         tab.projectSources?.dispose();
@@ -1571,8 +1574,12 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         latchAssistantTemporary(tab);
     if (tab.ephemeral) {
         const same = () => assistantProjectionActive && selectedAssistantTab === id && assistantSelectionEpoch === epoch && assistantTabs.get(id) === tab && embeddedChat === view;
-        tab.temporarySession ??= createAssistantTemporaryConversation(view.contents);
-        const temporary = await tab.temporarySession.snapshot(same);
+        // An explicitly opened private host never falls back to the original
+        // detached document if host admission failed or the host was destroyed.
+        if (!tab.temporaryHostAttempted)
+            tab.temporarySession ??= createAssistantTemporaryConversation(view.contents);
+        const temporary = tab.temporarySession ? await tab.temporarySession.snapshot(same) :
+            { verified: false, messages: [], canSend: false, working: false, diagnostic: "unavailable" };
         if (!temporary.verified || !temporary.canSend)
             temporary.diagnostic = (tab.temporaryOpenDiagnostic ? tab.temporaryOpenDiagnostic + " " : "") + "snapshot=" + (temporary.diagnostic ?? "unavailable");
         if (!same())
@@ -1981,8 +1988,24 @@ ipcMain.handle("equinox-shell:assistant-temporary-open", async (event, value) =>
                 return { outcome: "uncertain" };
             const deadline = Date.now() + 3500;
             while (owner() && Date.now() < deadline) {
-                if (exactTemporaryHome(view.contents.getURL()) && await temporaryProbe(view.contents, "blank", owner, stage => { tab.temporaryOpenDiagnostic = "open=dispatched blank=" + stage; }))
+                if (exactTemporaryHome(view.contents.getURL())) {
+                    // The ordinary document was proved empty before the exact privacy
+                    // toggle. Its detached viewport cannot reliably paint the private
+                    // marker/composer. Admit only a new blank offscreen temporary home
+                    // after that observed route, preserving the sticky native tab.
+                    tab.temporaryHostAttempted = true;
+                    tab.temporarySession?.dispose();
+                    delete tab.temporarySession;
+                    const selected = () => owner() && tab.ephemeral === true && !view.contents.isDestroyed() && exactTemporaryHome(view.contents.getURL());
+                    const host = await openTemporaryOffscreenHost(view.contents.session, selected, stage => { tab.temporaryOpenDiagnostic = "open=dispatched blank=" + stage; });
+                    if (!host || !selected()) {
+                        host?.close();
+                        return { outcome: "uncertain" };
+                    }
+                    tab.temporaryHost = host;
+                    tab.temporarySession = createAssistantTemporaryConversation(host.window.webContents);
                     return { outcome: "confirmed" };
+                }
                 await new Promise(resolve => setTimeout(resolve, 100));
             }
             return { outcome: "uncertain" };
