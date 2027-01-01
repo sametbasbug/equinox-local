@@ -1,7 +1,7 @@
 import type { WebContents } from "electron";
 import {createWorkspacePaintProof} from "./assistant-workspace-paint.js";
 
-export type AssistantWorkspaceKind="scheduled"|"plugins"|"space";
+export type AssistantWorkspaceKind="scheduled"|"plugins"|"space"|"images";
 export type AssistantWorkspaceCatalogue={kind:AssistantWorkspaceKind;title:string;items:Array<{title:string;detail?:string;status?:string;group?:string}>;partial:boolean};
 export type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;catalogue?:AssistantWorkspaceCatalogue};
 

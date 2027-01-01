@@ -287,6 +287,7 @@ const TR_UI = Object.freeze({
     "No matching displayed entries.": "Görüntülenen eşleşen kayıt yok.",
     "Next run": "Sonraki çalıştırma",
     "Schedule": "Zamanlama",
+    "Verified image titles only. Thumbnails, generation, viewing and downloads are unavailable here.": "Yalnızca doğrulanmış görsel başlıkları. Küçük önizleme, oluşturma, görüntüleme ve indirme burada kullanılamaz.",
     "Recommended Space items only. Documents cannot be opened or modified here.": "Yalnızca önerilen Space kayıtları. Belgeler burada açılamaz veya değiştirilemez.",
     "Reading provider catalogue…": "Sağlayıcı listesi okunuyor…",
     "The provider catalogue could not be verified. No changes were made.": "Sağlayıcı listesi doğrulanamadı. Değişiklik yapılmadı.",
