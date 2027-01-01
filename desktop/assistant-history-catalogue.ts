@@ -4,7 +4,7 @@ import { createAssistantProviderAdapter, type AssistantHistoryCatalogueRead, typ
 const HOME="https://chatgpt.com/";
 const IDLE_MS=20000;
 const STARTUP_MS=10000;
-let active:{session:Session;window:BrowserWindow;adapter:ReturnType<typeof createAssistantProviderAdapter>;idle?:ReturnType<typeof setTimeout>}|null=null;
+let active:{session:Session;window:BrowserWindow;adapter:ReturnType<typeof createAssistantProviderAdapter>;idle?:ReturnType<typeof setTimeout>;paintCount:number}|null=null;
 let busy=false;
 
 function retire():void{
@@ -23,10 +23,11 @@ const wait=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
  * revalidate primary ownership and invalidate any retained result when the
  * primary selection/document/account/history changes.
  */
-export async function readOffscreenAssistantHistory(session:Session,baseline:readonly AssistantHistoryCatalogueRow[],stillSelected:()=>boolean):Promise<AssistantHistoryCatalogueRead|null>{
+export async function readOffscreenAssistantHistory(session:Session,baseline:readonly AssistantHistoryCatalogueRow[],stillSelected:()=>boolean,diagnose:(stage:string)=>void=()=>{}):Promise<AssistantHistoryCatalogueRead|null>{
+  const fail=(stage:string)=>{diagnose(stage);return null;};
   if(busy||!stillSelected()||!baseline.length||baseline.length>120||
     new Set(baseline.map(row=>row.id)).size!==baseline.length||
-    baseline.some(row=>!/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(row.id)||!row.title||row.title.length>300||/[\u0000-\u001f\u007f]/u.test(row.title)))return null;
+    baseline.some(row=>!/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(row.id)||!row.title||row.title.length>300||/[\u0000-\u001f\u007f]/u.test(row.title)))return fail("admission");
   const ownedBaseline=baseline.map(row=>({id:row.id,title:row.title}));
   busy=true;
   try{
@@ -37,7 +38,8 @@ export async function readOffscreenAssistantHistory(session:Session,baseline:rea
       }});
       const contents=win.webContents;
       const adapter=createAssistantProviderAdapter(contents);
-      active={session,window:win,adapter};
+      active={session,window:win,adapter,paintCount:0};
+      contents.on("paint",()=>{if(active?.window===win)active.paintCount=Math.min(999,active.paintCount+1);});
       contents.setWindowOpenHandler(()=>({action:"deny"}));
       const restrict=(event:{preventDefault():void},url:string)=>{if(url!==HOME)event.preventDefault();};
       contents.on("will-navigate",restrict);
@@ -51,7 +53,7 @@ export async function readOffscreenAssistantHistory(session:Session,baseline:rea
       void contents.loadURL(HOME).catch(()=>{if(active?.window===win)retire();});
     }
     const own=active;
-    if(!own)return null;
+    if(!own)return fail("window");
     if(own.idle){clearTimeout(own.idle);delete own.idle;}
     const same=()=>active===own&&!own.window.isDestroyed()&&stillSelected();
     const deadline=Date.now()+STARTUP_MS;
@@ -60,16 +62,18 @@ export async function readOffscreenAssistantHistory(session:Session,baseline:rea
       if(!contents.isLoadingMainFrame()&&contents.getURL()===HOME)break;
       await wait(80);
     }
-    if(!same()||own.window.webContents.getURL()!==HOME||own.window.webContents.isLoadingMainFrame()){retire();return null;}
+    if(!same()||own.window.webContents.getURL()!==HOME||own.window.webContents.isLoadingMainFrame()){retire();return fail("load");}
     // Single read/scroll attempt. A negative receipt is not replayed.
     own.window.webContents.startPainting();
-    const result=await own.adapter.readHistoryCatalogue(ownedBaseline,same);
-    if(!same()||!result){retire();return null;}
+    let stage="unreported";
+    const result=await own.adapter.readHistoryCatalogue(ownedBaseline,same,code=>{stage=code;});
+    diagnose(stage+" paints="+own.paintCount);
+    if(!same()){retire();return fail("selection");}if(!result){retire();return null;}
     own.window.webContents.stopPainting();
     own.idle=setTimeout(()=>{if(active===own&&!busy)retire();},IDLE_MS);
     own.idle.unref?.();
     return result;
-  }catch{retire();return null;}
+  }catch{retire();return fail("exception");}
   finally{busy=false;}
 }
 

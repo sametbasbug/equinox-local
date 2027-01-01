@@ -1071,7 +1071,7 @@ function providerOperation(input) {
                 const parent = node.parentElement;
                 if (!parent || !paintedTextParent(parent))
                     return;
-                if (!/^(?:BUTTON|DIV|SPAN|P|A|H1|H2|H3|STRONG|B|EM|I|SMALL)$/u.test(parent.tagName)) {
+                if (!/^(?:BUTTON|DIV|SPAN|P|A|H1|H2|H3|STRONG|B|EM|I|SMALL|LABEL|SUMMARY)$/u.test(parent.tagName)) {
                     invalid = true;
                     return;
                 }
@@ -2091,12 +2091,12 @@ function providerOperation(input) {
         return { observation, documentNonce: docNonce, stage: "clicked" };
     }
     if (input.historyCatalogueOnly) {
-        const result = (historyCatalogue) => ({ observation: base("provider", "sidebar-history-catalogue", originRoute), documentNonce: docNonce, ...(historyCatalogue ? { historyCatalogue } : {}) });
+        const result = (historyCatalogue, historyCatalogueDiagnostic) => ({ observation: base("provider", "sidebar-history-catalogue", originRoute), documentNonce: docNonce, ...(historyCatalogue ? { historyCatalogue } : {}), ...(historyCatalogueDiagnostic ? { historyCatalogueDiagnostic } : {}) });
         if (originRoute !== "https://chatgpt.com/" || input.expectedRoute !== originRoute || !input.expiresAt || Date.now() >= input.expiresAt)
-            return result();
+            return result(undefined, "route");
         const sidebar = sidebarContext();
         if (!sidebar)
-            return result();
+            return result(undefined, "sidebar");
         // Also refuse any visible or hidden nonempty composer draft; a new
         // catalogue must not act as an alternate path around the primary draft.
         const forms = all(document, 'form[data-chatgpt-composer]');
@@ -2104,11 +2104,11 @@ function providerOperation(input) {
             !emptyEditor(all(forms[0], '[contenteditable="true"][role="textbox"]')[0]) ||
             all(forms[0], '[contenteditable="true"][role="textbox"]').some(node => Boolean(node.textContent?.trim() || node.innerText?.trim())) ||
             document.querySelector('[data-message-author-role],[data-turn-key]'))
-            return result();
+            return result(undefined, "idle");
         const projection = sidebarProjection(sidebar), owner = projection.history;
         const recent = projection.sidebar.groups.filter(group => group.kind === "recent");
         if (!owner || recent.length !== 1 || recent[0].expanded !== true)
-            return result();
+            return result(undefined, "owner");
         const rows = recent[0].items.filter((item) => item.kind === "chat").map(item => ({ id: item.id, title: item.title }));
         const physical = boundedShown(owner.content, 'a[data-interactive-row-link][href]', 240);
         if (!rows.length || rows.length !== owner.ids.length || !physical || physical.length < rows.length || rows.some((row, index) => {
@@ -2119,7 +2119,7 @@ function providerOperation(input) {
                 [anchor.getAttribute("aria-label"), anchor.getAttribute("title")].filter(value => Boolean(value?.trim())).some(value => value.replace(/\s+/gu, " ").trim() !== row.title) ||
                 anchor.hasAttribute("aria-labelledby");
         }))
-            return result();
+            return result(undefined, "rows");
         world.__equinoxAssistantSidebarProjection = { route: originRoute, document: docNonce, owners: projection.projectOwners, groups: projection.groupOwners, history: owner };
         return result({ rows, state: owner.state });
     }
@@ -2614,12 +2614,22 @@ function providerOperation(input) {
                 outer.getAttribute("data-sidebar-project-kind") !== "local" || row.getAttribute("data-app-action-sidebar-project-id") !== action.owner.item.projectId ||
                 row.getAttribute("data-app-action-sidebar-project-label") !== action.owner.item.title)
                 return result("refused", undefined, "project-settings-owner");
-            const popups = shown(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'), d = popups[0];
+            const oldMenu = action.menu, trigger = action.owner.overflow;
+            const menuClosed = Boolean(oldMenu?.isConnected && oldMenu.matches('[role="menu"][data-radix-menu-content][data-state="closed"]') && trigger?.isConnected && trigger.getAttribute("aria-expanded") === "false" && trigger.getAttribute("data-state") === "closed" && oldMenu.getAttribute("aria-labelledby") === trigger.id && trigger.id && oldMenu.id && document.querySelectorAll('#' + CSS.escape(trigger.id)).length === 1 && document.querySelectorAll('#' + CSS.escape(oldMenu.id)).length === 1 && (!trigger.getAttribute("aria-controls") || trigger.getAttribute("aria-controls") === oldMenu.id));
+            // Radix can retain the exact exiting menu with positive geometry in
+            // an unattached compositor. It is no longer the interaction owner
+            // only after the original reciprocal trigger has explicitly closed.
+            // Exclude only that physical menu, not arbitrary closed/hidden popups.
+            const raw = all(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]');
+            if (raw.length > 128)
+                return result("refused", undefined, "project-settings-dialog-budget");
+            const popups = raw.filter(n => !(menuClosed && n === oldMenu) && visible(n)), d = popups[0];
             if (!popups.length)
-                return result("waiting", undefined, "project-settings-dialog");
+                return result("waiting", undefined, "project-settings-dialog-wait-" + [Math.min(9, raw.filter(n => n.getAttribute("role") === "dialog").length), Math.min(9, raw.filter(n => n.getAttribute("data-state") === "open").length), menuClosed ? 1 : 0].join("-"));
+            if (popups.length === 1 && d === oldMenu && !menuClosed && !state.dialog)
+                return result("waiting", undefined, "project-settings-menu-exit-pending");
             if (popups.length !== 1 || !(d instanceof HTMLElement) || d.getAttribute("role") !== "dialog" || d.getAttribute("aria-modal") !== "true" || d.getAttribute("data-state") !== "open" || state.dialog && state.dialog !== d)
-                return result("refused", undefined, "project-settings-dialog");
-            const oldMenu = action.menu, menuClosed = oldMenu?.isConnected && oldMenu.matches('[role="menu"][data-radix-menu-content][data-state="closed"]') && action.owner.overflow?.getAttribute("aria-expanded") === "false";
+                return result("refused", undefined, "project-settings-dialog-conflict-" + [Math.min(9, popups.length), d?.getAttribute("role") === "dialog" ? 1 : 0, d?.getAttribute("aria-modal") === "true" ? 1 : 0, d?.getAttribute("data-state") === "open" ? 1 : 0, menuClosed ? 1 : 0].join("-"));
             if (!action.settingsIdle || !createIdleStill(action.settingsIdle, d, menuClosed ? oldMenu : undefined) ||
                 all(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"][data-state="open"]').some(n => n !== d && !(menuClosed && n === oldMenu) && n.getAttribute("data-state") === "open"))
                 return result("refused", undefined, "project-settings-idle");
@@ -5669,12 +5679,13 @@ export function createAssistantProviderAdapter(contents) {
             cached = null;
         }
     }
-    async function readHistoryCatalogue(baseline, stillSelected) {
+    async function readHistoryCatalogue(baseline, stillSelected, diagnose = () => { }) {
+        const failed = (stage) => { diagnose(stage); return null; };
         const home = "https://chatgpt.com/", start = epoch;
         const same = () => alive() && stillSelected() && stableDocument() && epoch === start && contents.getURL() === home;
         if (busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !same() || !baseline.length || baseline.length > 120 ||
             new Set(baseline.map(row => row.id)).size !== baseline.length)
-            return null;
+            return failed("adapter-admission");
         busy = true;
         projectionRevision++;
         admitted = null;
@@ -5691,31 +5702,43 @@ export function createAssistantProviderAdapter(contents) {
                 first = await read();
             }
             const initial = first?.historyCatalogue;
-            if (!same() || !initial || !first?.documentNonce || !prefix(initial.rows, baseline))
-                return null;
+            if (!same())
+                return failed("adapter-selection");
+            if (!initial || !first?.documentNonce) {
+                const gate = first?.historyCatalogueDiagnostic;
+                return failed(gate && ["route", "sidebar", "idle", "owner", "rows"].includes(gate) ? "adapter-" + gate : "adapter-hydration");
+            }
+            if (!prefix(initial.rows, baseline))
+                return failed("adapter-prefix");
             // Already loaded rows may satisfy this click; do not scroll again.
-            if (initial.rows.length > baseline.length || initial.state !== "available")
+            if (initial.rows.length > baseline.length || initial.state !== "available") {
+                diagnose(initial.rows.length > baseline.length ? "adapter-loaded" : initial.state === "at-end" ? "adapter-at-end" : "adapter-limit");
                 return initial;
+            }
             const document = first.documentNonce;
             const probe = async (operation) => same() && Date.now() < deadline ? await evaluate({ nonce: randomUUID(), expectedRoute: home, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), sidebarHistory: { operation, document } }) : null;
             const firstScroll = await probe("scroll");
             if (firstScroll?.documentNonce !== document || firstScroll.sidebarHistory?.status !== "dispatched")
-                return null;
+                return failed("adapter-scroll");
             // This compositor-backed catalogue must use real render frames.
             // Never synthesize an event or repeat a physical scroll here.
             while (same() && Date.now() + 100 < deadline) {
                 const verify = await probe("verify"), status = verify?.sidebarHistory?.status;
                 if (verify?.documentNonce !== document || !status || status === "refused")
-                    return null;
+                    return failed("adapter-verify");
                 if (status === "confirmed") {
                     const final = await read(), value = final?.historyCatalogue;
-                    return same() && final?.documentNonce === document && value && value.rows.length > initial.rows.length && prefix(value.rows, initial.rows) ? value : null;
+                    if (same() && final?.documentNonce === document && value && value.rows.length > initial.rows.length && prefix(value.rows, initial.rows)) {
+                        diagnose("adapter-loaded");
+                        return value;
+                    }
+                    return failed("adapter-final");
                 }
                 await delay(180);
             }
             // No exact additional row receipt. Return no catalogue rather than
             // presenting a timeout as a complete history or auto-retrying.
-            return null;
+            return failed("adapter-timeout");
         }
         finally {
             busy = false;
@@ -6008,7 +6031,7 @@ export function createAssistantProviderAdapter(contents) {
                         delete session.token;
                         return { outcome: "confirmed", settings: { ...read.settings, token: session.settingsToken } };
                     }
-                    return uncertain("project-settings-dialog-unconfirmed");
+                    return uncertain(read?.reason ?? "project-settings-dialog-unconfirmed");
                 }
                 if (["rename-opening", "editing"].includes(session.phase)) {
                     const read = await probe("read-rename");
@@ -6163,7 +6186,8 @@ export function createAssistantProviderAdapter(contents) {
                         return refused(dispatch.reason ?? "project-settings-unavailable", true);
                     return uncertain(dispatch.reason ?? "project-settings-unavailable");
                 }
-                const until = Math.min(deadline, Date.now() + 3000);
+                let reason = dispatch?.status === "dispatched" ? "project-settings-dialog-unconfirmed" : "project-settings-dispatch-unconfirmed";
+                const until = Math.min(deadline, Date.now() + 3900);
                 while (same() && Date.now() < until) {
                     const read = await probe("read-settings");
                     if (read?.status === "confirmed" && read.settings && read.title === session.title) {
@@ -6172,11 +6196,13 @@ export function createAssistantProviderAdapter(contents) {
                         delete session.token;
                         return { outcome: "confirmed", settings: { ...read.settings, token: session.settingsToken } };
                     }
+                    if (read?.reason)
+                        reason = read.reason;
                     if (read?.status === "refused")
-                        return uncertain(read.reason ?? "project-settings-dialog-unconfirmed");
+                        return uncertain(reason);
                     await delay(100);
                 }
-                return uncertain("project-settings-dialog-unconfirmed");
+                return uncertain(reason);
             }
             if (choice === "rename") {
                 session.phase = "rename-opening";

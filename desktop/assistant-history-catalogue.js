@@ -24,11 +24,12 @@ const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
  * revalidate primary ownership and invalidate any retained result when the
  * primary selection/document/account/history changes.
  */
-export async function readOffscreenAssistantHistory(session, baseline, stillSelected) {
+export async function readOffscreenAssistantHistory(session, baseline, stillSelected, diagnose = () => { }) {
+    const fail = (stage) => { diagnose(stage); return null; };
     if (busy || !stillSelected() || !baseline.length || baseline.length > 120 ||
         new Set(baseline.map(row => row.id)).size !== baseline.length ||
         baseline.some(row => !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}$/u.test(row.id) || !row.title || row.title.length > 300 || /[\u0000-\u001f\u007f]/u.test(row.title)))
-        return null;
+        return fail("admission");
     const ownedBaseline = baseline.map(row => ({ id: row.id, title: row.title }));
     busy = true;
     try {
@@ -40,7 +41,9 @@ export async function readOffscreenAssistantHistory(session, baseline, stillSele
                 } });
             const contents = win.webContents;
             const adapter = createAssistantProviderAdapter(contents);
-            active = { session, window: win, adapter };
+            active = { session, window: win, adapter, paintCount: 0 };
+            contents.on("paint", () => { if (active?.window === win)
+                active.paintCount = Math.min(999, active.paintCount + 1); });
             contents.setWindowOpenHandler(() => ({ action: "deny" }));
             const restrict = (event, url) => { if (url !== HOME)
                 event.preventDefault(); };
@@ -60,7 +63,7 @@ export async function readOffscreenAssistantHistory(session, baseline, stillSele
         }
         const own = active;
         if (!own)
-            return null;
+            return fail("window");
         if (own.idle) {
             clearTimeout(own.idle);
             delete own.idle;
@@ -75,12 +78,18 @@ export async function readOffscreenAssistantHistory(session, baseline, stillSele
         }
         if (!same() || own.window.webContents.getURL() !== HOME || own.window.webContents.isLoadingMainFrame()) {
             retire();
-            return null;
+            return fail("load");
         }
         // Single read/scroll attempt. A negative receipt is not replayed.
         own.window.webContents.startPainting();
-        const result = await own.adapter.readHistoryCatalogue(ownedBaseline, same);
-        if (!same() || !result) {
+        let stage = "unreported";
+        const result = await own.adapter.readHistoryCatalogue(ownedBaseline, same, code => { stage = code; });
+        diagnose(stage + " paints=" + own.paintCount);
+        if (!same()) {
+            retire();
+            return fail("selection");
+        }
+        if (!result) {
             retire();
             return null;
         }
@@ -92,7 +101,7 @@ export async function readOffscreenAssistantHistory(session, baseline, stillSele
     }
     catch {
         retire();
-        return null;
+        return fail("exception");
     }
     finally {
         busy = false;
