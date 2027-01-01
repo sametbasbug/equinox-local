@@ -1034,7 +1034,7 @@ function sidebarSafeWorkspaceDiagnostic(value) {
     return typeof value === "string" && value.length <= 260 && /^workspace-gate sidebar=\d{1,3}\/[01] roots=\d{1,3}(?:\/\d{1,3}){3} primary=\d{1,3}(?:\/\d{1,3}){4} dest=\d{1,3}(?:\/\d{1,3}){3} project=\d{1,3}\/\d{1,3}\/[01] header=\d{1,3}\/\d{1,3}\/[01]\/[01]\/\d{1,3} admitted=[01](?:\/[01]){9}$/u.test(value) ? value : "";
 }
 function sidebarSafeHistoryWake(value) {
-    return typeof value === "string" && value.length <= 120 && /^history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)$/u.test(value) ? value : "";
+    return typeof value === "string" && value.length <= 200 && /^(?:history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)(?: )?)?(?:fallback=(?:primary-(?:selection|readiness|prefix)|post-(?:selection|primary|rows)|admission|window|load|selection|exception|unreported|adapter-(?:admission|selection|route|sidebar|idle|owner|rows|hydration|prefix|loaded|at-end|limit|scroll|verify|final|timeout))(?: paints=\d{1,3})?)?$/u.test(value) && value.length > 0 ? value : "";
 }
 function sidebarSafeHistoryDiagnostic(value) {
     return typeof value === "string" && value.length <= 220 && /^history-gate group=[01]\/[01]\/[01] scroll=\d{1,3}\/\d{1,3}\/[01] section=\d{1,3}(?:\/[01]){4} metrics=\d{1,6}(?:\/\d{1,6}){5}\/[01] rows=\d{1,3}\/\d{1,3}\/\d{1,3}\/[01]\/[01] overflow=(?:auto|scroll|other) state=(?:available|at-end|limit|unavailable)$/u.test(value) ? value : "";
@@ -2470,7 +2470,7 @@ function renderAssistantSidebar(snapshot) {
     if (pendingHistory)
         snapshot = pendingHistory.previous;
     const ready = assistantReadySnapshot(current), groups = assistantSidebarGroups(snapshot);
-    const diagnostic = sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic), historyDiagnostic = sidebarSafeHistoryDiagnostic(snapshot?.sidebar?.historyDiagnostic), historyWake = sidebarSafeHistoryWake(snapshot?.sidebar?.historyWakeDiagnostic) || sidebarSafeHistoryWake(assistantHistoryNotice?.diagnostic);
+    const diagnostic = sidebarSafeDiagnostic(snapshot?.sidebar?.diagnostic), historyDiagnostic = sidebarSafeHistoryDiagnostic(snapshot?.sidebar?.historyDiagnostic), historyWake = sidebarSafeHistoryWake(assistantHistoryNotice?.diagnostic) || sidebarSafeHistoryWake(snapshot?.sidebar?.historyWakeDiagnostic);
     const refusal = assistantSidebarRowRefusal?.tabId === assistantSelectedTab && assistantSidebarRowRefusal.route === (current?.route ?? snapshot?.route) ? assistantSidebarRowRefusal : null;
     const old = new Map([...host.children].map(node => [node.dataset.listKey, node]));
     const wanted = new Set();

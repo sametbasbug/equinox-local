@@ -1604,18 +1604,22 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more",async(event,value:unk
     }
     // Re-observe primary after its read-only attempt. Do not cross an auth,
     // approval, draft or account/history change even in the same partition.
+    const historyFallback=(stage:string):AssistantProviderReceipt=>({...primary,diagnostic:(primary.diagnostic?primary.diagnostic+" ":"")+"fallback="+stage});
     const fresh=await view.assistantProvider.snapshot();
     const prefix=exactRecentRows(fresh);
-    if(!compatible()||fresh.status!=="ready"||fresh.route!==route||fresh.working||!prefix||!sameHistoryRows(prefix,prior.recentRows!))return primary;
+    if(!compatible())return historyFallback("primary-selection");
+    if(fresh.status!=="ready"||fresh.route!==route||fresh.working)return historyFallback("primary-readiness");
+    if(!prefix||!sameHistoryRows(prefix,prior.recentRows!))return historyFallback("primary-prefix");
     const requested=existing?.rows??prefix;
-    const result=await readOffscreenAssistantHistory(view.contents.session,requested,compatible);
-    if(!compatible())return primary;
+    let fallbackStage="unreported";
+    const result=await readOffscreenAssistantHistory(view.contents.session,requested,compatible,stage=>{fallbackStage=stage;});
+    if(!compatible())return historyFallback("post-selection");
     const after=await view.assistantProvider.snapshot();
     const afterRows=exactRecentRows(after);
-    if(!compatible()||after.status!=="ready"||after.route!==route||after.working||!afterRows||!sameHistoryRows(afterRows,prefix)){clearAssistantHistoryCatalogue();return primary;}
+    if(!compatible()||after.status!=="ready"||after.route!==route||after.working||!afterRows||!sameHistoryRows(afterRows,prefix)){clearAssistantHistoryCatalogue();return historyFallback("post-primary");}
     if(!result||result.rows.length<=requested.length||!sameHistoryRows(result.rows.slice(0,requested.length),requested)||result.rows.slice(prefix.length).some(row=>after.conversations.some(primary=>primary.id===row.id))){
       if(existing&&assistantHistoryCatalogue===existing)existing.state="unavailable";
-      retireOffscreenAssistantHistory();return primary;
+      retireOffscreenAssistantHistory();return historyFallback(result&&result.rows.length>requested.length?"post-rows":fallbackStage);
     }
     assistantHistoryCatalogue={tabId:id,epoch,generation,route,token:randomUUID(),prefix,rows:result.rows,state:result.state};
     return {outcome:"confirmed"};

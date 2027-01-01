@@ -2091,12 +2091,12 @@ function providerOperation(input) {
         return { observation, documentNonce: docNonce, stage: "clicked" };
     }
     if (input.historyCatalogueOnly) {
-        const result = (historyCatalogue) => ({ observation: base("provider", "sidebar-history-catalogue", originRoute), documentNonce: docNonce, ...(historyCatalogue ? { historyCatalogue } : {}) });
+        const result = (historyCatalogue, historyCatalogueDiagnostic) => ({ observation: base("provider", "sidebar-history-catalogue", originRoute), documentNonce: docNonce, ...(historyCatalogue ? { historyCatalogue } : {}), ...(historyCatalogueDiagnostic ? { historyCatalogueDiagnostic } : {}) });
         if (originRoute !== "https://chatgpt.com/" || input.expectedRoute !== originRoute || !input.expiresAt || Date.now() >= input.expiresAt)
-            return result();
+            return result(undefined, "route");
         const sidebar = sidebarContext();
         if (!sidebar)
-            return result();
+            return result(undefined, "sidebar");
         // Also refuse any visible or hidden nonempty composer draft; a new
         // catalogue must not act as an alternate path around the primary draft.
         const forms = all(document, 'form[data-chatgpt-composer]');
@@ -2104,11 +2104,11 @@ function providerOperation(input) {
             !emptyEditor(all(forms[0], '[contenteditable="true"][role="textbox"]')[0]) ||
             all(forms[0], '[contenteditable="true"][role="textbox"]').some(node => Boolean(node.textContent?.trim() || node.innerText?.trim())) ||
             document.querySelector('[data-message-author-role],[data-turn-key]'))
-            return result();
+            return result(undefined, "idle");
         const projection = sidebarProjection(sidebar), owner = projection.history;
         const recent = projection.sidebar.groups.filter(group => group.kind === "recent");
         if (!owner || recent.length !== 1 || recent[0].expanded !== true)
-            return result();
+            return result(undefined, "owner");
         const rows = recent[0].items.filter((item) => item.kind === "chat").map(item => ({ id: item.id, title: item.title }));
         const physical = boundedShown(owner.content, 'a[data-interactive-row-link][href]', 240);
         if (!rows.length || rows.length !== owner.ids.length || !physical || physical.length < rows.length || rows.some((row, index) => {
@@ -2119,7 +2119,7 @@ function providerOperation(input) {
                 [anchor.getAttribute("aria-label"), anchor.getAttribute("title")].filter(value => Boolean(value?.trim())).some(value => value.replace(/\s+/gu, " ").trim() !== row.title) ||
                 anchor.hasAttribute("aria-labelledby");
         }))
-            return result();
+            return result(undefined, "rows");
         world.__equinoxAssistantSidebarProjection = { route: originRoute, document: docNonce, owners: projection.projectOwners, groups: projection.groupOwners, history: owner };
         return result({ rows, state: owner.state });
     }
@@ -5679,12 +5679,13 @@ export function createAssistantProviderAdapter(contents) {
             cached = null;
         }
     }
-    async function readHistoryCatalogue(baseline, stillSelected) {
+    async function readHistoryCatalogue(baseline, stillSelected, diagnose = () => { }) {
+        const failed = (stage) => { diagnose(stage); return null; };
         const home = "https://chatgpt.com/", start = epoch;
         const same = () => alive() && stillSelected() && stableDocument() && epoch === start && contents.getURL() === home;
         if (busy || nativeSession || projectMenuSession || projectCreateSession || attachmentAdmission || ownedAttachment || !same() || !baseline.length || baseline.length > 120 ||
             new Set(baseline.map(row => row.id)).size !== baseline.length)
-            return null;
+            return failed("adapter-admission");
         busy = true;
         projectionRevision++;
         admitted = null;
@@ -5701,31 +5702,43 @@ export function createAssistantProviderAdapter(contents) {
                 first = await read();
             }
             const initial = first?.historyCatalogue;
-            if (!same() || !initial || !first?.documentNonce || !prefix(initial.rows, baseline))
-                return null;
+            if (!same())
+                return failed("adapter-selection");
+            if (!initial || !first?.documentNonce) {
+                const gate = first?.historyCatalogueDiagnostic;
+                return failed(gate && ["route", "sidebar", "idle", "owner", "rows"].includes(gate) ? "adapter-" + gate : "adapter-hydration");
+            }
+            if (!prefix(initial.rows, baseline))
+                return failed("adapter-prefix");
             // Already loaded rows may satisfy this click; do not scroll again.
-            if (initial.rows.length > baseline.length || initial.state !== "available")
+            if (initial.rows.length > baseline.length || initial.state !== "available") {
+                diagnose(initial.rows.length > baseline.length ? "adapter-loaded" : initial.state === "at-end" ? "adapter-at-end" : "adapter-limit");
                 return initial;
+            }
             const document = first.documentNonce;
             const probe = async (operation) => same() && Date.now() < deadline ? await evaluate({ nonce: randomUUID(), expectedRoute: home, expiresAt: Math.min(deadline, Date.now() + WAIT_MS), sidebarHistory: { operation, document } }) : null;
             const firstScroll = await probe("scroll");
             if (firstScroll?.documentNonce !== document || firstScroll.sidebarHistory?.status !== "dispatched")
-                return null;
+                return failed("adapter-scroll");
             // This compositor-backed catalogue must use real render frames.
             // Never synthesize an event or repeat a physical scroll here.
             while (same() && Date.now() + 100 < deadline) {
                 const verify = await probe("verify"), status = verify?.sidebarHistory?.status;
                 if (verify?.documentNonce !== document || !status || status === "refused")
-                    return null;
+                    return failed("adapter-verify");
                 if (status === "confirmed") {
                     const final = await read(), value = final?.historyCatalogue;
-                    return same() && final?.documentNonce === document && value && value.rows.length > initial.rows.length && prefix(value.rows, initial.rows) ? value : null;
+                    if (same() && final?.documentNonce === document && value && value.rows.length > initial.rows.length && prefix(value.rows, initial.rows)) {
+                        diagnose("adapter-loaded");
+                        return value;
+                    }
+                    return failed("adapter-final");
                 }
                 await delay(180);
             }
             // No exact additional row receipt. Return no catalogue rather than
             // presenting a timeout as a complete history or auto-retrying.
-            return null;
+            return failed("adapter-timeout");
         }
         finally {
             busy = false;

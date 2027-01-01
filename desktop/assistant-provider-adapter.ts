@@ -99,7 +99,7 @@ type NativeSidebarProjectAction={route:string;document:string;id:string;owner:Na
 type ProjectComposerOwner={document:string;route:string;projectId:string;title:string;main:Element;row:Element;form:HTMLFormElement;composer:HTMLElement};
 type ProjectComposerInsertion={owner:ProjectComposerOwner;text:string};
 type ProbeInput = { nonce: string; expected?: string; action?: Action; phase?: "insert" | "click"; expiresAt?:number;expectedRoute?:string;readinessOnly?:boolean;nativeMenu?:NativeMenuInput;nativeAttachment?:NativeAttachmentInput;sidebarProject?:NativeSidebarProjectInput;projectCreate?:NativeProjectCreateInput;sidebarHistory?:NativeSidebarHistoryInput;historyCatalogueOnly?:true;historyCatalogueOpen?:{document:string;baseline:AssistantHistoryCatalogueRow[];id:string};attachmentDelivery?:{files:readonly AssistantAttachmentFile[];text:string} };
-type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string;removedToolNonce?:string;toolRemovalAbsent?:boolean; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe;nativeAttachment?:NativeAttachmentProbe;sidebarProject?:NativeSidebarProjectProbe;projectCreate?:NativeProjectCreateProbe;sidebarHistory?:NativeSidebarHistoryProbe;historyCatalogue?:AssistantHistoryCatalogueRead;attachmentDeliveredUser?:string };
+type ProbeResult = { observation: Observation; receipt?: AssistantProviderReceipt; stage?:"inserted"|"waiting"|"clicked"; latestText?:string|null; clickedToolLabel?:string;removedToolNonce?:string;toolRemovalAbsent?:boolean; draft?:boolean;documentNonce?:string;navigationProof?:{route:string;document:string};nativeMenu?:NativeMenuProbe;nativeAttachment?:NativeAttachmentProbe;sidebarProject?:NativeSidebarProjectProbe;projectCreate?:NativeProjectCreateProbe;sidebarHistory?:NativeSidebarHistoryProbe;historyCatalogue?:AssistantHistoryCatalogueRead;historyCatalogueDiagnostic?:string;attachmentDeliveredUser?:string };
 
 const WORLD = 1003;
 const WAIT_MS = 2500;
@@ -1651,20 +1651,20 @@ function providerOperation(input:ProbeInput):ProbeResult {
     location.assign(target);return{observation,documentNonce:docNonce,stage:"clicked"};
   }
   if(input.historyCatalogueOnly){
-    const result=(historyCatalogue?:AssistantHistoryCatalogueRead):ProbeResult=>({observation:base("provider","sidebar-history-catalogue",originRoute),documentNonce:docNonce,...(historyCatalogue?{historyCatalogue}:{})});
-    if(originRoute!=="https://chatgpt.com/"||input.expectedRoute!==originRoute||!input.expiresAt||Date.now()>=input.expiresAt)return result();
+    const result=(historyCatalogue?:AssistantHistoryCatalogueRead,historyCatalogueDiagnostic?:string):ProbeResult=>({observation:base("provider","sidebar-history-catalogue",originRoute),documentNonce:docNonce,...(historyCatalogue?{historyCatalogue}:{}),...(historyCatalogueDiagnostic?{historyCatalogueDiagnostic}:{})});
+    if(originRoute!=="https://chatgpt.com/"||input.expectedRoute!==originRoute||!input.expiresAt||Date.now()>=input.expiresAt)return result(undefined,"route");
     const sidebar=sidebarContext();
-    if(!sidebar)return result();
+    if(!sidebar)return result(undefined,"sidebar");
     // Also refuse any visible or hidden nonempty composer draft; a new
     // catalogue must not act as an alternate path around the primary draft.
     const forms=all(document,'form[data-chatgpt-composer]');
     if(forms.length!==1||all(forms[0]!,'[contenteditable="true"][role="textbox"]').length!==1||
       !emptyEditor(all(forms[0]!,'[contenteditable="true"][role="textbox"]')[0]!)||
       all(forms[0]!,'[contenteditable="true"][role="textbox"]').some(node=>Boolean(node.textContent?.trim()||(node as HTMLElement).innerText?.trim()))||
-      document.querySelector('[data-message-author-role],[data-turn-key]'))return result();
+      document.querySelector('[data-message-author-role],[data-turn-key]'))return result(undefined,"idle");
     const projection=sidebarProjection(sidebar),owner=projection.history;
     const recent=projection.sidebar.groups.filter(group=>group.kind==="recent");
-    if(!owner||recent.length!==1||recent[0]!.expanded!==true)return result();
+    if(!owner||recent.length!==1||recent[0]!.expanded!==true)return result(undefined,"owner");
     const rows=recent[0]!.items.filter((item):item is AssistantSidebarChat=>item.kind==="chat").map(item=>({id:item.id,title:item.title}));
     const physical=boundedShown(owner.content,'a[data-interactive-row-link][href]',240);
     if(!rows.length||rows.length!==owner.ids.length||!physical||physical.length<rows.length||rows.some((row,index)=>{
@@ -1673,7 +1673,7 @@ function providerOperation(input:ProbeInput):ProbeResult {
       return !(anchor instanceof HTMLAnchorElement)||routeOf(anchor.href)!=="https://chatgpt.com"+row.id||ownedCompactText(anchor,300)!==row.title||
         [anchor.getAttribute("aria-label"),anchor.getAttribute("title")].filter(value=>Boolean(value?.trim())).some(value=>value!.replace(/\s+/gu," ").trim()!==row.title)||
         anchor.hasAttribute("aria-labelledby");
-    }))return result();
+    }))return result(undefined,"rows");
     world.__equinoxAssistantSidebarProjection={route:originRoute,document:docNonce,owners:projection.projectOwners,groups:projection.groupOwners,history:owner};
     return result({rows,state:owner.state});
   }
@@ -4403,11 +4403,12 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       return {outcome:"uncertain",reason:"sidebar-history-catalogue-navigation-unconfirmed"};
     }finally{busy=false;admitted=null;cached=null;}
   }
-  async function readHistoryCatalogue(baseline:readonly AssistantHistoryCatalogueRow[],stillSelected:()=>boolean):Promise<AssistantHistoryCatalogueRead|null>{
+  async function readHistoryCatalogue(baseline:readonly AssistantHistoryCatalogueRow[],stillSelected:()=>boolean,diagnose:(stage:string)=>void=()=>{}):Promise<AssistantHistoryCatalogueRead|null>{
+    const failed=(stage:string)=>{diagnose(stage);return null;};
     const home="https://chatgpt.com/",start=epoch;
     const same=()=>alive()&&stillSelected()&&stableDocument()&&epoch===start&&contents.getURL()===home;
     if(busy||nativeSession||projectMenuSession||projectCreateSession||attachmentAdmission||ownedAttachment||!same()||!baseline.length||baseline.length>120||
-      new Set(baseline.map(row=>row.id)).size!==baseline.length)return null;
+      new Set(baseline.map(row=>row.id)).size!==baseline.length)return failed("adapter-admission");
     busy=true;projectionRevision++;admitted=null;cached=null;capture=null;
     const deadline=Date.now()+6500;
     const read=async()=>same()?await evaluate({nonce:randomUUID(),expectedRoute:home,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),historyCatalogueOnly:true}):null;
@@ -4417,27 +4418,29 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       // Hydration only: no physical scroll has been dispatched yet.
       while(same()&&!first?.historyCatalogue&&Date.now()+1400<deadline){await delay(120);first=await read();}
       const initial=first?.historyCatalogue;
-      if(!same()||!initial||!first?.documentNonce||!prefix(initial.rows,baseline))return null;
+      if(!same())return failed("adapter-selection");
+      if(!initial||!first?.documentNonce){const gate=first?.historyCatalogueDiagnostic;return failed(gate&&["route","sidebar","idle","owner","rows"].includes(gate)?"adapter-"+gate:"adapter-hydration");}
+      if(!prefix(initial.rows,baseline))return failed("adapter-prefix");
       // Already loaded rows may satisfy this click; do not scroll again.
-      if(initial.rows.length>baseline.length||initial.state!=="available")return initial;
+      if(initial.rows.length>baseline.length||initial.state!=="available"){diagnose(initial.rows.length>baseline.length?"adapter-loaded":initial.state==="at-end"?"adapter-at-end":"adapter-limit");return initial;}
       const document=first.documentNonce;
       const probe=async(operation:"scroll"|"verify")=>same()&&Date.now()<deadline?await evaluate({nonce:randomUUID(),expectedRoute:home,expiresAt:Math.min(deadline,Date.now()+WAIT_MS),sidebarHistory:{operation,document}}):null;
       const firstScroll=await probe("scroll");
-      if(firstScroll?.documentNonce!==document||firstScroll.sidebarHistory?.status!=="dispatched")return null;
+      if(firstScroll?.documentNonce!==document||firstScroll.sidebarHistory?.status!=="dispatched")return failed("adapter-scroll");
       // This compositor-backed catalogue must use real render frames.
       // Never synthesize an event or repeat a physical scroll here.
       while(same()&&Date.now()+100<deadline){
         const verify=await probe("verify"),status=verify?.sidebarHistory?.status;
-        if(verify?.documentNonce!==document||!status||status==="refused")return null;
+        if(verify?.documentNonce!==document||!status||status==="refused")return failed("adapter-verify");
         if(status==="confirmed"){
           const final=await read(),value=final?.historyCatalogue;
-          return same()&&final?.documentNonce===document&&value&&value.rows.length>initial.rows.length&&prefix(value.rows,initial.rows)?value:null;
+          if(same()&&final?.documentNonce===document&&value&&value.rows.length>initial.rows.length&&prefix(value.rows,initial.rows)){diagnose("adapter-loaded");return value;}return failed("adapter-final");
         }
         await delay(180);
       }
       // No exact additional row receipt. Return no catalogue rather than
       // presenting a timeout as a complete history or auto-retrying.
-      return null;
+      return failed("adapter-timeout");
     }finally{busy=false;admitted=null;cached=null;}
   }
   async function sidebarLoadMore(route:string,token:string,stillSelected:()=>boolean,projectId?:string):Promise<AssistantProviderReceipt>{
