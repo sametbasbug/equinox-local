@@ -42,14 +42,18 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
   };
   const paths=new Map<string,number>();
   for(const link of grid.querySelectorAll('a[data-library-item-action]')){if(Date.now()>=expiresAt)return {reason:"workspace-space-budget"};if(!(link instanceof HTMLAnchorElement))continue;const route=exactRoute(link);if(route)paths.set(route,(paths.get(route)??0)+1);}
-  const items:AssistantWorkspaceCatalogue["items"]=[];let rowOK=0,columnsOK=0,linkOK=0,pathOK=0,labelOK=0;
+  const items:AssistantWorkspaceCatalogue["items"]=[];let rowOK=0,columnsOK=0,linkOK=0,pathOK=0,labelOK=0;const linkShape=[0,0,0,0,0,0,0];
   for(const row of rows){
     if(Date.now()>=expiresAt)return {reason:"workspace-space-budget"};
     if(!shown(row)||row.closest('[role="grid"]')!==grid||row.getAttribute('aria-disabled')!=="false"||row.getAttribute('aria-selected')!=="false")continue;
     rowOK++;const cols=[...row.querySelectorAll('[data-library-column]')];
     if(cols.length!==4||cols.some((col,index)=>col.getAttribute('role')!=="gridcell"||col.getAttribute('data-library-column')!==['selection','name','shared','actions'][index]||col.closest('[role="row"]')!==row))continue;
     columnsOK++;const name=cols[1]!,links=[...name.querySelectorAll('a[data-library-item-action]')],titles=[...name.querySelectorAll('span[data-library-item-title]')],link=links[0],title=titles[0];
-    if(links.length!==1||row.querySelectorAll('a[data-library-item-action]').length!==1||titles.length!==1||row.querySelectorAll('[data-library-item-title]').length!==1||!(link instanceof HTMLAnchorElement)||!title||title.parentElement!==link||!shown(link)||link.hasAttribute('download')||link.hasAttribute('target'))continue;
+    // The visible title may sit inside an inline presentation wrapper.
+    // The exact typed anchor must still uniquely own it and the row.
+    const shape=[links.length===1&&row.querySelectorAll('a[data-library-item-action]').length===1,titles.length===1&&row.querySelectorAll('[data-library-item-title]').length===1,link instanceof HTMLAnchorElement,Boolean(link&&title&&link.contains(title)&&title.closest('a')===link),Boolean(link&&shown(link)),Boolean(link&&!link.hasAttribute('download')&&!link.hasAttribute('target')),Boolean(link&&!link.querySelector('a,button,input,textarea,select,[role="button"],[contenteditable],iframe'))];
+    shape.forEach((ok,index)=>{if(ok)linkShape[index]!++;});
+    if(shape.some(ok=>!ok)||!(link instanceof HTMLAnchorElement)||!title)continue;
     linkOK++;const path=exactRoute(link);if(!path||paths.get(path)!==1)continue;
     pathOK++;const label=paintedLeaf(title,200),accessible=clean(link.getAttribute('aria-label'),210),rowLabel=clean(row.getAttribute('aria-label'),210);
     if(!label||!accessible||accessible!==rowLabel)continue;
@@ -62,7 +66,7 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
     }
     if(items.length>=100)break;
   }
-  if(!items.length||Date.now()>=expiresAt)return {reason:"workspace-space-item-proof-"+[rows.length,rowOK,columnsOK,linkOK,pathOK,labelOK].join("-")};
+  if(!items.length||Date.now()>=expiresAt)return {reason:columnsOK&&!linkOK?"workspace-space-link-"+linkShape.join("-"):"workspace-space-item-proof-"+[rows.length,rowOK,columnsOK,linkOK,pathOK,labelOK].join("-")};
   // The visible Space catalogue is intrinsically a partial library view; no claim
   // that all Space documents are loaded, visible or accessible.
   return {catalogue:{kind:"space",title:"Space",items,partial:true}};

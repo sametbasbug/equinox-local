@@ -6,7 +6,7 @@ const LOCAL=/^https:\/\/chatgpt\.com\/c\/local-chatgpt%3A[a-f0-9]{8}-[a-f0-9]{4}
 export const temporaryCanonical=(value:string)=>value===TEMPORARY_HOME||THREAD.test(value);
 export const temporaryTransition=(value:string)=>temporaryCanonical(value)||LOCAL.test(value);
 export type TemporaryMessage={id:string;role:"user"|"assistant";text:string;complex:false};
-export type TemporarySnapshot={verified:boolean;token?:string;messages:TemporaryMessage[];canSend:boolean;working:boolean;uncertain?:true;diagnostic?:string};
+export type TemporarySnapshot={verified:boolean;token?:string;messages:TemporaryMessage[];canSend:boolean;working:boolean;uncertain?:true;diagnostic?:string;privacyCopy?:string[]};
 type Input={operation:"read"|"insert"|"ready"|"send";owner:string;lease?:string;route:string;expires:number;text?:string};
 type Probe={status:"ready"|"inserted"|"waiting"|"dispatched"|"refused";messages?:TemporaryMessage[];canSend?:boolean;working?:boolean;lease?:string;diagnostic?:string};
 // Separate ephemeral DOM lane. No ordinary route normalization, history,
