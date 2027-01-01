@@ -1071,7 +1071,7 @@ function providerOperation(input) {
                 const parent = node.parentElement;
                 if (!parent || !paintedTextParent(parent))
                     return;
-                if (!/^(?:BUTTON|DIV|SPAN|P|A|H1|H2|H3|STRONG|B|EM|I|SMALL)$/u.test(parent.tagName)) {
+                if (!/^(?:BUTTON|DIV|SPAN|P|A|H1|H2|H3|STRONG|B|EM|I|SMALL|LABEL|SUMMARY)$/u.test(parent.tagName)) {
                     invalid = true;
                     return;
                 }
@@ -2614,12 +2614,22 @@ function providerOperation(input) {
                 outer.getAttribute("data-sidebar-project-kind") !== "local" || row.getAttribute("data-app-action-sidebar-project-id") !== action.owner.item.projectId ||
                 row.getAttribute("data-app-action-sidebar-project-label") !== action.owner.item.title)
                 return result("refused", undefined, "project-settings-owner");
-            const popups = shown(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'), d = popups[0];
+            const oldMenu = action.menu, trigger = action.owner.overflow;
+            const menuClosed = Boolean(oldMenu?.isConnected && oldMenu.matches('[role="menu"][data-radix-menu-content][data-state="closed"]') && trigger?.isConnected && trigger.getAttribute("aria-expanded") === "false" && trigger.getAttribute("data-state") === "closed" && oldMenu.getAttribute("aria-labelledby") === trigger.id && trigger.id && oldMenu.id && document.querySelectorAll('#' + CSS.escape(trigger.id)).length === 1 && document.querySelectorAll('#' + CSS.escape(oldMenu.id)).length === 1 && (!trigger.getAttribute("aria-controls") || trigger.getAttribute("aria-controls") === oldMenu.id));
+            // Radix can retain the exact exiting menu with positive geometry in
+            // an unattached compositor. It is no longer the interaction owner
+            // only after the original reciprocal trigger has explicitly closed.
+            // Exclude only that physical menu, not arbitrary closed/hidden popups.
+            const raw = all(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]');
+            if (raw.length > 128)
+                return result("refused", undefined, "project-settings-dialog-budget");
+            const popups = raw.filter(n => !(menuClosed && n === oldMenu) && visible(n)), d = popups[0];
             if (!popups.length)
-                return result("waiting", undefined, "project-settings-dialog");
+                return result("waiting", undefined, "project-settings-dialog-wait-" + [Math.min(9, raw.filter(n => n.getAttribute("role") === "dialog").length), Math.min(9, raw.filter(n => n.getAttribute("data-state") === "open").length), menuClosed ? 1 : 0].join("-"));
+            if (popups.length === 1 && d === oldMenu && !menuClosed && !state.dialog)
+                return result("waiting", undefined, "project-settings-menu-exit-pending");
             if (popups.length !== 1 || !(d instanceof HTMLElement) || d.getAttribute("role") !== "dialog" || d.getAttribute("aria-modal") !== "true" || d.getAttribute("data-state") !== "open" || state.dialog && state.dialog !== d)
-                return result("refused", undefined, "project-settings-dialog");
-            const oldMenu = action.menu, menuClosed = oldMenu?.isConnected && oldMenu.matches('[role="menu"][data-radix-menu-content][data-state="closed"]') && action.owner.overflow?.getAttribute("aria-expanded") === "false";
+                return result("refused", undefined, "project-settings-dialog-conflict-" + [Math.min(9, popups.length), d?.getAttribute("role") === "dialog" ? 1 : 0, d?.getAttribute("aria-modal") === "true" ? 1 : 0, d?.getAttribute("data-state") === "open" ? 1 : 0, menuClosed ? 1 : 0].join("-"));
             if (!action.settingsIdle || !createIdleStill(action.settingsIdle, d, menuClosed ? oldMenu : undefined) ||
                 all(document, '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"][data-state="open"]').some(n => n !== d && !(menuClosed && n === oldMenu) && n.getAttribute("data-state") === "open"))
                 return result("refused", undefined, "project-settings-idle");
@@ -6008,7 +6018,7 @@ export function createAssistantProviderAdapter(contents) {
                         delete session.token;
                         return { outcome: "confirmed", settings: { ...read.settings, token: session.settingsToken } };
                     }
-                    return uncertain("project-settings-dialog-unconfirmed");
+                    return uncertain(read?.reason ?? "project-settings-dialog-unconfirmed");
                 }
                 if (["rename-opening", "editing"].includes(session.phase)) {
                     const read = await probe("read-rename");
@@ -6163,7 +6173,8 @@ export function createAssistantProviderAdapter(contents) {
                         return refused(dispatch.reason ?? "project-settings-unavailable", true);
                     return uncertain(dispatch.reason ?? "project-settings-unavailable");
                 }
-                const until = Math.min(deadline, Date.now() + 3000);
+                let reason = dispatch?.status === "dispatched" ? "project-settings-dialog-unconfirmed" : "project-settings-dispatch-unconfirmed";
+                const until = Math.min(deadline, Date.now() + 3900);
                 while (same() && Date.now() < until) {
                     const read = await probe("read-settings");
                     if (read?.status === "confirmed" && read.settings && read.title === session.title) {
@@ -6172,11 +6183,13 @@ export function createAssistantProviderAdapter(contents) {
                         delete session.token;
                         return { outcome: "confirmed", settings: { ...read.settings, token: session.settingsToken } };
                     }
+                    if (read?.reason)
+                        reason = read.reason;
                     if (read?.status === "refused")
-                        return uncertain(read.reason ?? "project-settings-dialog-unconfirmed");
+                        return uncertain(reason);
                     await delay(100);
                 }
-                return uncertain("project-settings-dialog-unconfirmed");
+                return uncertain(reason);
             }
             if (choice === "rename") {
                 session.phase = "rename-opening";
