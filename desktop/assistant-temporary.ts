@@ -39,7 +39,11 @@ function temporaryPage(operation:"open"|"blank",expires:number):{ok:boolean;stag
   const editorNames=operation==="open"?["ChatGPT'ye sor","Ask ChatGPT"]:["ChatGPT'ye sor Geçici sohbet","Ask ChatGPT Temporary chat","ChatGPT'ye sor","Ask ChatGPT"];
   if(forms.length!==1||editors.length!==1||!(form instanceof HTMLFormElement)||!(editor instanceof HTMLElement)||!main[0]!.contains(form)||!form.contains(editor))return no("composer-shape-"+Math.min(9,forms.length)+"-"+Math.min(9,editors.length));
   if(form.getAttribute("data-composer-placement")!=="home"||form.getAttribute("data-thread-find-composer")!=="true"||!editor.matches('[data-composer-markdown][role="textbox"][aria-multiline="true"]'))return no("composer-owner");
-  if(!editorNames.includes(editor.getAttribute("aria-label")??""))return no("composer-name");
+  const editorName=editor.getAttribute("aria-label")??"";
+  // An exact blank private document has its own positive privacy proof
+  // below. Its single owned composer does not rely on a localized label
+  // to identify the field. Keep the normal-home entry and Work exclusion.
+  if(operation==="open"?!editorNames.includes(editorName):["ChatGPT ile çalış","Work with ChatGPT"].includes(editorName))return no("composer-name");
   if(!visible(editor))return no("composer-paint");
   if((editor.textContent??"").replace(/[\s\u200b]/gu,"")||editor.innerText.replace(/[\s\u200b]/gu,"")||
     editor.querySelector('a,img,video,audio,canvas,svg,iframe,input,textarea,[contenteditable],[data-inline-selection-pill],[app-mention-name]'))return no("composer-draft");

@@ -57,7 +57,11 @@ function temporaryPage(operation, expires) {
         return no("composer-shape-" + Math.min(9, forms.length) + "-" + Math.min(9, editors.length));
     if (form.getAttribute("data-composer-placement") !== "home" || form.getAttribute("data-thread-find-composer") !== "true" || !editor.matches('[data-composer-markdown][role="textbox"][aria-multiline="true"]'))
         return no("composer-owner");
-    if (!editorNames.includes(editor.getAttribute("aria-label") ?? ""))
+    const editorName = editor.getAttribute("aria-label") ?? "";
+    // An exact blank private document has its own positive privacy proof
+    // below. Its single owned composer does not rely on a localized label
+    // to identify the field. Keep the normal-home entry and Work exclusion.
+    if (operation === "open" ? !editorNames.includes(editorName) : ["ChatGPT ile çalış", "Work with ChatGPT"].includes(editorName))
         return no("composer-name");
     if (!visible(editor))
         return no("composer-paint");

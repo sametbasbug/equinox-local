@@ -1107,7 +1107,7 @@ function verifiedProjectSettings(value, original) {
         return null;
     const labels = { memory: "Memory", "space-access": "Space access", "icon-color": "Icon and color", sources: "Add sources", delete: "Delete project" };
     if (new Set(value.preferences.map(p => p?.id)).size !== 5 || value.preferences.some(p => !p || !Object.hasOwn(labels, p.id) || p.label !== labels[p.id] || p.disabled !== true ||
-        (p.id === "memory" ? !["Default", "Varsayılan", "Project-only", "Yalnızca proje"].includes(p.detail ?? "") || p.selected !== undefined : p.id === "space-access" ? typeof p.selected !== "boolean" || p.detail !== undefined : p.selected !== undefined || p.detail !== undefined)))
+        (p.id === "memory" ? !["Default", "Varsayılan", "Project-only", "Yalnızca proje", "Unavailable"].includes(p.detail ?? "") || p.selected !== undefined : p.id === "space-access" ? typeof p.selected !== "boolean" || p.detail !== undefined : p.selected !== undefined || p.detail !== undefined)))
         return null;
     return value;
 }
