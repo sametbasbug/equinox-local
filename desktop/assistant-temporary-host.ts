@@ -7,7 +7,7 @@ export type AssistantTemporaryHost={window:BrowserWindow;close:()=>void};
 /** A new blank, private document after an explicit admitted temporary-chat
  * toggle. It cannot present a window, persist its route, navigate outside
  * the exact temporary route family, or restore an ordinary conversation. */
-export async function openTemporaryOffscreenHost(session:Session,selected:()=>boolean,diagnose:(stage:string)=>void):Promise<AssistantTemporaryHost|null>{
+export async function openTemporaryOffscreenHost(session:Session,selected:()=>boolean,diagnose:(stage:string,privacyCopy?:string[])=>void):Promise<AssistantTemporaryHost|null>{
   if(!selected()){diagnose("selection");return null;}
   const window=new BrowserWindow({show:false,width:1280,height:800,skipTaskbar:true,focusable:false,webPreferences:{
     session,offscreen:true,backgroundThrottling:false,sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true

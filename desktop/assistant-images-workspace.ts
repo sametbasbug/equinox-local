@@ -51,9 +51,15 @@ function pageImagesWorkspace(open:boolean,expiresAt:number,explicitClip:typeof a
   if(mains.length!==1){let code=0;if(rawMains.length===1){const b=bounds(rawMains[0]!,v=>{code=v;});if(b)code=9;}return wait("images-workspace-owner-"+[rawMains.length,mains.length,code].join("-"));}const main=mains[0]!;
   const headings=[...main.querySelectorAll('h1')].filter(shown),title=headings.length===1?painted(headings[0]!,100):"",tr=title==="Görselleştirme";
   if(!tr&&title!=="Images"){const first=headings.length===1?headings[0]:undefined;return wait("images-workspace-heading-"+[Math.min(9,headings.length),first&&["Görselleştirme","Images"].includes(clean(first.textContent,100))?1:0,first instanceof HTMLElement&&["Görselleştirme","Images"].includes(clean(first.innerText,100))?1:0].join("-"));}
-  const rawGroups=[...main.querySelectorAll('[role="tablist"]')],groups=rawGroups.filter(shown);
-  if(rawGroups.length!==1||groups.length!==1)return wait("images-workspace-tabs-"+[Math.min(999,rawGroups.length),Math.min(999,groups.length)].join("-"));
-  const tablist=groups[0]!,tabs=[...tablist.querySelectorAll('[role="tab"]')];
+  const rawGroups=[...main.querySelectorAll('[role="tablist"]')],tablist=rawGroups[0];
+  if(rawGroups.length!==1||!tablist||!tablist.isConnected||tablist.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]'))return wait("images-workspace-tabs-"+[Math.min(999,rawGroups.length),0].join("-"));
+  // An accessibility tablist can be a boxless display:contents wrapper.
+  // Its exact two individually painted children and reciprocal selected
+  // panel below prove the group; do not require its own viewport rectangle.
+  // No hidden/inert/zero-opacity ancestor or clipping guard is relaxed.
+  let groupCode=0;const groupBounds=bounds(tablist,v=>{groupCode=v;});
+  if(!groupBounds)return wait("images-workspace-tab-group-"+groupCode);
+  const tabs=[...tablist.querySelectorAll('[role="tab"]')];
   if(tabs.length!==2||tabs.some(t=>!(t instanceof HTMLButtonElement)||t.type!=="button"||t.form||t.disabled||t.getAttribute("aria-disabled")==="true"||!shown(t)||t.closest('[role="tablist"]')!==tablist||t.querySelector('a,button,input,select,textarea,[role="button"],[href],[contenteditable],[tabindex]')||t.getAttribute('aria-labelledby')))return refuse("images-workspace-tab-proof-"+[Math.min(999,tabs.length),Math.min(999,tabs.filter(shown).length)].join("-"));
   const exactTab=(t:Element,names:string[])=>{const name=painted(t,60),aria=t.getAttribute("aria-label"),title=t.getAttribute("title");return names.includes(name)&&(!aria||clean(aria,60)===name)&&(!title||clean(title,60)===name);};
   // Independent bilingual labels, not guessed locale from the heading or

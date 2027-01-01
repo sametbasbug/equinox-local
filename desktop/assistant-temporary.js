@@ -63,7 +63,28 @@ export function temporaryHomePrivacyEvidence(scope, visible) {
         return "retention";
     return "blank";
 }
-function temporaryPage(operation, expires, privacyEvidence) {
+// Bounded public privacy copy from the exact blank private surface. This
+// never admits sending and is not a transcript, draft, link or account
+// metadata. It explains why a changed static disclosure was not verified.
+export function temporaryHomeDisclosureCopy(scope, visible) {
+    if (location.href !== "https://chatgpt.com/?temporary-chat=true")
+        return [];
+    const nodes = scope.querySelectorAll('p,div,span,h1,h2,h3');
+    if (nodes.length > 4096)
+        return [];
+    const candidates = Array.from(nodes).filter(n => {
+        if (!(n instanceof HTMLElement) || !visible(n) || n.closest('header,form,[data-message-author-role],[data-turn-transcript],nav,[role="navigation"]') ||
+            n.querySelector('button,input,textarea,select,[role="button"],[contenteditable],iframe,script,style,template'))
+            return false;
+        const text = n.innerText.replace(/\s+/gu, " ").trim();
+        return text.length >= 20 && text.length <= 360 && !/https?:|www\.|@|[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/iu.test(text) &&
+            /^(?:this (?:temporary )?chat|temporary chats?|for (?:your )?safety|you are in a temporary chat|bu (?:geçici )?sohbet|geçici sohbet(?:ler)?|güvenlik (?:nedeniyle|amacıyla|için))\b/iu.test(text) &&
+            /(?:history|memory|memories|retain|30 days|geçmiş|bellek|sakla|30 gün)/iu.test(text);
+    });
+    const unique = [...new Set(candidates.filter(n => !candidates.some(m => m !== n && n.contains(m))).map(n => n.innerText.replace(/\s+/gu, " ").trim()))];
+    return unique.length <= 3 ? unique : [];
+}
+function temporaryPage(operation, expires, privacyEvidence, disclosureCopy) {
     const no = (stage) => ({ ok: false, stage });
     const yes = (stage) => ({ ok: true, stage });
     const url = operation === "open" ? "https://chatgpt.com/" : "https://chatgpt.com/?temporary-chat=true";
@@ -127,7 +148,7 @@ function temporaryPage(operation, expires, privacyEvidence) {
         return no("composer-history");
     if (operation === "blank") {
         const privacy = privacyEvidence(main[0], visible);
-        return privacy === "blank" ? yes("blank") : no(privacy);
+        return privacy === "blank" ? yes("blank") : privacy === "notice" || privacy === "retention" ? { ...no(privacy), privacyCopy: disclosureCopy(main[0], visible) } : no(privacy);
     }
     if (Date.now() >= expires || location.href !== url)
         return no("route");
@@ -142,10 +163,11 @@ export async function temporaryProbe(contents, operation, stillSelected, diagnos
     const expires = Date.now() + 1500;
     let timer;
     try {
-        const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1021, [{ code: `(${temporaryPage.toString()})(${JSON.stringify(operation)},${expires},(${temporaryHomePrivacyEvidence.toString()}))` }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expires - Date.now())); })]);
+        const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1021, [{ code: `(${temporaryPage.toString()})(${JSON.stringify(operation)},${expires},(${temporaryHomePrivacyEvidence.toString()}),(${temporaryHomeDisclosureCopy.toString()}))` }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expires - Date.now())); })]);
         const stages = ["route", "header", "toggle", "composer", "heading", "notice", "retention", "blank", "dispatched"];
         const current = !contents.isDestroyed() && stillSelected();
-        diagnose(current && result && (stages.includes(result.stage) || /^composer-(?:shape-[0-9]-[0-9]|owner|name|paint|draft|files|controls|history)$/u.test(result.stage)) ? result.stage : current ? "receipt" : "selection");
+        const copy = current && operation === "blank" && result && (result.stage === "notice" || result.stage === "retention") && Array.isArray(result.privacyCopy) && result.privacyCopy.length <= 3 && result.privacyCopy.every(v => typeof v === "string" && v.length >= 20 && v.length <= 360 && !/https?:|www\.|@|[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/iu.test(v)) ? result.privacyCopy : undefined;
+        diagnose(current && result && (stages.includes(result.stage) || /^composer-(?:shape-[0-9]-[0-9]|owner|name|paint|draft|files|controls|history)$/u.test(result.stage)) ? result.stage : current ? "receipt" : "selection", copy);
         return current && result?.ok === true && (operation === "open" ? result.stage === "dispatched" : result.stage === "blank");
     }
     catch {

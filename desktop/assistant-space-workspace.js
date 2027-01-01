@@ -68,6 +68,7 @@ function spaceCatalogue(expiresAt, paint, clip) {
     }
     const items = [];
     let rowOK = 0, columnsOK = 0, linkOK = 0, pathOK = 0, labelOK = 0;
+    const linkShape = [0, 0, 0, 0, 0, 0, 0];
     for (const row of rows) {
         if (Date.now() >= expiresAt)
             return { reason: "workspace-space-budget" };
@@ -79,7 +80,12 @@ function spaceCatalogue(expiresAt, paint, clip) {
             continue;
         columnsOK++;
         const name = cols[1], links = [...name.querySelectorAll('a[data-library-item-action]')], titles = [...name.querySelectorAll('span[data-library-item-title]')], link = links[0], title = titles[0];
-        if (links.length !== 1 || row.querySelectorAll('a[data-library-item-action]').length !== 1 || titles.length !== 1 || row.querySelectorAll('[data-library-item-title]').length !== 1 || !(link instanceof HTMLAnchorElement) || !title || title.parentElement !== link || !shown(link) || link.hasAttribute('download') || link.hasAttribute('target'))
+        // The visible title may sit inside an inline presentation wrapper.
+        // The exact typed anchor must still uniquely own it and the row.
+        const shape = [links.length === 1 && row.querySelectorAll('a[data-library-item-action]').length === 1, titles.length === 1 && row.querySelectorAll('[data-library-item-title]').length === 1, link instanceof HTMLAnchorElement, Boolean(link && title && link.contains(title) && title.closest('a') === link), Boolean(link && shown(link)), Boolean(link && !link.hasAttribute('download') && !link.hasAttribute('target')), Boolean(link && !link.querySelector('a,button,input,textarea,select,[role="button"],[contenteditable],iframe'))];
+        shape.forEach((ok, index) => { if (ok)
+            linkShape[index]++; });
+        if (shape.some(ok => !ok) || !(link instanceof HTMLAnchorElement) || !title)
             continue;
         linkOK++;
         const path = exactRoute(link);
@@ -107,7 +113,7 @@ function spaceCatalogue(expiresAt, paint, clip) {
             break;
     }
     if (!items.length || Date.now() >= expiresAt)
-        return { reason: "workspace-space-item-proof-" + [rows.length, rowOK, columnsOK, linkOK, pathOK, labelOK].join("-") };
+        return { reason: columnsOK && !linkOK ? "workspace-space-link-" + linkShape.join("-") : "workspace-space-item-proof-" + [rows.length, rowOK, columnsOK, linkOK, pathOK, labelOK].join("-") };
     // The visible Space catalogue is intrinsically a partial library view; no claim
     // that all Space documents are loaded, visible or accessible.
     return { catalogue: { kind: "space", title: "Space", items, partial: true } };

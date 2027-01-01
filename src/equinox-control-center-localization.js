@@ -1772,6 +1772,7 @@ const TR_UI = Object.freeze({
     "Temporary chat message": "Geçici sohbet mesajı",
     "Text only": "Yalnızca metin",
     "Temporary message controls unavailable.": "Geçici mesaj denetimleri kullanılamıyor.",
+    "Provider disclosure (unverified):": "Sağlayıcı açıklaması (doğrulanamadı):",
     "Temporary chat could not be verified.": "Geçici sohbet doğrulanamadı.",
     "Temporary send could not be verified. No message will be repeated. Close this tab to leave.": "Geçici mesaj gönderimi doğrulanamadı. Hiçbir mesaj tekrar gönderilmeyecek. Çıkmak için sekmeyi kapat.",
     "Temporary chat is open. It will not be restored by Local. ChatGPT may retain a safety copy for up to 30 days. Only text messages are verified in this mode. Close this tab to leave.": "Geçici sohbet açık. Local bu sekmeyi geri yüklemeyecek. ChatGPT güvenlik için 30 güne kadar bir kopya saklayabilir. Bu modda yalnızca metin mesajları doğrulanmıştır. Çıkmak için sekmeyi kapat.",

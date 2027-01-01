@@ -84,7 +84,7 @@ type AssistantSidebarProjectReview={id:string;title:string;route:string;operatio
 type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
 type AssistantTranscriptSession=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"editing"|"uncertain"};
 type AssistantTranscriptTerminal={token:string;route:string;receipt:AssistantTranscriptReceipt};
-type AssistantTab={modeEvidence?:ConversationModeEvidence;historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporaryOpenDiagnostic?:string;temporaryHostAttempted?:true;temporaryHost?:AssistantTemporaryHost;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;projectSettingsHost?:{host:ProjectSettingsHost;route:string;id:string;primaryToken:string;settingsToken:string};saved?:SavedAssistantTab;
+type AssistantTab={modeEvidence?:ConversationModeEvidence;historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporaryOpenDiagnostic?:string;temporaryPrivacyCopy?:string[];temporaryHostAttempted?:true;temporaryHost?:AssistantTemporaryHost;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;projectSettingsHost?:{host:ProjectSettingsHost;route:string;id:string;primaryToken:string;settingsToken:string};saved?:SavedAssistantTab;
   readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;sidebarProjectReview?:AssistantSidebarProjectReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>;projectSources?:ReturnType<typeof createAssistantProjectSources>;transcriptActions?:ReturnType<typeof createAssistantTranscriptActions>;transcriptSession?:AssistantTranscriptSession;transcriptTerminal?:AssistantTranscriptTerminal;transcriptCopyDigest?:string};
 let embeddedChat: AssistantView | null = null;
 const assistantTabs=new Map<string,AssistantTab>();
@@ -1236,7 +1236,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
       {verified:false,messages:[],canSend:false,working:false,diagnostic:"unavailable"};
     if(!temporary.verified||!temporary.canSend)temporary.diagnostic=(tab.temporaryOpenDiagnostic?tab.temporaryOpenDiagnostic+" ":"")+"snapshot="+(temporary.diagnostic??"unavailable");
     if(!same())return null;
-    return {tabId:id,snapshot:{...presentationUnavailable("provider",temporary.verified?"temporary-verified":"temporary-unverified"),title:"Temporary chat",ephemeral: true,temporaryVerified:temporary.verified,temporary}};
+    return {tabId:id,snapshot:{...presentationUnavailable("provider",temporary.verified?"temporary-verified":"temporary-unverified"),title:"Temporary chat",ephemeral: true,temporaryVerified:temporary.verified,temporary:{...temporary,...(!temporary.verified&&tab.temporaryPrivacyCopy?.length?{privacyCopy:tab.temporaryPrivacyCopy}:{})}}};
   }
   let conversationMode:ConversationModeEvidence|undefined;
   if(!tab.worker&&view.contents.getURL()==="https://chatgpt.com/"&&!tab.sidebarActions?.isOpen()&&!tab.projectSources?.isOpen()&&!view.assistantProvider.hasNativeMenu()&&!view.assistantProvider.hasProjectMenu()&&!view.assistantProvider.hasProjectCreate()&&!assistantHumanActionId){
@@ -1555,7 +1555,7 @@ ipcMain.handle("equinox-shell:assistant-temporary-open",async(event,value:unknow
         // after that observed route, preserving the sticky native tab.
         tab.temporaryHostAttempted=true;tab.temporarySession?.dispose();delete tab.temporarySession;
         const selected=()=>owner()&&tab.ephemeral===true&&!view.contents.isDestroyed()&&exactTemporaryHome(view.contents.getURL());
-        const host=await openTemporaryOffscreenHost(view.contents.session,selected,stage=>{tab.temporaryOpenDiagnostic="open=dispatched blank="+stage;});
+        const host=await openTemporaryOffscreenHost(view.contents.session,selected,(stage,copy)=>{tab.temporaryOpenDiagnostic="open=dispatched blank="+stage;if(copy?.length)tab.temporaryPrivacyCopy=copy;else if(stage==="blank")delete tab.temporaryPrivacyCopy;});
         if(!host||!selected()){host?.close();return{outcome:"uncertain"};}
         tab.temporaryHost=host;tab.temporarySession=createAssistantTemporaryConversation(host.window.webContents);
         return{outcome:"confirmed"};

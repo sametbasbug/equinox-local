@@ -1587,7 +1587,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
             temporary.diagnostic = (tab.temporaryOpenDiagnostic ? tab.temporaryOpenDiagnostic + " " : "") + "snapshot=" + (temporary.diagnostic ?? "unavailable");
         if (!same())
             return null;
-        return { tabId: id, snapshot: { ...presentationUnavailable("provider", temporary.verified ? "temporary-verified" : "temporary-unverified"), title: "Temporary chat", ephemeral: true, temporaryVerified: temporary.verified, temporary } };
+        return { tabId: id, snapshot: { ...presentationUnavailable("provider", temporary.verified ? "temporary-verified" : "temporary-unverified"), title: "Temporary chat", ephemeral: true, temporaryVerified: temporary.verified, temporary: { ...temporary, ...(!temporary.verified && tab.temporaryPrivacyCopy?.length ? { privacyCopy: tab.temporaryPrivacyCopy } : {}) } } };
     }
     let conversationMode;
     if (!tab.worker && view.contents.getURL() === "https://chatgpt.com/" && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !view.assistantProvider.hasNativeMenu() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && !assistantHumanActionId) {
@@ -2040,7 +2040,10 @@ ipcMain.handle("equinox-shell:assistant-temporary-open", async (event, value) =>
                     tab.temporarySession?.dispose();
                     delete tab.temporarySession;
                     const selected = () => owner() && tab.ephemeral === true && !view.contents.isDestroyed() && exactTemporaryHome(view.contents.getURL());
-                    const host = await openTemporaryOffscreenHost(view.contents.session, selected, stage => { tab.temporaryOpenDiagnostic = "open=dispatched blank=" + stage; });
+                    const host = await openTemporaryOffscreenHost(view.contents.session, selected, (stage, copy) => { tab.temporaryOpenDiagnostic = "open=dispatched blank=" + stage; if (copy?.length)
+                        tab.temporaryPrivacyCopy = copy;
+                    else if (stage === "blank")
+                        delete tab.temporaryPrivacyCopy; });
                     if (!host || !selected()) {
                         host?.close();
                         return { outcome: "uncertain" };

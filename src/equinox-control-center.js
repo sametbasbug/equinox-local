@@ -4037,6 +4037,9 @@ function renderTemporaryComposer(ephemeral, snapshot) {
     input.readOnly = !state?.verified || state.uncertain === true || !!assistantNativeAction || state.working || !state.canSend || temporaryPending.has(assistantSelectedTab);
     send.disabled = input.readOnly || !state?.token || !input.value.trim();
     note.textContent = localizeUiText(state?.uncertain || temporaryPending.has(assistantSelectedTab) && !assistantNativeAction ? "Temporary send could not be verified. No message will be repeated. Close this tab to leave." : state?.working ? "Agent is responding…" : state?.verified ? (state.canSend ? "Temporary chat message" : "Temporary message controls unavailable.") : "Temporary chat could not be verified.");
+    const copy = state?.privacyCopy;
+    if (state && !state.verified && !state.working && Array.isArray(copy) && copy.length <= 3 && copy.every(v => typeof v === "string" && v.length >= 20 && v.length <= 360 && !/https?:|www\.|@|[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/iu.test(v)))
+        note.textContent += " " + localizeUiText("Provider disclosure (unverified):") + " " + copy.join(" ");
     const diagnostic = state?.diagnostic;
     if (typeof diagnostic === "string" && diagnostic.length <= 120 && /^(?:open=(?:route|header|toggle|composer(?:-(?:shape-[0-9]-[0-9]|owner|name|paint|draft|files|controls|history))?|heading|notice|retention|blank|dispatched|admission|receipt|selection)(?: blank=(?:route|header|toggle|composer(?:-(?:shape-[0-9]-[0-9]|owner|name|paint|draft|files|controls|history))?|heading|notice|retention|blank|dispatched|admission|receipt|selection|host-load|host-context))? )?snapshot=(?:route|main|gate|home-marker|thread-marker|messages|composer|submit-state|grant|transition|noncanonical|receipt|unavailable)$/u.test(diagnostic)) {
         note.dataset.temporaryDiagnostic = diagnostic;
