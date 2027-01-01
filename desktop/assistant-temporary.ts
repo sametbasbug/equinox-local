@@ -33,15 +33,20 @@ function temporaryPage(operation:"open"|"blank",expires:number):{ok:boolean;stag
     button.closest('a,area,[href],[target],form,[role="link"],[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]')||button.querySelector('button,a,area,input,select,textarea,[role="button"],[role="link"]'))return no("toggle");
   const forms=document.querySelectorAll('form[data-chatgpt-composer]'),editors=document.querySelectorAll('[contenteditable="true"],textarea');
   const form=forms[0],editor=editors[0];
-  const editorNames=operation==="open"?["ChatGPT'ye sor","Ask ChatGPT"]:["ChatGPT'ye sor Geçici sohbet","Ask ChatGPT Temporary chat"];
-  if(forms.length!==1||editors.length!==1||!(form instanceof HTMLFormElement)||!(editor instanceof HTMLElement)||!main[0]!.contains(form)||!form.contains(editor)||
-    form.getAttribute("data-composer-placement")!=="home"||form.getAttribute("data-thread-find-composer")!=="true"||!editor.matches('[data-composer-markdown][role="textbox"][aria-multiline="true"]')||
-    !editorNames.includes(editor.getAttribute("aria-label")??"")||!visible(editor)||(editor.textContent??"").replace(/[\s\u200b]/gu,"")||editor.innerText.replace(/[\s\u200b]/gu,"")||
-    editor.querySelector('a,img,video,audio,canvas,svg,iframe,input,textarea,[contenteditable],[data-inline-selection-pill],[app-mention-name]')||
-    Array.from(document.querySelectorAll('input[type="file"]')).some(n=>!(n instanceof HTMLInputElement)||!n.files||n.files.length>0)||
-    form.querySelector('[aria-busy="true"],[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="upload-progress"],[class*="composer-attachment"],[data-testid="stop-button"],[data-system-hint-type],[data-inline-selection-pill],[app-mention-name]')||
-    Array.from(form.querySelectorAll('button,[role="button"],[role="switch"]')).some(n=>["aria-pressed","aria-selected","aria-checked"].some(attr=>n.getAttribute(attr)==="true"))||
-    document.querySelector('[data-message-author-role],[data-accepted-prompt-id]'))return no("composer");
+  // The privacy identity is established independently by the exact URL,
+  // reciprocal off toggle, heading and notices. Some provider versions
+  // retain the ordinary editor's accessible name in a private document.
+  const editorNames=operation==="open"?["ChatGPT'ye sor","Ask ChatGPT"]:["ChatGPT'ye sor Geçici sohbet","Ask ChatGPT Temporary chat","ChatGPT'ye sor","Ask ChatGPT"];
+  if(forms.length!==1||editors.length!==1||!(form instanceof HTMLFormElement)||!(editor instanceof HTMLElement)||!main[0]!.contains(form)||!form.contains(editor))return no("composer-shape-"+Math.min(9,forms.length)+"-"+Math.min(9,editors.length));
+  if(form.getAttribute("data-composer-placement")!=="home"||form.getAttribute("data-thread-find-composer")!=="true"||!editor.matches('[data-composer-markdown][role="textbox"][aria-multiline="true"]'))return no("composer-owner");
+  if(!editorNames.includes(editor.getAttribute("aria-label")??""))return no("composer-name");
+  if(!visible(editor))return no("composer-paint");
+  if((editor.textContent??"").replace(/[\s\u200b]/gu,"")||editor.innerText.replace(/[\s\u200b]/gu,"")||
+    editor.querySelector('a,img,video,audio,canvas,svg,iframe,input,textarea,[contenteditable],[data-inline-selection-pill],[app-mention-name]'))return no("composer-draft");
+  if(Array.from(document.querySelectorAll('input[type="file"]')).some(n=>!(n instanceof HTMLInputElement)||!n.files||n.files.length>0))return no("composer-files");
+  if(form.querySelector('[aria-busy="true"],[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="upload-progress"],[class*="composer-attachment"],[data-testid="stop-button"],[data-system-hint-type],[data-inline-selection-pill],[app-mention-name]')||
+    Array.from(form.querySelectorAll('button,[role="button"],[role="switch"]')).some(n=>["aria-pressed","aria-selected","aria-checked"].some(attr=>n.getAttribute(attr)==="true")))return no("composer-controls");
+  if(document.querySelector('[data-message-author-role],[data-accepted-prompt-id]'))return no("composer-history");
   if(operation==="blank"){
     const notices=["Bu sohbet belleğe, eklentilere ve özel talimatlara başvurabilir ancak geçmişinde görünmez.","This chat can reference memory, plugins, and custom instructions, but won’t appear in your history."];
     const retention=["Güvenlik nedeniyle bu sohbetin bir kopyasını 30 güne kadar saklayabiliriz.","For safety purposes, we may keep a copy of this chat for up to 30 days."];
@@ -58,7 +63,7 @@ export async function temporaryProbe(contents:WebContents,operation:"open"|"blan
   try{const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1021,[{code:`(${temporaryPage.toString()})(${JSON.stringify(operation)},${expires})`}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expires-Date.now()));})]) as {ok:boolean;stage:string}|null;
     const stages=["route","header","toggle","composer","heading","notice","retention","blank","dispatched"];
     const current=!contents.isDestroyed()&&stillSelected();
-    diagnose(current&&result&&stages.includes(result.stage)?result.stage:current?"receipt":"selection");
+    diagnose(current&&result&&(stages.includes(result.stage)||/^composer-(?:shape-[0-9]-[0-9]|owner|name|paint|draft|files|controls|history)$/u.test(result.stage))?result.stage:current?"receipt":"selection");
     return current&&result?.ok===true&&(operation==="open"?result.stage==="dispatched":result.stage==="blank");}
   catch{diagnose("receipt");return false;}finally{if(timer)clearTimeout(timer);}
 }

@@ -33,7 +33,13 @@ function temporaryConversationPage(input:Input):Probe{
   if(document.querySelector('form[data-logged-out]')||!popupClear())return refuse("gate");
   const scope=main[0];
   const marker=()=>{
-    if(home){const titles=all(scope,'h1',8),buttons=all(scope,'[data-testid="app-shell-header-context-menu-surface"] button',16);return titles?.filter(n=>["Geçici sohbet","Temporary chat"].includes(normalize(n.textContent??""))).length===1&&buttons?.filter(n=>visible(n)&&["Geçici sohbeti kapat","Turn off temporary chat"].includes(n.getAttribute("aria-label")??"")).length===1;}
+    if(home){
+      const titles=all(scope,'h1',8),buttons=all(scope,'[data-testid="app-shell-header-context-menu-surface"] button',16);
+      const notices=["Bu sohbet belleğe, eklentilere ve özel talimatlara başvurabilir ancak geçmişinde görünmez.","This chat can reference memory, plugins, and custom instructions, but won’t appear in your history."];
+      const retention=["Güvenlik nedeniyle bu sohbetin bir kopyasını 30 güne kadar saklayabiliriz.","For safety purposes, we may keep a copy of this chat for up to 30 days."];
+      const leaf=(texts:string[])=>Array.from(scope.querySelectorAll('p,div,span')).filter(n=>!n.children.length&&visible(n)&&texts.includes(normalize(n.textContent??""))).length===1;
+      return titles?.filter(n=>visible(n)&&["Geçici sohbet","Temporary chat"].includes(normalize(n.textContent??""))).length===1&&buttons?.filter(n=>visible(n)&&["Geçici sohbeti kapat","Turn off temporary chat"].includes(n.getAttribute("aria-label")??"")).length===1&&leaf(notices)&&leaf(retention);
+    }
     const headers=all(scope,'header[data-app-shell-titlebar="true"]',4);if(headers?.length!==1||!visible(headers[0]!))return false;
     const header=headers[0]!,names=["Geçici sohbet","Temporary chat"],walker=document.createTreeWalker(header,NodeFilter.SHOW_TEXT);let labels=0,scanned=0;
     for(let n=walker.nextNode();n;n=walker.nextNode()){
@@ -73,7 +79,7 @@ function temporaryConversationPage(input:Input):Probe{
     if(!live()||!marker()||!popupClear())return null;
     const forms=all(document,'form[data-chatgpt-composer]',8),editors=all(document,'[contenteditable]:not([contenteditable="false"]),textarea,[role="textbox"]',16);
     if(forms?.length!==1||editors?.length!==1||!(forms[0] instanceof HTMLFormElement)||!(editors[0] instanceof HTMLElement))return null;
-    const form=forms[0],editor=editors[0],labels=home?["ChatGPT'ye sor Geçici sohbet","Ask ChatGPT Temporary chat"]:["Geçici sohbet","Temporary chat"];
+    const form=forms[0],editor=editors[0],labels=home?["ChatGPT'ye sor Geçici sohbet","Ask ChatGPT Temporary chat","ChatGPT'ye sor","Ask ChatGPT"]:["Geçici sohbet","Temporary chat"];
     const self=(s:string|null)=>!s||s.toLowerCase()==="_self";
     if(!scope.contains(form)||!form.contains(editor)||!visible(form)||!visible(editor)||form.getAttribute("data-composer-placement")!==(home?"home":"thread")||form.getAttribute("data-thread-find-composer")!=="true"||
       !editor.matches('[data-composer-markdown][contenteditable="true"][role="textbox"][aria-multiline="true"]')||!labels.includes(editor.getAttribute("aria-label")??"")||editor.hasAttribute("aria-labelledby")||!noObjects(editor)||
