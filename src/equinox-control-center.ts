@@ -61,9 +61,9 @@ type AssistantProjectCreateRequest={tabId:string;route:string;operation:"open"|"
 type AssistantProjectMenuItem={id:"settings"|"pin"|"unpin"|"share"|"rename"|"home"|"delete";label:string;disabled:boolean};
 type AssistantProjectMenuData={token:string;items:AssistantProjectMenuItem[]};
 type AssistantProjectMenuEditor={token:string;label:"Project name";value:string;maxLength:number};
-type AssistantProjectSettingsData={token:string;title:"Project settings";fields:Array<{id:"name"|"instructions";label:string;value?:string;readOnly:true;unavailableReason?:string}>;preferences:Array<{id:"memory"|"space-access"|"icon-color"|"sources"|"delete";label:string;detail?:string;selected?:boolean;disabled:true}>};
+type AssistantProjectSettingsData={token:string;title:"Project settings";fields:Array<{id:"name"|"instructions";label:string;value?:string;readOnly:true;unavailableReason?:string;disclosureAvailable?:true}>;preferences:Array<{id:"memory"|"space-access"|"icon-color"|"sources"|"delete";label:string;detail?:string;selected?:boolean;disabled:true}>};
 type AssistantProjectMenuReceipt=AssistantProviderReceipt&{settings?:AssistantProjectSettingsData;menu?:AssistantProjectMenuData;editor?:AssistantProjectMenuEditor;pending?:boolean;menuClosed?:boolean};
-type AssistantProjectMenuRequest={tabId:string;route:string;id:string;operation:"open"|"act"|"close"|"recover"|"rename-save"|"rename-cancel"|"settings-close";token?:string;action?:"home"|"rename"|"pin"|"unpin"|"settings";text?:string};
+type AssistantProjectMenuRequest={tabId:string;route:string;id:string;operation:"open"|"act"|"close"|"recover"|"rename-save"|"rename-cancel"|"settings-close"|"settings-show-instructions";token?:string;action?:"home"|"rename"|"pin"|"unpin"|"settings";text?:string};
 type AssistantProjectSourceItem={id:"upload-file"|"paste-text"|"space"|"slack"|"google-drive";label:string;disabled:boolean};
 type AssistantProjectSourceMenu={token:string;items:AssistantProjectSourceItem[]};
 type AssistantProjectSourceUpload={token:string;route:string;id:string;state:"choosing"|"staged"|"uploading"|"uncertain";files:Array<{name:string;size:number}>};
@@ -1043,7 +1043,7 @@ async function invokeAssistantSidebarProject(id:string,operation:AssistantSideba
     invalidateAssistantPresentation(operation!=="open");syncEmbeddedChatLayout();
   }
 }
-type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;sectionOptions?:true;optionMenu?:SidebarOptionMenu;rename?:boolean;copyAttempted?:boolean;archiveConfirm?:boolean;archiveAttempted?:boolean;project?:true;projectTitleKnown?:boolean;projectMenu?:AssistantProjectMenuData;projectSnapshotToken?:string;projectEditor?:AssistantProjectMenuEditor;projectSettings?:AssistantProjectSettingsData;projectSources?:true;sourceMenu?:AssistantProjectSourceMenu;sourceUpload?:AssistantProjectSourceUpload;sourceUploadAttempted?:boolean;sourceOperation?:AssistantProjectSourceRequest["operation"];sourceProjectTitle?:string;projectReview?:{action:"home"|"rename"|"pin"|"unpin";expected:string};projectReviewPolling?:boolean;projectCreate?:true;createEditor?:AssistantProjectCreateEditor;createExpected?:string;createBaselineIds?:string[];createReviewPolling?:boolean};
+type AssistantSidebarRowState={tabId:string;route:string;id:string;title:string;anchor:HTMLElement;menu?:AssistantSidebarRowMenu;busy:boolean;uncertain:boolean;notice:string;sectionOptions?:true;optionMenu?:SidebarOptionMenu;rename?:boolean;copyAttempted?:boolean;archiveConfirm?:boolean;archiveAttempted?:boolean;project?:true;projectTitleKnown?:boolean;projectMenu?:AssistantProjectMenuData;projectSnapshotToken?:string;projectEditor?:AssistantProjectMenuEditor;projectSettings?:AssistantProjectSettingsData;projectInstructionsRequested?:true;projectInstructionsRecoverOnly?:true;projectSources?:true;sourceMenu?:AssistantProjectSourceMenu;sourceUpload?:AssistantProjectSourceUpload;sourceUploadAttempted?:boolean;sourceOperation?:AssistantProjectSourceRequest["operation"];sourceProjectTitle?:string;projectReview?:{action:"home"|"rename"|"pin"|"unpin";expected:string};projectReviewPolling?:boolean;projectCreate?:true;createEditor?:AssistantProjectCreateEditor;createExpected?:string;createBaselineIds?:string[];createReviewPolling?:boolean};
 let assistantSidebarRowMenu:AssistantSidebarRowState|null=null;
 let assistantSidebarRowRefusal:{tabId:string;route:string;reason?:string;notice?:string}|null=null;
 // Debug output is strictly structural and bounded. Never include provider
@@ -1118,9 +1118,10 @@ function verifiedProjectEditor(editor:AssistantProjectMenuEditor|undefined,origi
 function verifiedProjectSettings(value:AssistantProjectSettingsData|undefined,original?:string){
   if(!value||value.title!=="Project settings"||typeof value.token!=="string"||!value.token||value.token.length>256||/[\u0000-\u001f\u007f]/u.test(value.token)||!Array.isArray(value.fields)||value.fields.length!==2||!Array.isArray(value.preferences)||value.preferences.length!==5)return null;
   const name=value.fields.find(f=>f?.id==="name"),instructions=value.fields.find(f=>f?.id==="instructions");
-  if(!name||name.label!=="Project name"||name.readOnly!==true||typeof name.value!=="string"||!name.value||name.value.length>200||/[\u0000-\u001f\u007f]/u.test(name.value)||name.unavailableReason!==undefined||original!==undefined&&name.value!==original||
+  if(!name||name.label!=="Project name"||name.readOnly!==true||typeof name.value!=="string"||!name.value||name.value.length>200||/[\u0000-\u001f\u007f]/u.test(name.value)||name.unavailableReason!==undefined||name.disclosureAvailable!==undefined||original!==undefined&&name.value!==original||
     !instructions||instructions.label!=="Project instructions"||instructions.readOnly!==true||
-    (typeof instructions.value==="string"?(instructions.value.length>12000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions.value)||instructions.unavailableReason!==undefined):instructions.value!==undefined||!['Provider instructions exceed the native read-only limit.','Provider instructions are collapsed.'].includes(instructions.unavailableReason??"")))return null;
+    (typeof instructions.value==="string"?(instructions.value.length>12000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions.value)||instructions.unavailableReason!==undefined||instructions.disclosureAvailable!==undefined):instructions.value!==undefined||
+      (instructions.disclosureAvailable===true?instructions.unavailableReason!=="Show project instructions to read them.":instructions.disclosureAvailable!==undefined||instructions.unavailableReason!=="Provider instructions exceed the native read-only limit.")))return null;
   const labels={memory:"Memory","space-access":"Space access","icon-color":"Icon and color",sources:"Add sources",delete:"Delete project"} as const;
   if(new Set(value.preferences.map(p=>p?.id)).size!==5||value.preferences.some(p=>!p||!Object.hasOwn(labels,p.id)||p.label!==labels[p.id]||p.disabled!==true||
     (p.id==="memory"?!["Default","Varsayılan","Project-only","Yalnızca proje"].includes(p.detail??"")||p.selected!==undefined:p.id==="space-access"?typeof p.selected!=="boolean"||p.detail!==undefined:p.selected!==undefined||p.detail!==undefined)))return null;
@@ -1144,12 +1145,12 @@ async function invokeAssistantProjectMenu(menu:AssistantSidebarRowState,operatio
     if(menu.uncertain||menu.projectSettings||menu.projectEditor||!item||!projectMenuActionAvailable(menu,item)||!menu.projectMenu?.token)return false;
   }else if(operation==="rename-save"||operation==="rename-cancel"){
     if(menu.uncertain||!menu.projectEditor||operation==="rename-save"&&(hasAssistantTabDraft(menu.tabId)||!projectRenameTextValid(menu,text??"")))return false;
-  }else if(operation==="settings-close"){
-    if(menu.uncertain||!menu.projectSettings)return false;
+  }else if(operation==="settings-close"||operation==="settings-show-instructions"){
+    if(menu.uncertain||!menu.projectSettings||operation==="settings-show-instructions"&&(!menu.projectInstructionsRequested||menu.projectInstructionsRecoverOnly||hasAssistantTabDraft(menu.tabId)||!menu.projectSettings.fields.some(field=>field.id==="instructions"&&field.disclosureAvailable===true)))return false;
   }else if(operation==="close"){
     if(menu.uncertain||!menu.projectMenu?.token||menu.projectEditor||menu.projectSettings)return false;
   }
-  const token=operation==="open"?menu.projectSnapshotToken:operation==="act"||operation==="close"?menu.projectMenu?.token:operation==="rename-save"||operation==="rename-cancel"?menu.projectEditor?.token:operation==="settings-close"?menu.projectSettings?.token:undefined;
+  const token=operation==="open"?menu.projectSnapshotToken:operation==="act"||operation==="close"?menu.projectMenu?.token:operation==="rename-save"||operation==="rename-cancel"?menu.projectEditor?.token:(operation==="settings-close"||operation==="settings-show-instructions")?menu.projectSettings?.token:undefined;
   if(operation==="rename-save")menu.projectReview={action:"rename",expected:text!};
   else if(operation==="act"&&(action==="home"||action==="pin"||action==="unpin"))menu.projectReview={action,expected:menu.title};
   menu.busy=true;menu.notice="";++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);renderSidebarRowMenu();renderAssistantPresentation();
@@ -1170,12 +1171,18 @@ async function invokeAssistantProjectMenu(menu:AssistantSidebarRowState,operatio
     sidebarRenameInput().value=preserved;renderSidebarRowMenu(true);renderAssistantPresentation();return false;
   }
   if(receipt?.outcome==="confirmed"&&settings&&!receipt.menu&&!receipt.editor&&!receipt.menuClosed&&!menu.projectEditor&&rotated(settings.token)&&
-    (operation==="act"&&action==="settings"||operation==="recover"&&!menu.projectReview)){
-    menu.projectSettings=settings;delete menu.projectMenu;menu.rename=false;menu.uncertain=false;menu.notice="";menu.projectReviewPolling=false;
+    (operation==="act"&&action==="settings"||operation==="recover"&&!menu.projectReview||operation==="settings-show-instructions"&&!!menu.projectInstructionsRequested&&!settings.fields.some(field=>field.disclosureAvailable))){
+    const instructions=settings.fields.find(field=>field.id==="instructions")!;
+    // A reopened renderer may recover an already disclosed provider form.
+    // Do not display/store its text until an explicit native Show gesture.
+    const recoverOnly=operation==="recover"&&!menu.projectInstructionsRequested&&instructions.value!==undefined;
+    if(instructions.value!==undefined&&!menu.projectInstructionsRequested&&!recoverOnly){menu.uncertain=true;menu.notice="The project action could not be verified. Recover the menu before continuing. No action will be repeated.";renderSidebarRowMenu(true);renderAssistantPresentation();return false;}
+    if(recoverOnly){menu.projectInstructionsRecoverOnly=true;menu.projectSettings={...settings,fields:settings.fields.map(field=>field.id==="instructions"?{id:"instructions",label:"Project instructions",readOnly:true,unavailableReason:"Show project instructions to read them."}:field)};}
+    else{delete menu.projectInstructionsRecoverOnly;menu.projectSettings=settings;}delete menu.projectMenu;menu.rename=false;menu.uncertain=false;menu.notice="";menu.projectReviewPolling=false;
     const name=settings.fields.find(field=>field.id==="name")!.value!;menu.title=name;menu.projectTitleKnown=true;
     renderSidebarRowMenu(true);renderAssistantPresentation();return false;
   }
-  if(receipt?.outcome==="confirmed"&&receipt.menuClosed===true&&receipt.pending!==true&&!receipt.menu&&!receipt.editor&&!receipt.settings&&operation!=="open"&&!(operation==="act"&&(action==="rename"||action==="settings"))){
+  if(receipt?.outcome==="confirmed"&&receipt.menuClosed===true&&receipt.pending!==true&&!receipt.menu&&!receipt.editor&&!receipt.settings&&operation!=="open"&&operation!=="settings-show-instructions"&&!(operation==="act"&&(action==="rename"||action==="settings"))){
     const navigation=operation==="act"&&action==="home"||operation==="recover"&&menu.projectReview?.action==="home";
     forgetSidebarRowMenu();if(navigation)closeCompactAssistantSidebar();
     invalidateAssistantPresentation(!navigation);syncEmbeddedChatLayout();return true;
@@ -1184,7 +1191,7 @@ async function invokeAssistantProjectMenu(menu:AssistantSidebarRowState,operatio
     assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"The project action was not accepted."};
     forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
   }
-  if(receipt?.outcome==="refused"&&!receipt.pending){
+  if(receipt?.outcome==="refused"&&!receipt.pending&&operation!=="settings-show-instructions"){
     if(operation==="open"){
       assistantSidebarRowRefusal={tabId:menu.tabId,route:menu.route,notice:"Project actions could not be opened. Try again after the sidebar refreshes."};
       forgetSidebarRowMenu();invalidateAssistantPresentation(true);return true;
@@ -1521,7 +1528,11 @@ function renderSidebarRowMenu(focus=false){
     for(const field of settings.fields){
       const holder=document.createElement("div"),label=document.createElement("label");holder.className="assistant-native-project-setting-field";label.textContent=localizeUiText(field.label);holder.append(label);
       if(field.value!==undefined){const control=field.id==="instructions"?document.createElement("textarea"):document.createElement("input");control.id="assistant-project-setting-"+field.id;control.value=field.value;control.readOnly=true;control.spellcheck=false;label.htmlFor=control.id;if(control instanceof HTMLTextAreaElement)control.rows=5;holder.append(control);}
-      else{const unavailable=document.createElement("p");unavailable.className="assistant-native-inline-note";unavailable.textContent=localizeUiText(field.unavailableReason!);holder.append(unavailable);}options.push(holder);
+      else{const unavailable=document.createElement("p");unavailable.className="assistant-native-inline-note";unavailable.textContent=localizeUiText(field.unavailableReason!);holder.append(unavailable);
+        if(field.id==="instructions"&&(field.disclosureAvailable===true||menu.projectInstructionsRecoverOnly)){
+          const show=document.createElement("button");show.type="button";show.className="button secondary compact assistant-project-instructions-show";show.textContent=localizeUiText("Show project instructions");show.disabled=operationLocked||menu.uncertain||hasAssistantTabDraft(menu.tabId);
+          show.addEventListener("click",event=>{if(!event.isTrusted||show.disabled||assistantSidebarRowMenu!==menu||menu.busy||menu.uncertain)return;menu.projectInstructionsRequested=true;void invokeAssistantProjectMenu(menu,menu.projectInstructionsRecoverOnly?"recover":"settings-show-instructions");});holder.append(show);
+        }}options.push(holder);
     }
     const preferences=document.createElement("div");preferences.className="assistant-native-project-settings-preferences";
     for(const item of settings.preferences){const row=document.createElement("div"),label=document.createElement("strong"),detail=document.createElement("small");label.textContent=localizeUiText(item.label);

@@ -1092,9 +1092,10 @@ function verifiedProjectSettings(value, original) {
     if (!value || value.title !== "Project settings" || typeof value.token !== "string" || !value.token || value.token.length > 256 || /[\u0000-\u001f\u007f]/u.test(value.token) || !Array.isArray(value.fields) || value.fields.length !== 2 || !Array.isArray(value.preferences) || value.preferences.length !== 5)
         return null;
     const name = value.fields.find(f => f?.id === "name"), instructions = value.fields.find(f => f?.id === "instructions");
-    if (!name || name.label !== "Project name" || name.readOnly !== true || typeof name.value !== "string" || !name.value || name.value.length > 200 || /[\u0000-\u001f\u007f]/u.test(name.value) || name.unavailableReason !== undefined || original !== undefined && name.value !== original ||
+    if (!name || name.label !== "Project name" || name.readOnly !== true || typeof name.value !== "string" || !name.value || name.value.length > 200 || /[\u0000-\u001f\u007f]/u.test(name.value) || name.unavailableReason !== undefined || name.disclosureAvailable !== undefined || original !== undefined && name.value !== original ||
         !instructions || instructions.label !== "Project instructions" || instructions.readOnly !== true ||
-        (typeof instructions.value === "string" ? (instructions.value.length > 12000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions.value) || instructions.unavailableReason !== undefined) : instructions.value !== undefined || !['Provider instructions exceed the native read-only limit.', 'Provider instructions are collapsed.'].includes(instructions.unavailableReason ?? "")))
+        (typeof instructions.value === "string" ? (instructions.value.length > 12000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions.value) || instructions.unavailableReason !== undefined || instructions.disclosureAvailable !== undefined) : instructions.value !== undefined ||
+            (instructions.disclosureAvailable === true ? instructions.unavailableReason !== "Show project instructions to read them." : instructions.disclosureAvailable !== undefined || instructions.unavailableReason !== "Provider instructions exceed the native read-only limit.")))
         return null;
     const labels = { memory: "Memory", "space-access": "Space access", "icon-color": "Icon and color", sources: "Add sources", delete: "Delete project" };
     if (new Set(value.preferences.map(p => p?.id)).size !== 5 || value.preferences.some(p => !p || !Object.hasOwn(labels, p.id) || p.label !== labels[p.id] || p.disabled !== true ||
@@ -1127,15 +1128,15 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
         if (menu.uncertain || !menu.projectEditor || operation === "rename-save" && (hasAssistantTabDraft(menu.tabId) || !projectRenameTextValid(menu, text ?? "")))
             return false;
     }
-    else if (operation === "settings-close") {
-        if (menu.uncertain || !menu.projectSettings)
+    else if (operation === "settings-close" || operation === "settings-show-instructions") {
+        if (menu.uncertain || !menu.projectSettings || operation === "settings-show-instructions" && (!menu.projectInstructionsRequested || menu.projectInstructionsRecoverOnly || hasAssistantTabDraft(menu.tabId) || !menu.projectSettings.fields.some(field => field.id === "instructions" && field.disclosureAvailable === true)))
             return false;
     }
     else if (operation === "close") {
         if (menu.uncertain || !menu.projectMenu?.token || menu.projectEditor || menu.projectSettings)
             return false;
     }
-    const token = operation === "open" ? menu.projectSnapshotToken : operation === "act" || operation === "close" ? menu.projectMenu?.token : operation === "rename-save" || operation === "rename-cancel" ? menu.projectEditor?.token : operation === "settings-close" ? menu.projectSettings?.token : undefined;
+    const token = operation === "open" ? menu.projectSnapshotToken : operation === "act" || operation === "close" ? menu.projectMenu?.token : operation === "rename-save" || operation === "rename-cancel" ? menu.projectEditor?.token : (operation === "settings-close" || operation === "settings-show-instructions") ? menu.projectSettings?.token : undefined;
     if (operation === "rename-save")
         menu.projectReview = { action: "rename", expected: text };
     else if (operation === "act" && (action === "home" || action === "pin" || action === "unpin"))
@@ -1181,8 +1182,26 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
         return false;
     }
     if (receipt?.outcome === "confirmed" && settings && !receipt.menu && !receipt.editor && !receipt.menuClosed && !menu.projectEditor && rotated(settings.token) &&
-        (operation === "act" && action === "settings" || operation === "recover" && !menu.projectReview)) {
-        menu.projectSettings = settings;
+        (operation === "act" && action === "settings" || operation === "recover" && !menu.projectReview || operation === "settings-show-instructions" && !!menu.projectInstructionsRequested && !settings.fields.some(field => field.disclosureAvailable))) {
+        const instructions = settings.fields.find(field => field.id === "instructions");
+        // A reopened renderer may recover an already disclosed provider form.
+        // Do not display/store its text until an explicit native Show gesture.
+        const recoverOnly = operation === "recover" && !menu.projectInstructionsRequested && instructions.value !== undefined;
+        if (instructions.value !== undefined && !menu.projectInstructionsRequested && !recoverOnly) {
+            menu.uncertain = true;
+            menu.notice = "The project action could not be verified. Recover the menu before continuing. No action will be repeated.";
+            renderSidebarRowMenu(true);
+            renderAssistantPresentation();
+            return false;
+        }
+        if (recoverOnly) {
+            menu.projectInstructionsRecoverOnly = true;
+            menu.projectSettings = { ...settings, fields: settings.fields.map(field => field.id === "instructions" ? { id: "instructions", label: "Project instructions", readOnly: true, unavailableReason: "Show project instructions to read them." } : field) };
+        }
+        else {
+            delete menu.projectInstructionsRecoverOnly;
+            menu.projectSettings = settings;
+        }
         delete menu.projectMenu;
         menu.rename = false;
         menu.uncertain = false;
@@ -1195,7 +1214,7 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
         renderAssistantPresentation();
         return false;
     }
-    if (receipt?.outcome === "confirmed" && receipt.menuClosed === true && receipt.pending !== true && !receipt.menu && !receipt.editor && !receipt.settings && operation !== "open" && !(operation === "act" && (action === "rename" || action === "settings"))) {
+    if (receipt?.outcome === "confirmed" && receipt.menuClosed === true && receipt.pending !== true && !receipt.menu && !receipt.editor && !receipt.settings && operation !== "open" && operation !== "settings-show-instructions" && !(operation === "act" && (action === "rename" || action === "settings"))) {
         const navigation = operation === "act" && action === "home" || operation === "recover" && menu.projectReview?.action === "home";
         forgetSidebarRowMenu();
         if (navigation)
@@ -1210,7 +1229,7 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
         invalidateAssistantPresentation(true);
         return true;
     }
-    if (receipt?.outcome === "refused" && !receipt.pending) {
+    if (receipt?.outcome === "refused" && !receipt.pending && operation !== "settings-show-instructions") {
         if (operation === "open") {
             assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "Project actions could not be opened. Try again after the sidebar refreshes." };
             forgetSidebarRowMenu();
@@ -1763,6 +1782,16 @@ function renderSidebarRowMenu(focus = false) {
                 unavailable.className = "assistant-native-inline-note";
                 unavailable.textContent = localizeUiText(field.unavailableReason);
                 holder.append(unavailable);
+                if (field.id === "instructions" && (field.disclosureAvailable === true || menu.projectInstructionsRecoverOnly)) {
+                    const show = document.createElement("button");
+                    show.type = "button";
+                    show.className = "button secondary compact assistant-project-instructions-show";
+                    show.textContent = localizeUiText("Show project instructions");
+                    show.disabled = operationLocked || menu.uncertain || hasAssistantTabDraft(menu.tabId);
+                    show.addEventListener("click", event => { if (!event.isTrusted || show.disabled || assistantSidebarRowMenu !== menu || menu.busy || menu.uncertain)
+                        return; menu.projectInstructionsRequested = true; void invokeAssistantProjectMenu(menu, menu.projectInstructionsRecoverOnly ? "recover" : "settings-show-instructions"); });
+                    holder.append(show);
+                }
             }
             options.push(holder);
         }

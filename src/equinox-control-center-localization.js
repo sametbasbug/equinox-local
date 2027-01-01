@@ -303,6 +303,8 @@ const TR_UI = Object.freeze({
     "Delete project": "Projeyi sil",
     "Read-only project settings. The provider has no verified explicit save action.": "Salt okunur proje ayarları. Sağlayıcıda doğrulanmış bir kaydetme işlemi yok.",
     "Provider instructions exceed the native read-only limit.": "Sağlayıcı talimatları salt okunur görüntüleme sınırını aşıyor.",
+    "Show project instructions": "Proje talimatlarını göster",
+    "Show project instructions to read them.": "Okumak için proje talimatlarını göster.",
     "Provider instructions are collapsed.": "Sağlayıcı talimatları kapalı durumda.",
     "Unavailable in Assistant": "Assistant’ta kullanılamıyor",
     "Conversation history": "Sohbet geçmişi",
