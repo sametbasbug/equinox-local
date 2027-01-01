@@ -1,9 +1,10 @@
+import { applyWorkspaceExplicitClip } from "./assistant-workspace-paint.js";
 export const imagesWorkspaceUrl = "https://chatgpt.com/images/";
 export function isImagesWorkspaceRoute(value) { return value === imagesWorkspaceUrl; }
 // Fixed isolated world. Only the exact provider Images surface and its
 // own read-only gallery tab are admitted. No image URLs, pixels, hidden
 // descriptions, prompts, IDs, downloads or creative actions are returned.
-function pageImagesWorkspace(open, expiresAt) {
+function pageImagesWorkspace(open, expiresAt, explicitClip) {
     const refuse = (reason) => ({ status: "refused", reason });
     const wait = (reason) => ({ status: "waiting", reason });
     if (location.href !== "https://chatgpt.com/images/" || Date.now() >= expiresAt)
@@ -27,8 +28,10 @@ function pageImagesWorkspace(open, expiresAt) {
                 return no(4);
             if (!Number.isFinite(opacity) || alpha < 0.05)
                 return no(5);
-            if (s.clipPath !== "none" || s.clip !== "auto")
-                return no(6);
+            const clipBounds = { left, right, top, bottom }, clipCode = explicitClip(n, s, clipBounds, expiresAt);
+            if (clipCode)
+                return no(clipCode);
+            ({ left, right, top, bottom } = clipBounds);
             if (s.filter !== "none" || s.maskImage && s.maskImage !== "none")
                 return no(7);
             const noClipBox = s.display === "contents" || s.display === "inline" && /^(?:SPAN|B|I|EM|STRONG|SMALL|LABEL)$/u.test(n.tagName);
@@ -167,7 +170,7 @@ export async function readImagesWorkspace(contents, stillSelected) {
         const expiresAt = Math.min(deadline, Date.now() + 1300);
         let timer;
         try {
-            const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1015, [{ code: `(${pageImagesWorkspace.toString()})(${!dispatched},${expiresAt})` }]), new Promise(r => { timer = setTimeout(() => r(null), Math.max(1, expiresAt - Date.now())); })]);
+            const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1015, [{ code: `(${pageImagesWorkspace.toString()})(${!dispatched},${expiresAt},${applyWorkspaceExplicitClip.toString()})` }]), new Promise(r => { timer = setTimeout(() => r(null), Math.max(1, expiresAt - Date.now())); })]);
             if (!current())
                 break;
             // A timed-out isolated execution may already have clicked the tab;

@@ -1,10 +1,10 @@
-import { createWorkspacePaintProof } from "./assistant-workspace-paint.js";
+import { createWorkspacePaintProof, applyWorkspaceExplicitClip } from "./assistant-workspace-paint.js";
 // Only exact visible names and the existing provider file/page label.
 // No preview/editor text, page content, identifiers, links, exports or clicks.
-function spaceCatalogue(expiresAt, paint) {
+function spaceCatalogue(expiresAt, paint, clip) {
     if (location.href !== "https://chatgpt.com/space" || Date.now() >= expiresAt || document.readyState === "loading")
         return { reason: "workspace-space-route" };
-    const { shown, clean, paintedLeaf, audit, activePopup } = paint(expiresAt);
+    const { shown, clean, paintedLeaf, audit, activePopup } = paint(expiresAt, clip);
     const rawMains = [...document.querySelectorAll('main[data-app-shell-main-surface]')];
     if (rawMains.length > 8)
         return { reason: "workspace-space-owner-budget" };
@@ -115,7 +115,7 @@ export async function readSpaceWorkspace(contents, stillSelected) {
         const expiresAt = Math.min(deadline, Date.now() + 1300);
         let timer;
         try {
-            const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1014, [{ code: `(${spaceCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()})` }]),
+            const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1014, [{ code: `(${spaceCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()},${applyWorkspaceExplicitClip.toString()})` }]),
                 new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
             const catalogue = result?.catalogue;
             if (result?.reason && /^workspace-space-[a-z0-9-]{1,48}$/u.test(result.reason))

@@ -1,4 +1,5 @@
 import type { WebContents } from "electron";
+import {applyWorkspaceExplicitClip} from "./assistant-workspace-paint.js";
 
 export type ImagesWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;catalogue?:{kind:"images";title:string;items:Array<{title:string}>;partial:boolean}};
 export const imagesWorkspaceUrl="https://chatgpt.com/images/";
@@ -8,7 +9,7 @@ type PageResult={status:"waiting"|"refused"|"opened";reason:string}|{status:"rea
 // Fixed isolated world. Only the exact provider Images surface and its
 // own read-only gallery tab are admitted. No image URLs, pixels, hidden
 // descriptions, prompts, IDs, downloads or creative actions are returned.
-function pageImagesWorkspace(open:boolean,expiresAt:number):PageResult{
+function pageImagesWorkspace(open:boolean,expiresAt:number,explicitClip:typeof applyWorkspaceExplicitClip):PageResult{
   const refuse=(reason:string):PageResult=>({status:"refused",reason});
   const wait=(reason:string):PageResult=>({status:"waiting",reason});
   if(location.href!=="https://chatgpt.com/images/"||Date.now()>=expiresAt)return refuse("images-workspace-route");
@@ -24,7 +25,7 @@ function pageImagesWorkspace(open:boolean,expiresAt:number):PageResult{
       const s=getComputedStyle(n),opacity=Number(s.opacity);alpha*=opacity;
       if(s.display==="none"||s.visibility!=="visible"||s.contentVisibility==="hidden")return no(4);
       if(!Number.isFinite(opacity)||alpha<0.05)return no(5);
-      if(s.clipPath!=="none"||s.clip!=="auto")return no(6);
+      const clipBounds={left,right,top,bottom},clipCode=explicitClip(n,s,clipBounds,expiresAt);if(clipCode)return no(clipCode);({left,right,top,bottom}=clipBounds);
       if(s.filter!=="none"||s.maskImage&&s.maskImage!=="none")return no(7);
       const noClipBox=s.display==="contents"||s.display==="inline"&&/^(?:SPAN|B|I|EM|STRONG|SMALL|LABEL)$/u.test(n.tagName);
       const paint=/(?:^|\s)(?:paint|strict|content)(?:\s|$)/u.test(s.contain)||s.contentVisibility==="auto";
@@ -94,7 +95,7 @@ export async function readImagesWorkspace(contents:WebContents,stillSelected:()=
     if(contents.isLoadingMainFrame()){await new Promise<void>(r=>setTimeout(r,120));continue;}
     const expiresAt=Math.min(deadline,Date.now()+1300);let timer:ReturnType<typeof setTimeout>|undefined;
     try{
-      const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1015,[{code:`(${pageImagesWorkspace.toString()})(${!dispatched},${expiresAt})`}]),new Promise<null>(r=>{timer=setTimeout(()=>r(null),Math.max(1,expiresAt-Date.now()));})]) as PageResult|null;
+      const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1015,[{code:`(${pageImagesWorkspace.toString()})(${!dispatched},${expiresAt},${applyWorkspaceExplicitClip.toString()})`}]),new Promise<null>(r=>{timer=setTimeout(()=>r(null),Math.max(1,expiresAt-Date.now()));})]) as PageResult|null;
       if(!current())break;
       // A timed-out isolated execution may already have clicked the tab;
       // no automatic replay of that read-only navigation is permitted.

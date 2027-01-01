@@ -1,3 +1,4 @@
+import { applyWorkspaceExplicitClip } from "./assistant-workspace-paint.js";
 const root = "https://chatgpt.com/plugins";
 export function pluginsWorkspaceUrl(query) {
     if (query === undefined || query === "")
@@ -27,7 +28,7 @@ export function isPluginsWorkspaceRoute(value, query) {
 // This isolated read projects only public-facing directory cards from the
 // exact observed provider /plugins page. It does not click, read private
 // application metadata, install anything, or return route IDs to the UI.
-function pagePluginsWorkspace(query, expiresAt) {
+function pagePluginsWorkspace(query, expiresAt, explicitClip) {
     const refuse = (reason) => ({ status: "refused", reason });
     const wait = (reason) => ({ status: "waiting", reason });
     const normalize = (text) => text.replace(/\s+/gu, " ").trim();
@@ -67,8 +68,9 @@ function pagePluginsWorkspace(query, expiresAt) {
                 return no(4);
             if (Number(style.opacity) <= 0)
                 return no(5);
-            if (style.clipPath && style.clipPath !== "none" || style.clip && style.clip !== "auto")
-                return no(6);
+            const clipCode = explicitClip(ancestor, style, bounds, expiresAt);
+            if (clipCode)
+                return no(clipCode);
             if (/opacity\(\s*0(?:\.0+)?%?\s*\)/iu.test(style.filter) || style.maskImage && style.maskImage !== "none")
                 return no(7);
             if (ancestor !== node && !noClipBox(ancestor, style) && (paintContains(style) || clips(style.overflowX) || clips(style.overflowY))) {
@@ -317,7 +319,7 @@ export async function readPluginsWorkspace(contents, stillSelected, query) {
         const expiresAt = Math.min(deadline, Date.now() + 1300);
         let timer;
         try {
-            const code = `(${pagePluginsWorkspace.toString()})(${JSON.stringify(query || "")},${expiresAt})`;
+            const code = `(${pagePluginsWorkspace.toString()})(${JSON.stringify(query || "")},${expiresAt},${applyWorkspaceExplicitClip.toString()})`;
             const result = await Promise.race([
                 contents.executeJavaScriptInIsolatedWorld(1012, [{ code }]),
                 new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })

@@ -2651,13 +2651,31 @@ function providerOperation(input) {
             const allFields = form.querySelectorAll('input,textarea,select,[contenteditable="true"],[role="switch"]');
             const names = form.querySelectorAll('input[type="text"][name="project-name"]'), name = names[0], notes = form.querySelectorAll('textarea[name="project-instructions"]'), instructions = notes[0], spaces = form.querySelectorAll('button[role="switch"]'), space = spaces[0];
             const fileInputs = Array.from(form.querySelectorAll('input[type="file"]'));
-            if (allFields.length !== 5 || names.length !== 1 || !(name instanceof HTMLInputElement) || notes.length !== 1 || !(instructions instanceof HTMLTextAreaElement) || spaces.length !== 1 || !(space instanceof HTMLButtonElement) || fileInputs.length !== 2 || fileInputs.some((file, i) => !(file instanceof HTMLInputElement) || file.files === null || file.files.length !== 0 || state.files && state.files[i] !== file) ||
-                [name, instructions, space, ...fileInputs].some(n => n.form !== form) || name.value !== action.owner.item.title || !name.id || document.querySelectorAll('#' + CSS.escape(name.id)).length !== 1 ||
-                !visible(name) || !["Project name", "Proje adı"].includes(name.getAttribute("aria-label") ?? "") || name.hasAttribute("aria-labelledby") ||
-                name.labels?.length !== 1 || name.labels[0].control !== name || !visible(name.labels[0]) || !["Name", "Ad"].includes(normalize(ownedCompactText(name.labels[0], 100) || name.labels[0].textContent || "")) ||
-                !instructions.id || document.querySelectorAll('#' + CSS.escape(instructions.id)).length !== 1 ||
-                !labelled(space, ["Space access", "Space'e erişim"], "SPAN") || !["true", "false"].includes(space.getAttribute("aria-checked") ?? "") || !visible(space) || state.name && state.name !== name || state.instructions && state.instructions !== instructions || state.space && state.space !== space)
-                return result("refused", undefined, "project-settings-fields");
+            // The exact three owned controls remain mandatory. Empty auxiliary
+            // file pickers vary by platform/provider layout and do not authorize
+            // uploads; refuse any extra editable/switch fields or selected file.
+            if (allFields.length !== 3 + fileInputs.length || names.length !== 1 || !(name instanceof HTMLInputElement) || notes.length !== 1 || !(instructions instanceof HTMLTextAreaElement) || spaces.length !== 1 || !(space instanceof HTMLButtonElement) || fileInputs.length > 4)
+                return result("refused", undefined, "project-settings-fields-shape-" + [allFields.length, names.length, notes.length, spaces.length, fileInputs.length].map(v => Math.min(9, v)).join("-"));
+            if (fileInputs.some((file, i) => !(file instanceof HTMLInputElement) || file.files === null || file.files.length !== 0 || state.files && state.files[i] !== file) || state.files && state.files.length !== fileInputs.length ||
+                [name, instructions, space, ...fileInputs].some(n => n.form !== form))
+                return result("refused", undefined, "project-settings-fields-form");
+            if (name.value !== action.owner.item.title || !name.id || document.querySelectorAll('#' + CSS.escape(name.id)).length !== 1 ||
+                !visible(name) || !["Project name", "Proje adı"].includes(name.getAttribute("aria-label") ?? "") || name.hasAttribute("aria-labelledby"))
+                return result("refused", undefined, "project-settings-fields-name-owner-" + [name.value === action.owner.item.title ? 1 : 0, name.id ? 1 : 0, visible(name) ? 1 : 0, ["Project name", "Proje adı"].includes(name.getAttribute("aria-label") ?? "") ? 1 : 0, name.hasAttribute("aria-labelledby") ? 1 : 0].join("-"));
+            // A unique explicit accessible name is sufficient when the provider
+            // does not render an additional HTML label. Any present label must
+            // still reciprocate this exact control and agree semantically.
+            const nameLabels = name.labels;
+            if (!nameLabels || nameLabels.length > 1 || nameLabels.length === 1 && (nameLabels[0].control !== name || !visible(nameLabels[0]) || !["Name", "Ad"].includes(normalize(ownedCompactText(nameLabels[0], 100) || nameLabels[0].textContent || ""))))
+                return result("refused", undefined, "project-settings-fields-name-label-" + Math.min(9, nameLabels?.length ?? 0));
+            if (!instructions.id || document.querySelectorAll('#' + CSS.escape(instructions.id)).length !== 1)
+                return result("refused", undefined, "project-settings-fields-instructions-id");
+            const spaceNames = ["Space access", "Space'e erişim"], spaceAria = space.getAttribute("aria-label"), spaceRef = space.getAttribute("aria-labelledby");
+            const spaceNamed = spaceRef !== null ? labelled(space, spaceNames, "SPAN") && (spaceAria === null || spaceNames.includes(spaceAria)) : spaceAria !== null && spaceNames.includes(spaceAria);
+            if (!spaceNamed || !["true", "false"].includes(space.getAttribute("aria-checked") ?? "") || !visible(space))
+                return result("refused", undefined, "project-settings-fields-space-" + [spaceNamed ? 1 : 0, ["true", "false"].includes(space.getAttribute("aria-checked") ?? "") ? 1 : 0, visible(space) ? 1 : 0, spaceRef !== null ? 1 : 0, spaceAria !== null ? 1 : 0].join("-"));
+            if (state.name && state.name !== name || state.instructions && state.instructions !== instructions || state.space && state.space !== space)
+                return result("refused", undefined, "project-settings-fields-identity");
             const instructionLabel = instructions.getAttribute("aria-labelledby") ?? "", summaries = instructionLabel && !/\s/u.test(instructionLabel) ? document.querySelectorAll('#' + CSS.escape(instructionLabel)) : [], summary = summaries[0];
             const details = summary?.parentElement, body = details?.children[1];
             const expectedSummary = details instanceof HTMLDetailsElement && details.open ? ["Instructions", "Talimatlar"] : ["Instructions Edit", "Talimatlar Düzenle"];

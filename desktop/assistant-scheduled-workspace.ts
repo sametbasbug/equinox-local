@@ -1,5 +1,5 @@
 import type { WebContents } from "electron";
-import {createWorkspacePaintProof} from "./assistant-workspace-paint.js";
+import {createWorkspacePaintProof,applyWorkspaceExplicitClip} from "./assistant-workspace-paint.js";
 
 export type AssistantWorkspaceKind="scheduled"|"plugins"|"space"|"images";
 export type AssistantWorkspaceCatalogue={kind:AssistantWorkspaceKind;title:string;items:Array<{title:string;detail?:string;status?:string;group?:string}>;partial:boolean};
@@ -7,9 +7,9 @@ export type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain"
 
 // A read-only, bounded projection from the genuine Scheduled table. No
 // provider click, form, task detail prompt, internal state, or arbitrary JS.
-function scheduledCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof):{catalogue?:AssistantWorkspaceCatalogue;reason?:string}{
+function scheduledCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,clip:typeof applyWorkspaceExplicitClip):{catalogue?:AssistantWorkspaceCatalogue;reason?:string}{
   if(location.href!=="https://chatgpt.com/scheduled"||Date.now()>=expiresAt||document.readyState==="loading")return {reason:"workspace-scheduled-route"};
-  const {shown,clean,paintedLeaf,audit,activePopup}=paint(expiresAt);
+  const {shown,clean,paintedLeaf,audit,activePopup}=paint(expiresAt,clip);
   const rawMains=[...document.querySelectorAll('main[data-app-shell-main-surface]')];
   if(rawMains.length>8)return {reason:"workspace-scheduled-owner-budget"};
   const mains=rawMains.filter(shown);
@@ -62,7 +62,7 @@ export async function readScheduledWorkspace(contents:WebContents,stillSelected:
     const expiresAt=Math.min(deadline,Date.now()+1300);
     let timer:ReturnType<typeof setTimeout>|undefined;
     try{
-      const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1013,[{code:`(${scheduledCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()})`}]),
+      const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1013,[{code:`(${scheduledCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()},${applyWorkspaceExplicitClip.toString()})`}]),
         new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expiresAt-Date.now()));})]) as {catalogue?:AssistantWorkspaceCatalogue;reason?:string}|null;
       const catalogue=result?.catalogue;if(result?.reason&&/^workspace-scheduled-[a-z0-9-]{1,48}$/u.test(result.reason))lastReason=result.reason;
       if(!compatible())break;
