@@ -246,3 +246,73 @@ export function createWorkComposer(contents, stillOwned) {
     }
     return { prepare: () => run("prepare"), inspect: (token) => run("inspect", token), submit: (token) => run("submit", token), decline: (token) => run("decline", token), dispose: () => { phase = "done"; token = ""; leaseExpires = 0; ready = false; } };
 }
+// A diagnostic draft can be synchronized by the provider across Home views
+// even after its owned test host was retired. Restore only the exact fixed
+// test draft after an explicit Factory gesture; arbitrary drafts are never
+// returned, edited, or discarded.
+function recoverTestPage(expires) {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    const draft = "Araç kullanmadan sadece 2+2 kaçtır sorusuna yanıt ver.";
+    const valid = () => Date.now() < expires && location.href === "https://chatgpt.com/" && document.readyState !== "loading";
+    const visible = (n) => { if (!n.isConnected || n.closest('[hidden],[inert],[aria-hidden=true]'))
+        return false; const r = n.getBoundingClientRect(); if (!r.width || !r.height || r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight)
+        return false; for (let p = n, d = 0; p && d++ < 64; p = p.parentElement) {
+        const s = getComputedStyle(p);
+        if (s.visibility !== "visible" || s.display === "none" || s.contentVisibility === "hidden" || Number(s.opacity) < 0.05)
+            return false;
+    } return true; };
+    const exact = (n, expected) => expected ? n.innerText === expected && n.textContent === expected : !(n.innerText + n.textContent).replace(/[\s\u200b]/gu, "");
+    function owner(expected) {
+        if (!valid())
+            return null;
+        const mains = document.querySelectorAll('main[data-app-shell-main-surface="browser"]'), main = mains[0], forms = document.querySelectorAll('form[data-chatgpt-composer]:not([data-logged-out])'), form = forms[0];
+        const groups = document.querySelectorAll('[role="group"][aria-label="Oluşturucu modu"],[role="group"][aria-label="Composer mode"]'), group = groups[0];
+        const modes = group ? [...group.querySelectorAll("button")] : [];
+        if (mains.length !== 1 || !main || !visible(main) || forms.length !== 1 || !(form instanceof HTMLFormElement) || !main.contains(form) || !visible(form) || groups.length !== 1 || !group || !main.contains(group) || !visible(group) || modes.length !== 2 || modes.some((b, i) => b.parentElement !== group || b.type !== "button" || !visible(b) || b.getAttribute("aria-pressed") !== (i === 0 ? "true" : "false") || !(i === 0 ? ["Chat", "Sohbet"] : ["Work", "Çalışma"]).includes(b.innerText.trim())))
+            return null;
+        const editors = form.querySelectorAll('#prompt-textarea[contenteditable=true][role=textbox],[data-composer-markdown][contenteditable=true][role=textbox],.ProseMirror[contenteditable=true][role=textbox]'), editor = editors[0];
+        if (editors.length !== 1 || !(editor instanceof HTMLElement) || !visible(editor) || !exact(editor, expected) || editor.getAttribute("aria-readonly") === "true" || editor.getAttribute("aria-disabled") === "true" || editor.querySelector("a,img,svg,button,iframe,input,select,textarea,video,audio,canvas,[contenteditable],[data-inline-selection-pill],[app-mention-name]"))
+            return null;
+        if (main.querySelector('[data-message-author-role],[data-accepted-prompt-id],[data-testid*="approval"],iframe') || [...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[aria-modal=true]')].some(visible) || [...form.querySelectorAll('input,select,textarea')].some(n => !(n instanceof HTMLInputElement) || n.type !== "file" || n.files?.length !== 0) || form.querySelector('[aria-busy=true],[data-testid*="attachment"],[data-testid*="file-chip"],[data-testid*="upload-progress"],[class*="composer-attachment"],[data-testid="stop-button"],[data-system-hint-type],[data-inline-selection-pill],[app-mention-name],[data-testid*="project-chip"],[data-testid*="skill-chip"],[data-testid*="context-chip"]'))
+            return null;
+        return { main, form, editor, group, modes };
+    }
+    const before = owner(draft);
+    if (!before)
+        return refuse("work-recovery-exact-draft-unverified");
+    const same = (after) => !!after && before.main === after.main && before.form === after.form && before.editor === after.editor && before.group === after.group && before.modes.every((b, i) => b === after.modes[i]);
+    before.editor.focus();
+    if (document.activeElement !== before.editor || !same(owner(draft)))
+        return refuse("work-recovery-focus");
+    const selection = getSelection(), range = document.createRange();
+    if (!selection)
+        return refuse("work-recovery-selection");
+    range.selectNodeContents(before.editor);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    if (selection.rangeCount !== 1 || !before.editor.contains(selection.anchorNode) || !before.editor.contains(selection.focusNode) || !same(owner(draft)))
+        return refuse("work-recovery-selection");
+    try {
+        return document.execCommand("delete", false) && same(owner("")) ? { outcome: "confirmed", reason: "work-recovery-cleared" } : { outcome: "uncertain", reason: "work-recovery-unconfirmed" };
+    }
+    catch {
+        return { outcome: "uncertain", reason: "work-recovery-unconfirmed" };
+    }
+}
+export async function recoverFactoryTestDraft(contents, current) {
+    const expires = Date.now() + 2000;
+    let timer;
+    if (!current() || contents.isDestroyed() || contents.getURL() !== HOME || contents.isLoadingMainFrame())
+        return { outcome: "refused", reason: "work-recovery-owner" };
+    try {
+        const r = await Promise.race([contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `(${recoverTestPage.toString()})(${expires})` }]), new Promise(resolve => { timer = setTimeout(() => resolve(null), 2000); })]);
+        return current() && contents.getURL() === HOME && r && Date.now() < expires ? r : { outcome: "uncertain", reason: "work-recovery-receipt" };
+    }
+    catch {
+        return { outcome: "uncertain", reason: "work-recovery-context" };
+    }
+    finally {
+        if (timer)
+            clearTimeout(timer);
+    }
+}

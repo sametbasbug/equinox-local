@@ -46,7 +46,13 @@ export type AssistantProviderAction =
   | { kind: "open"; token: string; id: string };
 export type AssistantProjectCreateReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;editor?:{token:string;label:"Project name";value:string;maxLength:number;memory:"Default memory"};pending?:boolean;menuClosed?:boolean;project?:{id:string;route:string}};
 export type AssistantProjectMenuItem={id:"settings"|"pin"|"unpin"|"share"|"rename"|"home"|"delete";label:string;disabled:boolean};
-export type AssistantProjectSettingsData={title:"Project settings";fields:Array<{id:"name"|"instructions";label:string;value?:string;readOnly:true;unavailableReason?:string;disclosureAvailable?:true}>;preferences:Array<{id:"memory"|"space-access"|"icon-color"|"sources"|"delete";label:string;detail?:string;selected?:boolean;disabled:true}>};
+export type AssistantProjectSettingsEditEvidence={
+  name:"separate-rename";
+  instructions:"not-disclosed"|"no-explicit-save"|"save-observed-unverified";
+  fieldsWritable:{name:boolean;instructions:boolean|null};
+  controls:{save:number;enabledSave:number;cancel:number;enabledCancel:number;submit:number;foreignAssociated:number};
+};
+export type AssistantProjectSettingsData={title:"Project settings";editEvidence?:AssistantProjectSettingsEditEvidence;fields:Array<{id:"name"|"instructions";label:string;value?:string;readOnly:true;unavailableReason?:string;disclosureAvailable?:true}>;preferences:Array<{id:"memory"|"space-access"|"icon-color"|"sources"|"delete";label:string;detail?:string;selected?:boolean;disabled:true}>};
 export type AssistantProjectMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantProjectMenuItem[]};editor?:{token:string;label:string;value:string;maxLength:number};settings?:AssistantProjectSettingsData&{token:string};pending?:boolean;menuClosed?:boolean;retainedIdleMenu?:true};
 export type AssistantProviderReceipt = {
   outcome: "confirmed" | "refused" | "uncertain";
@@ -2138,9 +2144,30 @@ function providerOperation(input:ProbeInput):ProbeResult {
         if(!enabled(close[0]!)||!closeName(close[0]!)||!createIdleStill(action.settingsIdle,d,menuClosed?oldMenu:undefined)||fileInputs.some(f=>!f.isConnected||f.files===null||f.files.length!==0))return result("refused",undefined,"project-settings-close");
         state.closed=true;close[0]!.click();return result("dispatched",action.owner.item.title);
       }
-      const settings:AssistantProjectSettingsData={title:"Project settings",fields:[
-        {id:"name",label:"Project name",value:name.value,readOnly:true},
-        {id:"instructions",label:"Project instructions",readOnly:true,...(projectedInstructions!==undefined?{value:projectedInstructions}:{unavailableReason:visibleInstructions?"Provider instructions exceed the native read-only limit.":"Show project instructions to read them.",...(!ownedDisclosure.requested?{disclosureAvailable:true}: {})})}
+      // The previously observed settings form has no Save/Cancel action.
+      // Do not type into its writable controls: provider input/change may
+      // auto-save, and closing the dialog is not cancellation. Inspect only
+      // the static action shape of the already admitted owner so a later
+      // implementation can distinguish an actual explicit save from that
+      // unsupported form. No field value is read here.
+      function projectSettingsEditDiagnostic(form:HTMLFormElement,name:HTMLInputElement,instructions:HTMLTextAreaElement,disclosed:boolean,buttons:HTMLButtonElement[],enabled:(node:HTMLButtonElement)=>boolean,visible:(node:Element)=>boolean,compact:(node:Element,max:number)=>string):AssistantProjectSettingsEditEvidence{
+        const normalize=(v:string)=>v.replace(/\s+/gu," ").trim();
+        const exactAction=(button:HTMLButtonElement,names:string[],types:string[])=>{
+          if(!visible(button)||!types.includes(button.type)||button.form!==form||!form.contains(button)||button.matches('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate],[aria-haspopup],[aria-controls],[aria-owns],[aria-labelledby],[role]')||button.closest('a,area,[href],[role="link"]')||button.querySelector('button,a[href],input,select,textarea,[role="button"],[contenteditable]'))return false;
+          const rendered=normalize(compact(button,100)),aria=button.getAttribute("aria-label"),title=button.getAttribute("title");
+          return names.includes(rendered)&&(aria===null||names.includes(normalize(aria)))&&(title===null||names.includes(normalize(title)));
+        };
+        const save=buttons.filter(b=>exactAction(b,["Save","Kaydet"],["submit","button"]));
+        const cancel=buttons.filter(b=>exactAction(b,["Cancel","İptal"],["button"]));
+        const associated=[...form.elements],submit=associated.filter(n=>n instanceof HTMLButtonElement&&n.type==="submit"||n instanceof HTMLInputElement&&["submit","image"].includes(n.type));
+        return {name:"separate-rename",instructions:!disclosed?"not-disclosed":save.length===0?"no-explicit-save":"save-observed-unverified",
+          fieldsWritable:{name:visible(name)&&!name.disabled&&!name.readOnly,instructions:disclosed?visible(instructions)&&!instructions.disabled&&!instructions.readOnly:null},
+          controls:{save:Math.min(save.length,99),enabledSave:Math.min(save.filter(enabled).length,99),cancel:Math.min(cancel.length,99),enabledCancel:Math.min(cancel.filter(enabled).length,99),submit:Math.min(submit.length,99),foreignAssociated:Math.min(associated.filter(n=>!form.contains(n)).length,99)}};
+      }
+      const editEvidence=projectSettingsEditDiagnostic(form,name,instructions,visibleInstructions,buttons,enabled,visible,ownedCompactText);
+      const settings:AssistantProjectSettingsData={title:"Project settings",editEvidence,fields:[
+        {id:"name",label:"Project name",value:name.value,readOnly:true,unavailableReason:"Use Rename in the project menu."},
+        {id:"instructions",label:"Project instructions",readOnly:true,...(projectedInstructions!==undefined?{value:projectedInstructions,unavailableReason:"Editing requires a verified provider Save action."}:{unavailableReason:visibleInstructions?"Provider instructions exceed the native read-only limit.":"Show project instructions to read them.",...(!ownedDisclosure.requested?{disclosureAvailable:true}: {})})}
       ],preferences:[
         {id:"memory",label:"Memory",detail:memoryValue,disabled:true},
         {id:"space-access",label:"Space access",selected,disabled:true},

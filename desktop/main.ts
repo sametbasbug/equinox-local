@@ -39,6 +39,7 @@ import {createAssistantProjectSourceUpload} from "./assistant-project-source-upl
 import { createAssistantAccountSettings, type InstructionFieldId, type InstructionValues, type InstructionEditorField, type KeyboardChord, type AssistantAccountShortcutReceipt, type AssistantAccountPluginToolReceipt } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions,parseAssistantTranscriptRequest,type AssistantTranscriptTarget,type AssistantTranscriptReceipt } from "./assistant-transcript-actions.js";
 import {readWorkspaceCatalogue} from "./assistant-workspace-host.js";
+import {recoverFactoryTestDraft} from "./assistant-work-composer.js";
 import {openWorkTestHost,type WorkTestHost,type WorkTestObservation} from "./assistant-work-test-host.js";
 import type {WorkComposerReceipt} from "./assistant-work-composer.js";
 import type {AssistantWorkspaceReceipt} from "./assistant-scheduled-workspace.js";
@@ -1311,7 +1312,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
       historyCatalogue={token:state.token,rows:state.rows.slice(state.prefix.length),state:state.state};
     }else if(snapshot.status!=="loading")clearAssistantHistoryCatalogue();
   }
-  const withCatalogue={...presentation,...(conversationMode?{conversationMode}:{}),...(historyCatalogue?{historyCatalogue}:{}),...(tab.readyEvidence?.temporaryAvailable?{temporaryAvailable:true as const}:{})};
+  const withCatalogue={...presentation,...(runtimeRole==="source"&&snapshot.route==="https://chatgpt.com/"&&snapshot.eligibilityReason==="provider-draft-text"?{factoryTestRecovery:true as const}:{}),...(conversationMode?{conversationMode}:{}),...(historyCatalogue?{historyCatalogue}:{}),...(tab.readyEvidence?.temporaryAvailable?{temporaryAvailable:true as const}:{})};
   return {tabId:id,snapshot:tab.actionUncertain?{...presentation,status:"provider",reason:"action_uncertain",canSend:false,canStop:false,token:null}:tab.transcriptSession?{...presentation,transcriptAction:{...tab.transcriptSession},canSend:false,canStop:false,token:null}:withCatalogue};
 });
 function parseAssistantProviderAction(value:unknown):AssistantProviderAction|null{
@@ -1553,6 +1554,14 @@ ipcMain.handle("equinox-shell:assistant-work-test",async(event,value:unknown)=>{
   const refuse=(reason:string)=>({outcome:"refused" as const,reason});
   if(runtimeRole!=="source"||!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==3)return refuse("work-test-unavailable");
   const {tabId,operation,token}=value as Record<string,unknown>,id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
+  if(operation==="recover-test-draft"){
+    const current=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&id&&tabId===id&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
+      view.contents.getURL()==="https://chatgpt.com/"&&assistantBounds===null&&!view.isProviderPresented()&&!assistantModeBlocked&&!factoryWorkTest&&!tab.ephemeral&&!tab.worker&&!tab.working&&!tab.nativeDraftPresent&&tab.providerDraftPresent&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.projectSources?.isOpen()&&!tab.transcriptSession&&!view.assistantProvider.hasNativeMenu()&&!view.assistantProvider.hasProjectMenu()&&!view.assistantProvider.hasProjectCreate()&&!accountSettingsView);
+    if(!current()||!view||!tab||assistantHumanActionId!==null||token!=="recover-test-draft")return refuse("work-recovery-owner");
+    assistantHumanActionId=id;
+    try{return await view.workerContinuity.withProviderMutation(async()=>{const r=await recoverFactoryTestDraft(view.contents,current);return r;},refuse("work-recovery-busy"),true);}
+    finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
+  }
   const same=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&id&&tabId===id&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
     view.contents.getURL()==="https://chatgpt.com/"&&assistantBounds===null&&!view.isProviderPresented()&&assistantModeBlocked&&!tab.ephemeral&&!tab.worker&&!tab.working&&!tab.nativeDraftPresent&&!tab.providerDraftPresent&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.projectSources?.isOpen()&&!tab.transcriptSession&&!view.assistantProvider.hasNativeMenu()&&!view.assistantProvider.hasProjectMenu()&&!view.assistantProvider.hasProjectCreate()&&!accountSettingsView);
   if(!same()||!view||!tab||!id||assistantHumanActionId!==null||typeof token!=="string"||token.length>128||!["prepare","inspect","submit","observe","close"].includes(String(operation)))return refuse("work-test-main-owner-stale");

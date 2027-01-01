@@ -1100,14 +1100,17 @@ function verifiedProjectSettings(value, original) {
     if (!value || value.title !== "Project settings" || typeof value.token !== "string" || !value.token || value.token.length > 256 || /[\u0000-\u001f\u007f]/u.test(value.token) || !Array.isArray(value.fields) || value.fields.length !== 2 || !Array.isArray(value.preferences) || value.preferences.length !== 5)
         return null;
     const name = value.fields.find(f => f?.id === "name"), instructions = value.fields.find(f => f?.id === "instructions");
-    if (!name || name.label !== "Project name" || name.readOnly !== true || typeof name.value !== "string" || !name.value || name.value.length > 200 || /[\u0000-\u001f\u007f]/u.test(name.value) || name.unavailableReason !== undefined || name.disclosureAvailable !== undefined || original !== undefined && name.value !== original ||
+    if (!name || name.label !== "Project name" || name.readOnly !== true || typeof name.value !== "string" || !name.value || name.value.length > 200 || /[\u0000-\u001f\u007f]/u.test(name.value) || (name.unavailableReason !== undefined && name.unavailableReason !== "Use Rename in the project menu.") || name.disclosureAvailable !== undefined || original !== undefined && name.value !== original ||
         !instructions || instructions.label !== "Project instructions" || instructions.readOnly !== true ||
-        (typeof instructions.value === "string" ? (instructions.value.length > 12000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions.value) || instructions.unavailableReason !== undefined || instructions.disclosureAvailable !== undefined) : instructions.value !== undefined ||
+        (typeof instructions.value === "string" ? (instructions.value.length > 12000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions.value) || (instructions.unavailableReason !== undefined && instructions.unavailableReason !== "Editing requires a verified provider Save action.") || instructions.disclosureAvailable !== undefined) : instructions.value !== undefined ||
             (instructions.disclosureAvailable === true ? instructions.unavailableReason !== "Show project instructions to read them." : instructions.disclosureAvailable !== undefined || instructions.unavailableReason !== "Provider instructions exceed the native read-only limit.")))
         return null;
     const labels = { memory: "Memory", "space-access": "Space access", "icon-color": "Icon and color", sources: "Add sources", delete: "Delete project" };
     if (new Set(value.preferences.map(p => p?.id)).size !== 5 || value.preferences.some(p => !p || !Object.hasOwn(labels, p.id) || p.label !== labels[p.id] || p.disabled !== true ||
         (p.id === "memory" ? !["Default", "Varsayılan", "Project-only", "Yalnızca proje", "Unavailable"].includes(p.detail ?? "") || p.selected !== undefined : p.id === "space-access" ? typeof p.selected !== "boolean" || p.detail !== undefined : p.selected !== undefined || p.detail !== undefined)))
+        return null;
+    const evidence = value.editEvidence;
+    if (evidence && (evidence.name !== "separate-rename" || !["not-disclosed", "no-explicit-save", "save-observed-unverified"].includes(evidence.instructions) || typeof evidence.fieldsWritable?.name !== "boolean" || evidence.fieldsWritable.instructions !== null && typeof evidence.fieldsWritable.instructions !== "boolean" || !evidence.controls || ![evidence.controls.save, evidence.controls.enabledSave, evidence.controls.cancel, evidence.controls.enabledCancel, evidence.controls.submit, evidence.controls.foreignAssociated].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 99) || evidence.controls.enabledSave > evidence.controls.save || evidence.controls.enabledCancel > evidence.controls.cancel))
         return null;
     return value;
 }
@@ -1767,7 +1770,7 @@ function renderSidebarRowMenu(focus = false) {
     if (menu.projectSettings) {
         const settings = menu.projectSettings, notice = document.createElement("p");
         notice.className = "assistant-native-inline-note";
-        notice.textContent = localizeUiText("Read-only project settings. The provider has no verified explicit save action.");
+        notice.textContent = localizeUiText(settings.editEvidence?.instructions === "save-observed-unverified" ? "Read-only project settings. A Save control was observed but editing is not verified." : "Read-only project settings. The provider has no verified explicit save action.");
         options.push(notice);
         for (const field of settings.fields) {
             const holder = document.createElement("div"), label = document.createElement("label");
@@ -1784,6 +1787,12 @@ function renderSidebarRowMenu(focus = false) {
                 if (control instanceof HTMLTextAreaElement)
                     control.rows = 5;
                 holder.append(control);
+                if (field.unavailableReason) {
+                    const hint = document.createElement("p");
+                    hint.className = "assistant-native-inline-note";
+                    hint.textContent = localizeUiText(field.unavailableReason);
+                    holder.append(hint);
+                }
             }
             else {
                 const unavailable = document.createElement("p");
@@ -4294,6 +4303,8 @@ function renderAssistantPresentation() {
     const externalDraft = !attachmentLocked && !!assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab) && !assistantProviderOpen;
     $("assistant-native-external-draft").hidden = !externalDraft;
     $("assistant-native-check-draft").disabled = !!assistantNativeAction || !!assistantMenuState || !!uncertain || assistantPresentationBusy;
+    $("assistant-native-recover-test-draft").hidden = !externalDraft || snapshot?.route !== "https://chatgpt.com/" || !snapshot?.factoryTestRecovery;
+    $("assistant-native-recover-test-draft").disabled = $("assistant-native-check-draft").disabled;
     const notice = assistantNativeNotice || (projectOperationBlocked(assistantSelectedTab) ? "Sidebar navigation could not be verified. Close this tab and reopen it to continue." : "") || (recovery && !ready ? "A menu needs recovery before conversation actions can continue." : externalDraft ? "The provider draft is preserved." : tool && !snapshot?.toolOwned ? "Confirm the selected tool in Files and tools before sending." : unsupported && !attachmentLocked && !assistantRequiredReview && !signedOut ? (assistantDisplayOnlySnapshot(display) ? "Conversation actions are unavailable until the current state can be verified." : "This conversation cannot be verified for display in Assistant. Your draft is preserved.") : "");
     $("assistant-native-notice").hidden = !notice;
     setText("assistant-native-notice", notice);
@@ -6223,6 +6234,16 @@ function bindAssistantPresentation() {
         const menu = assistantMenuState, query = $("assistant-native-history-query").value;
         if (menu?.kind === "history" && !menu.busy && menu.menu?.token && query.length <= 160)
             void invokeAssistantMenu(menu, "query", undefined, true, query);
+    });
+    $("assistant-native-recover-test-draft").addEventListener("click", async () => {
+        const current = assistantPresentationSnapshot, bridge = window.equinoxShell, status = $("assistant-native-recover-test-status");
+        if (!current || current.tabId !== assistantSelectedTab || !current.snapshot.factoryTestRecovery || !bridge?.assistantWorkTest)
+            return;
+        $("assistant-native-recover-test-draft").disabled = true;
+        const r = await bridge.assistantWorkTest({ tabId: current.tabId, operation: "recover-test-draft", token: "recover-test-draft" }).catch(() => ({ outcome: "uncertain", reason: "work-recovery-ipc" }));
+        status.hidden = false;
+        status.textContent = r.outcome === "confirmed" ? "Exact Factory test draft cleared." : "Draft preserved: " + r.reason;
+        invalidateAssistantPresentation(true);
     });
     $("assistant-native-check-draft").addEventListener("click", () => {
         if (assistantSelectedTab && assistantExternalDraftTabs.has(assistantSelectedTab))

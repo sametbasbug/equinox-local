@@ -33,6 +33,7 @@ import { createAssistantProjectSourceUpload } from "./assistant-project-source-u
 import { createAssistantAccountSettings } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions, parseAssistantTranscriptRequest } from "./assistant-transcript-actions.js";
 import { readWorkspaceCatalogue } from "./assistant-workspace-host.js";
+import { recoverFactoryTestDraft } from "./assistant-work-composer.js";
 import { openWorkTestHost } from "./assistant-work-test-host.js";
 import { installContextMenu } from "./context-menu.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
@@ -1693,7 +1694,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         else if (snapshot.status !== "loading")
             clearAssistantHistoryCatalogue();
     }
-    const withCatalogue = { ...presentation, ...(conversationMode ? { conversationMode } : {}), ...(historyCatalogue ? { historyCatalogue } : {}), ...(tab.readyEvidence?.temporaryAvailable ? { temporaryAvailable: true } : {}) };
+    const withCatalogue = { ...presentation, ...(runtimeRole === "source" && snapshot.route === "https://chatgpt.com/" && snapshot.eligibilityReason === "provider-draft-text" ? { factoryTestRecovery: true } : {}), ...(conversationMode ? { conversationMode } : {}), ...(historyCatalogue ? { historyCatalogue } : {}), ...(tab.readyEvidence?.temporaryAvailable ? { temporaryAvailable: true } : {}) };
     return { tabId: id, snapshot: tab.actionUncertain ? { ...presentation, status: "provider", reason: "action_uncertain", canSend: false, canStop: false, token: null } : tab.transcriptSession ? { ...presentation, transcriptAction: { ...tab.transcriptSession }, canSend: false, canStop: false, token: null } : withCatalogue };
 });
 function parseAssistantProviderAction(value) {
@@ -2039,6 +2040,20 @@ ipcMain.handle("equinox-shell:assistant-work-test", async (event, value) => {
     if (runtimeRole !== "source" || !trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3)
         return refuse("work-test-unavailable");
     const { tabId, operation, token } = value, id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
+    if (operation === "recover-test-draft") {
+        const current = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && id && tabId === id && selectedAssistantTab === id && assistantSelectionEpoch === epoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
+            view.contents.getURL() === "https://chatgpt.com/" && assistantBounds === null && !view.isProviderPresented() && !assistantModeBlocked && !factoryWorkTest && !tab.ephemeral && !tab.worker && !tab.working && !tab.nativeDraftPresent && tab.providerDraftPresent && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && !view.assistantProvider.hasNativeMenu() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && !accountSettingsView);
+        if (!current() || !view || !tab || assistantHumanActionId !== null || token !== "recover-test-draft")
+            return refuse("work-recovery-owner");
+        assistantHumanActionId = id;
+        try {
+            return await view.workerContinuity.withProviderMutation(async () => { const r = await recoverFactoryTestDraft(view.contents, current); return r; }, refuse("work-recovery-busy"), true);
+        }
+        finally {
+            if (assistantHumanActionId === id)
+                assistantHumanActionId = null;
+        }
+    }
     const same = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && id && tabId === id && selectedAssistantTab === id && assistantSelectionEpoch === epoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
         view.contents.getURL() === "https://chatgpt.com/" && assistantBounds === null && !view.isProviderPresented() && assistantModeBlocked && !tab.ephemeral && !tab.worker && !tab.working && !tab.nativeDraftPresent && !tab.providerDraftPresent && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && !view.assistantProvider.hasNativeMenu() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && !accountSettingsView);
     if (!same() || !view || !tab || !id || assistantHumanActionId !== null || typeof token !== "string" || token.length > 128 || !["prepare", "inspect", "submit", "observe", "close"].includes(String(operation)))
