@@ -84,7 +84,7 @@ type AssistantSidebarProjectReview={id:string;title:string;route:string;operatio
 type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
 type AssistantTranscriptSession=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"editing"|"uncertain"};
 type AssistantTranscriptTerminal={token:string;route:string;receipt:AssistantTranscriptReceipt};
-type AssistantTab={modeEvidence?:ConversationModeEvidence;historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporaryOpenDiagnostic?:string;temporaryHostAttempted?:true;temporaryHost?:AssistantTemporaryHost;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;projectSettingsHost?:{host:ProjectSettingsHost;route:string;id:string;primaryToken:string};saved?:SavedAssistantTab;
+type AssistantTab={modeEvidence?:ConversationModeEvidence;historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporaryOpenDiagnostic?:string;temporaryHostAttempted?:true;temporaryHost?:AssistantTemporaryHost;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;projectSettingsHost?:{host:ProjectSettingsHost;route:string;id:string;primaryToken:string;settingsToken:string};saved?:SavedAssistantTab;
   readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;sidebarProjectReview?:AssistantSidebarProjectReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>;projectSources?:ReturnType<typeof createAssistantProjectSources>;transcriptActions?:ReturnType<typeof createAssistantTranscriptActions>;transcriptSession?:AssistantTranscriptSession;transcriptTerminal?:AssistantTranscriptTerminal;transcriptCopyDigest?:string};
 let embeddedChat: AssistantView | null = null;
 const assistantTabs=new Map<string,AssistantTab>();
@@ -1418,19 +1418,26 @@ ipcMain.handle("equinox-shell:assistant-project-menu",async(event,value:unknown)
     if(isolated){
       if(isolated.route!==route||isolated.id!==projectId||!(operation==="settings-close"||operation==="settings-show-instructions"||operation==="recover"))return refuse("project-settings-host-stale");
       const selected=()=>compatible()&&routeMatches()&&tab.projectSettingsHost===isolated&&!isolated.host.window.isDestroyed();
-      const receipt=await isolated.host.adapter.sidebarProjectMenu("https://chatgpt.com/",projectId,operation,typeof token==="string"?token:undefined,undefined,selected);
-      if(operation==="settings-close"&&receipt.outcome==="confirmed"&&receipt.menuClosed===true){
+      // This auxiliary host is strictly read-only. Closing the native
+      // settings panel discards that owned document, not a provider edit.
+      // Requiring a provider-modal animation/close receipt here can trap
+      // the user needlessly. The independent primary menu still requires
+      // its original exact-token close and actual terminal verification.
+      if(operation==="settings-close"){
+        if(!selected()||token!==isolated.settingsToken)return {outcome:"refused",reason:"project-settings-host-stale",pending:true};
         isolated.host.close();delete tab.projectSettingsHost;
         return view.assistantProvider.sidebarProjectMenu(route,projectId,"close",isolated.primaryToken,undefined,compatible);
       }
+      const receipt=await isolated.host.adapter.sidebarProjectMenu("https://chatgpt.com/",projectId,operation,typeof token==="string"?token:undefined,undefined,selected);
+      if(receipt.outcome==="confirmed"&&receipt.settings&&selected())isolated.settingsToken=receipt.settings.token;
       return receipt;
     }
     if(operation==="act"&&action==="settings"&&typeof token==="string"&&before?.title){
       const selected=()=>compatible()&&routeMatches()&&Boolean(view.assistantProvider.observeProjectMenu()?.id===projectId);
       if(!await view.assistantProvider.admitProjectSettingsHost(route,projectId,token,selected))return {outcome:"refused",reason:"project-settings-host-admission",pending:true};
       const opened=await openProjectSettingsHost(view.contents.session,projectId,before.title,selected);
-      if(!opened.host||!selected()){opened.host?.close();return opened.receipt;}
-      tab.projectSettingsHost={host:opened.host,route,id:projectId,primaryToken:token};
+      if(!opened.host||!opened.receipt.settings||!selected()){opened.host?.close();return opened.receipt;}
+      tab.projectSettingsHost={host:opened.host,route,id:projectId,primaryToken:token,settingsToken:opened.receipt.settings.token};
       return opened.receipt;
     }
     const result=await view.assistantProvider.sidebarProjectMenu(route,projectId,operation as "open"|"act"|"close"|"recover"|"rename-save"|"rename-cancel"|"settings-show-instructions"|"settings-close",typeof token==="string"?token:undefined,typeof action==="string"?action:undefined,compatible,typeof text==="string"?text:undefined)
