@@ -962,8 +962,13 @@ function providerOperation(input:ProbeInput):ProbeResult {
     // deduplicate two equal labels/URLs across physical mirrors.
     const flatSelector='[data-sidebar-navigation-root="true"][data-sidebar-flat="true"]',primarySelector='[data-sidebar-primary-navigation="true"]',listSelector='[data-sidebar-nav-list]';
     const roots=shown(sidebar,flatSelector),nav=sidebarOK&&roots.length===1?roots[0]:undefined;
-    const primary=nav?shown(nav,primarySelector):[],lists=primary.length===1?shown(primary[0]!,listSelector):[];
-    const list=lists.length===1?lists[0]:undefined,items:AssistantWorkspaceItem[]=[];
+    // The flat rail may divide primary destinations into several actual
+    // visible nav groups. Admit each physical list via its nearest marked
+    // primary owner in this one flat root, then prove uniqueness per item.
+    const primary=nav?shown(nav,primarySelector):[],lists=nav?shown(nav,listSelector).filter(list=>{
+      const owner=list.closest(primarySelector);return !!owner&&primary.includes(owner)&&owner.closest(flatSelector)===nav&&list.closest(flatSelector)===nav;
+    }):[];
+    const items:AssistantWorkspaceItem[]=[],listOwner=(node:Element)=>{const list=node.closest(listSelector);return list&&lists.includes(list)?list:null;};
     const clean=(value:string)=>{const text=value.replace(/\s+/gu," ").trim();return text&&text.length<=100&&!/[\u0000-\u001f\u007f]/u.test(text)?text:"";};
     const actualName=(node:Element)=>{
       const direct=clean(node.getAttribute("aria-label")??""),painted=ownedCompactText(node,100),title=clean(node.getAttribute("title")??"");
@@ -980,10 +985,10 @@ function providerOperation(input:ProbeInput):ProbeResult {
       !node.querySelector('button,a[href],input,select,textarea,[role="button"],[role="link"]');
     const outsideHistory=(node:Element)=>!sections.some(section=>section.content.contains(node)||section.heading.contains(node))&&
       !node.closest('[data-sidebar-project-container-id],[data-sidebar-archive-chatgpt-id],[data-interactive-row-link],[data-thread-title-trigger]');
-    const raw=list?all(list,'button,a[href]'):[];
+    const raw=[...new Set(lists.flatMap(list=>all(list,'button,a[href]').filter(node=>listOwner(node)===list)))];
     // Independently admitted header and project controls must survive a
     // different navigation layout or an overfull/ambiguous top-level list.
-    const controls=list&&raw.length<=32?raw:[];
+    const controls=lists.length>0&&lists.length<=12&&raw.length<=64?raw:[];
     function uniqueButton(pattern:RegExp,scope:(node:Element)=>boolean,needsMenu=false){
       const matches=controls.filter(node=>scope(node)&&maybe(node,pattern)&&safeButton(node)&&pattern.test(actualName(node))&&
         (!needsMenu||node.getAttribute("aria-haspopup")==="menu"&&node.getAttribute("aria-expanded")==="false"&&node.getAttribute("data-state")==="closed"));
@@ -1002,14 +1007,14 @@ function providerOperation(input:ProbeInput):ProbeResult {
       if(node){const name=actualName(node);if(name)items.push({id,label:name,kind,enabled:false,...(selected!==undefined?{selected}:{})});}
     };
     add("scheduled","navigation",uniqueButton(/^(?:Scheduled|Scheduled tasks|Zamanlananlar|Zamanlanmış görevler|Planlanan görevler)$/u,node=>
-      outsideHistory(node)&&node.parentElement===list&&node.getAttribute("data-sidebar-destination")==="builtin:automations"&&node.hasAttribute("data-sidebar-cycle-item")));
+      outsideHistory(node)&&node.parentElement===listOwner(node)&&node.getAttribute("data-sidebar-destination")==="builtin:automations"&&node.hasAttribute("data-sidebar-cycle-item")));
     const space=uniqueLink(/^(?:Space|Spaces|Alan|Alanlar)$/u,"/space","builtin:space");
     add("space","navigation",space);
     add("new-space","menu",uniqueButton(/^(?:Create in Space|Create Space|New Space|Space'te oluştur|Space’te oluştur|Alan oluştur|Yeni alan)$/u,node=>
-      !!space&&space.parentElement?.parentElement===list&&Boolean(space.parentElement?.contains(node))&&outsideHistory(node)&&!node.hasAttribute("data-sidebar-destination"),true));
+      !!space&&space.parentElement?.parentElement===listOwner(space)&&listOwner(node)===listOwner(space)&&Boolean(space.parentElement?.contains(node))&&outsideHistory(node)&&!node.hasAttribute("data-sidebar-destination"),true));
     add("plugins","navigation",uniqueLink(/^(?:Plugins|Eklentiler)$/u,"/plugins","builtin:skills"));
     add("images","navigation",uniqueLink(/^(?:Images|Görseller|Görselleştirme)$/u,"/images","builtin:images"));
-    add("more","menu",uniqueButton(/^(?:More|Daha fazla)$/u,node=>outsideHistory(node)&&node.parentElement===list&&!node.hasAttribute("data-sidebar-destination"),true));
+    add("more","menu",uniqueButton(/^(?:More|Daha fazla)$/u,node=>outsideHistory(node)&&node.parentElement===listOwner(node)&&!node.hasAttribute("data-sidebar-destination"),true));
     const projectCreate=sidebarOK?projectCreateOwner(sidebar):null;
     // Reuse exact mutation-admitted owner (which supports the actual
     // hover-only icon without treating an invisible lookalike as a CTA).
