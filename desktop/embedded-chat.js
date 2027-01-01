@@ -615,7 +615,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
     installContextMenu(win, providerContents, () => language);
     let disposed = false;
     let ephemeral = false;
-    const privateView = () => ephemeral || !providerContents.isDestroyed() && hasTemporaryMarker(providerContents.getURL());
+    const privateView = () => options.isModeRestricted?.() === true || ephemeral || !providerContents.isDestroyed() && hasTemporaryMarker(providerContents.getURL());
     const diagnosticTimers = new Set();
     function scheduleDiagnostic(callback, delay) {
         if (disposed || providerContents.isDestroyed())
@@ -780,7 +780,7 @@ export function createEmbeddedChat(win, initialLanguage = "en", initialAccent = 
         win.contentView.addChildView(view);
         attached = true;
     }
-    const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible || projectedPresentation, onBudget, options.worker === true, options.savedIdentity, options.onTabState, options.reviewer === true, () => chatVisible, options.hasNativeDraft, privateView);
+    const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible || projectedPresentation, onBudget, options.worker === true, options.savedIdentity, options.onTabState, options.reviewer === true, () => chatVisible, options.hasNativeDraft, privateView, options.isModeRestricted);
     const assistantProvider = createAssistantProviderAdapter(providerContents);
     const syncViewBackground = () => {
         if (!providerContents.isDestroyed())

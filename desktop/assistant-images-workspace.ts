@@ -1,0 +1,102 @@
+import type { WebContents } from "electron";
+
+export type ImagesWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;catalogue?:{kind:"images";title:string;items:Array<{title:string}>;partial:boolean}};
+export const imagesWorkspaceUrl="https://chatgpt.com/images/";
+export function isImagesWorkspaceRoute(value:string):boolean{return value===imagesWorkspaceUrl;}
+
+type PageResult={status:"waiting"|"refused"|"opened";reason:string}|{status:"ready";title:string;items:Array<{title:string}>;partial:boolean};
+// Fixed isolated world. Only the exact provider Images surface and its
+// own read-only gallery tab are admitted. No image URLs, pixels, hidden
+// descriptions, prompts, IDs, downloads or creative actions are returned.
+function pageImagesWorkspace(open:boolean,expiresAt:number):PageResult{
+  const refuse=(reason:string):PageResult=>({status:"refused",reason});
+  const wait=(reason:string):PageResult=>({status:"waiting",reason});
+  if(location.href!=="https://chatgpt.com/images/"||Date.now()>=expiresAt)return refuse("images-workspace-route");
+  if(document.readyState==="loading")return wait("images-workspace-loading");
+  type Bounds={left:number;top:number;right:number;bottom:number};
+  const clip=(v:string)=>/^(?:hidden|clip|auto|scroll|overlay)$/u.test(v);
+  const bounds=(e:Element):Bounds|null=>{
+    if(!e.isConnected||e.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]'))return null;
+    let left=0,top=0,right=innerWidth,bottom=innerHeight,depth=0,alpha=1;
+    for(let n:Element|null=e;n;n=n.parentElement){
+      if(++depth>80||Date.now()>=expiresAt)return null;
+      const s=getComputedStyle(n),opacity=Number(s.opacity);alpha*=opacity;
+      if(s.display==="none"||s.visibility!=="visible"||!Number.isFinite(opacity)||alpha<0.05||s.contentVisibility==="hidden"||s.clipPath!=="none"||s.clip!=="auto"||s.filter!=="none"||s.maskImage&&s.maskImage!=="none")return null;
+      const paint=/(?:^|\s)(?:paint|strict|content)(?:\s|$)/u.test(s.contain)||s.contentVisibility==="auto";
+      if(n instanceof HTMLElement&&(n!==e||paint||clip(s.overflowX)||clip(s.overflowY))){const r=n.getBoundingClientRect(),x=r.left+n.clientLeft,y=r.top+n.clientTop;
+        if(paint||clip(s.overflowX)){left=Math.max(left,x);right=Math.min(right,x+n.clientWidth);}
+        if(paint||clip(s.overflowY)){top=Math.max(top,y);bottom=Math.min(bottom,y+n.clientHeight);}}
+      if(right<=left||bottom<=top)return null;
+    }return{left,top,right,bottom};
+  };
+  const shown=(e:Element)=>{const b=bounds(e),r=e.getBoundingClientRect();return !!b&&r.width>0&&r.height>0&&Math.min(b.right,r.right)>Math.max(b.left,r.left)&&Math.min(b.bottom,r.bottom)>Math.max(b.top,r.top);};
+  const clean=(v:string|null|undefined,max:number)=>{const s=(v??"").trim();return s&&s.length<=max&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(s)?s:"";};
+  const painted=(e:Element,max:number)=>{
+    if(!(e instanceof HTMLElement)||!shown(e)||e.querySelectorAll("*").length>12||e.querySelector("a,button,input,select,textarea,[role=button],[aria-hidden=true],script,style,template,[contenteditable]"))return "";
+    const value=clean(e.innerText,max),b=bounds(e),s=getComputedStyle(e);
+    if(!value||!b||clean(e.textContent,max)!==value||parseFloat(s.fontSize)<=0||[s.color,s.webkitTextFillColor].some(v=>v==="transparent"||/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(v)||/\/\s*0(?:\.0+)?%?\s*\)$/u.test(v)))return "";
+    const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let glyphs=0,scanned=0;for(let t=walker.nextNode();t;t=walker.nextNode()){if(++scanned>16||Date.now()>=expiresAt)return "";if(!t.textContent?.trim())continue;const parent=t.parentElement,pb=parent&&bounds(parent);if(!parent||!pb)return "";const ps=getComputedStyle(parent);if(parseFloat(ps.fontSize)<=0||[ps.color,ps.webkitTextFillColor].some(v=>v==="transparent"||/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/iu.test(v)||/\/\s*0(?:\.0+)?%?\s*\)$/u.test(v)))return "";const range=document.createRange();range.selectNodeContents(t);const rs=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);if(!rs.length||rs.some(r=>r.left<pb.left-1||r.right>pb.right+1||r.top<pb.top-1||r.bottom>pb.bottom+1))return "";glyphs+=rs.length;}return glyphs?value:"";
+  };
+  const activePopup=()=>{const popups=document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]');return popups.length>80||[...popups].some(n=>n.matches('dialog[open]')||shown(n)||n.matches('[aria-modal="true"],[data-state="open"],[role="dialog"],[role="alertdialog"]')&&!n.closest('[hidden],[inert],[data-state="closed"]')&&n.getBoundingClientRect().width>0&&n.getBoundingClientRect().height>0&&getComputedStyle(n).display!=="none"&&getComputedStyle(n).visibility==="visible");};
+  if(activePopup())return refuse("images-workspace-popup");
+  const mains=[...document.querySelectorAll('main[data-app-shell-main-surface]')].filter(shown);
+  if(mains.length!==1)return wait("images-workspace-owner");const main=mains[0]!;
+  const headings=[...main.querySelectorAll('h1')].filter(shown),title=headings.length===1?painted(headings[0]!,100):"",tr=title==="Görselleştirme";
+  if(!tr&&title!=="Images")return wait("images-workspace-heading");
+  const groups=[...main.querySelectorAll('[role="tablist"]')].filter(shown);
+  if(groups.length!==1||groups[0]!.getAttribute("aria-label")!==(tr?"Görsel prompt kategorileri":"Image prompt categories"))return wait("images-workspace-tabs");
+  const tablist=groups[0]!,tabs=[...tablist.querySelectorAll('[role="tab"]')];
+  if(tabs.length!==2||tabs.some(t=>!(t instanceof HTMLButtonElement)||t.type!=="button"||t.form||t.disabled||t.getAttribute("aria-disabled")==="true"||!shown(t)||t.querySelector('a,button,input,select,textarea,[role="button"],[href],[contenteditable],[tabindex]')||t.getAttribute('aria-label')||t.getAttribute('aria-labelledby')))return refuse("images-workspace-tab-proof");
+  const explore= tabs.find(t=>painted(t,60)===(tr?"Keşfet":"Explore")), yours=tabs.find(t=>painted(t,60)===(tr?"Görsellerin":"Your images"));
+  if(!explore||!yours||explore===yours)return wait("images-workspace-tab-label");
+  const panelNodes=[...main.querySelectorAll('[role="tabpanel"]')].filter(shown),panel=panelNodes[0];
+  const owns=(tab:Element)=>panelNodes.length===1&&panel&&tab.id&&document.querySelectorAll('[id]').length<=5000&&[...document.querySelectorAll('[id]')].filter(e=>e.id===tab.id).length===1&&panel.getAttribute('aria-labelledby')===tab.id&&tab.getAttribute('aria-controls')===panel.id&&panel.id&&[...document.querySelectorAll('[id]')].filter(e=>e.id===panel.id).length===1;
+  if(explore.getAttribute('aria-selected')==='true'&&yours.getAttribute('aria-selected')==='false'){
+    if(!owns(explore))return wait("images-workspace-explore-owner");
+    if(!open)return wait("images-workspace-personal-tab");
+    if(Date.now()>=expiresAt||activePopup()||location.href!=="https://chatgpt.com/images/"||!shown(yours)||!yours.isConnected||!owns(explore))return refuse("images-workspace-tab-stale");
+    (yours as HTMLButtonElement).click();return{status:"opened",reason:"images-workspace-personal-opening"};
+  }
+  if(yours.getAttribute('aria-selected')!=='true'||explore.getAttribute('aria-selected')!=='false'||!owns(yours)||!panel||panel.getAttribute('aria-busy')!=='false')return wait("images-workspace-personal-owner");
+  const raw=[...panel.querySelectorAll('button[data-image-preview-tile]')];if(raw.length>160)return refuse("images-workspace-budget");
+  // No unobserved blank-state wording is guessed. A missing grid is not
+  // positive evidence of no images (lazy hydration can briefly be empty).
+  if(!raw.length)return wait("images-workspace-tiles");
+  const items:Array<{title:string}>=[];
+  for(const t of raw){
+    if(Date.now()>=expiresAt)return refuse("images-workspace-expired");
+    if(!(t instanceof HTMLButtonElement)||t.type!=="button"||t.form||t.disabled||t.getAttribute('aria-disabled')==='true'||!shown(t)||!t.parentElement?.classList.contains('group/yours-image')||t.parentElement.querySelectorAll('button[data-image-preview-tile]').length!==1||t.closest('[role="tabpanel"]')!==panel||t.querySelector('a,button,input,select,textarea,[role="button"]'))continue;
+    const images=t.querySelectorAll('img'),img=images[0],frame=t.children[0];
+    if(images.length!==1||!(img instanceof HTMLImageElement)||!frame||frame.tagName!=='SPAN'||!frame.contains(img)||!shown(img)||!img.complete||img.naturalWidth<=0||img.naturalHeight<=0||img.alt!=="")continue;
+    // The visible button's actual accessible name is the gallery title;
+    // there is no visible caption. Do not read hidden sr-only descriptions
+    // or any image source attributes. Contradictory labels are refused.
+    const label=clean(t.getAttribute('aria-label'),200);
+    if(!label||t.hasAttribute('aria-labelledby')||t.hasAttribute('title'))continue;
+    items.push({title:label});
+  }
+  if(activePopup()||location.href!=="https://chatgpt.com/images/"||Date.now()>=expiresAt)return refuse("images-workspace-owner-changed");
+  if(!items.length)return wait("images-workspace-image-proof");
+  // Pagination is unverified; report only loaded visible tiles.
+  return{status:"ready",title:tr?"Görsellerin":"Your images",items,partial:true};
+}
+export async function readImagesWorkspace(contents:WebContents,stillSelected:()=>boolean):Promise<ImagesWorkspaceReceipt>{
+  const deadline=Date.now()+6000;let dispatched=false,previous="",stable=0,lastReason="images-workspace-loading";
+  const current=()=>!contents.isDestroyed()&&stillSelected()&&isImagesWorkspaceRoute(contents.getURL())&&Date.now()<deadline;
+  while(current()){
+    if(contents.isLoadingMainFrame()){await new Promise<void>(r=>setTimeout(r,120));continue;}
+    const expiresAt=Math.min(deadline,Date.now()+1300);let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1015,[{code:`(${pageImagesWorkspace.toString()})(${!dispatched},${expiresAt})`}]),new Promise<null>(r=>{timer=setTimeout(()=>r(null),Math.max(1,expiresAt-Date.now()));})]) as PageResult|null;
+      if(!current())break;
+      // A timed-out isolated execution may already have clicked the tab;
+      // no automatic replay of that read-only navigation is permitted.
+      if(!result){dispatched=true;lastReason="images-workspace-receipt";stable=0;previous="";}
+      else if(result.status==="opened"){dispatched=true;lastReason=result.reason;stable=0;previous="";}
+      else if(result.status==="refused")return{outcome:"refused",reason:result.reason};
+      else if(result.status==="ready"&&Date.now()<expiresAt){const fingerprint=JSON.stringify(result.items);stable=previous===fingerprint?stable+1:1;previous=fingerprint;if(stable>=2)return{outcome:"confirmed",catalogue:{kind:"images",title:result.title,items:result.items,partial:result.partial}};}
+      else{stable=0;previous="";if(result.status==="waiting")lastReason=result.reason;}
+    }catch{dispatched=true;lastReason="images-workspace-isolated-context";stable=0;previous="";}finally{if(timer)clearTimeout(timer);}
+    await new Promise<void>(r=>setTimeout(r,150));
+  }return{outcome:"uncertain",reason:lastReason};
+}

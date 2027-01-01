@@ -1929,3 +1929,6 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-project-settings-preferences>div { display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);font-size:13px; }
 .assistant-native-project-settings-preferences strong { font-weight:550; }
 .assistant-native-project-settings-preferences small { color:var(--muted);font-size:12px;text-align:end; }
+
+.assistant-project-instructions-show { justify-self:start; }
+.assistant-native-temporary-actions { display:flex;justify-content:flex-end;align-items:center;padding:0 2px 2px; }

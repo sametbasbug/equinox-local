@@ -539,7 +539,7 @@ const providerDownloads=new Map<number,(event:Electron.Event,item:Electron.Downl
 const providerDownloadSessions=new WeakSet<Session>();
 
 export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "tr" = "en", initialAccent = "#8B6CF0",
-  onLoadState: (value: EmbeddedChatLoadState) => void = () => {}, onBudget: (remainingMs: number | null) => void = () => {}, diagnoseActivity = false, history?: NativeActivityHistory, onConversationChanged:(nextUrl?:string)=>void=()=>{}, options:{worker?:boolean;reviewer?:boolean;savedIdentity?:{instanceId:string;tabId:number};initialUrl?:string;onTabLocation?:(url:string)=>void;onTabState?:(state:{title:string;working:boolean})=>void;hasNativeDraft?:()=>boolean}={}) {
+  onLoadState: (value: EmbeddedChatLoadState) => void = () => {}, onBudget: (remainingMs: number | null) => void = () => {}, diagnoseActivity = false, history?: NativeActivityHistory, onConversationChanged:(nextUrl?:string)=>void=()=>{}, options:{worker?:boolean;reviewer?:boolean;savedIdentity?:{instanceId:string;tabId:number};initialUrl?:string;onTabLocation?:(url:string)=>void;onTabState?:(state:{title:string;working:boolean})=>void;hasNativeDraft?:()=>boolean;isModeRestricted?:()=>boolean}={}) {
   let language = initialLanguage;
   const isolated = session.fromPartition("persist:equinox-chatgpt-web-pilot");
   // Electron's default UA adds a non-browser product token to the actual
@@ -562,7 +562,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   installContextMenu(win, providerContents, () => language);
   let disposed = false;
   let ephemeral=false;
-  const privateView=()=>ephemeral||!providerContents.isDestroyed()&&hasTemporaryMarker(providerContents.getURL());
+  const privateView=()=>options.isModeRestricted?.()===true||ephemeral||!providerContents.isDestroyed()&&hasTemporaryMarker(providerContents.getURL());
   const diagnosticTimers = new Set<ReturnType<typeof setTimeout>>();
   function scheduleDiagnostic(callback: () => void, delay: number) {
     if (disposed || providerContents.isDestroyed()) return;
@@ -698,7 +698,7 @@ export function createEmbeddedChat(win: BrowserWindow, initialLanguage: "en" | "
   // their existing viewport size, but attach only for presentation.
   const detachHiddenViews = process.platform === "darwin";
   if (!detachHiddenViews) { win.contentView.addChildView(view); attached = true; }
-  const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible||projectedPresentation, onBudget,options.worker===true,options.savedIdentity,options.onTabState,options.reviewer===true,()=>chatVisible,options.hasNativeDraft,privateView);
+  const continuity = createNativeChatContinuity(win, providerContents, () => chatVisible||projectedPresentation, onBudget,options.worker===true,options.savedIdentity,options.onTabState,options.reviewer===true,()=>chatVisible,options.hasNativeDraft,privateView,options.isModeRestricted);
   const assistantProvider = createAssistantProviderAdapter(providerContents);
   const syncViewBackground = () => {
     if (!providerContents.isDestroyed()) view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#161822" : "#f8faff");

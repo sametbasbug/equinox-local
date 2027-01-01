@@ -680,6 +680,9 @@ let assistantRequiredReview = null;
 let assistantSignInBusy = false;
 let assistantSelectedTab = null;
 const assistantEphemeralTabs = new Set();
+let temporaryDraftTab = null;
+const temporaryDrafts = new Map();
+const temporaryPending = new Map();
 let assistantProviderOpen = false, assistantProviderReason = "";
 let assistantProviderDetail = null;
 let assistantInitialHydration = null;
@@ -1092,9 +1095,10 @@ function verifiedProjectSettings(value, original) {
     if (!value || value.title !== "Project settings" || typeof value.token !== "string" || !value.token || value.token.length > 256 || /[\u0000-\u001f\u007f]/u.test(value.token) || !Array.isArray(value.fields) || value.fields.length !== 2 || !Array.isArray(value.preferences) || value.preferences.length !== 5)
         return null;
     const name = value.fields.find(f => f?.id === "name"), instructions = value.fields.find(f => f?.id === "instructions");
-    if (!name || name.label !== "Project name" || name.readOnly !== true || typeof name.value !== "string" || !name.value || name.value.length > 200 || /[\u0000-\u001f\u007f]/u.test(name.value) || name.unavailableReason !== undefined || original !== undefined && name.value !== original ||
+    if (!name || name.label !== "Project name" || name.readOnly !== true || typeof name.value !== "string" || !name.value || name.value.length > 200 || /[\u0000-\u001f\u007f]/u.test(name.value) || name.unavailableReason !== undefined || name.disclosureAvailable !== undefined || original !== undefined && name.value !== original ||
         !instructions || instructions.label !== "Project instructions" || instructions.readOnly !== true ||
-        (typeof instructions.value === "string" ? (instructions.value.length > 12000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions.value) || instructions.unavailableReason !== undefined) : instructions.value !== undefined || !['Provider instructions exceed the native read-only limit.', 'Provider instructions are collapsed.'].includes(instructions.unavailableReason ?? "")))
+        (typeof instructions.value === "string" ? (instructions.value.length > 12000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(instructions.value) || instructions.unavailableReason !== undefined || instructions.disclosureAvailable !== undefined) : instructions.value !== undefined ||
+            (instructions.disclosureAvailable === true ? instructions.unavailableReason !== "Show project instructions to read them." : instructions.disclosureAvailable !== undefined || instructions.unavailableReason !== "Provider instructions exceed the native read-only limit.")))
         return null;
     const labels = { memory: "Memory", "space-access": "Space access", "icon-color": "Icon and color", sources: "Add sources", delete: "Delete project" };
     if (new Set(value.preferences.map(p => p?.id)).size !== 5 || value.preferences.some(p => !p || !Object.hasOwn(labels, p.id) || p.label !== labels[p.id] || p.disabled !== true ||
@@ -1127,15 +1131,15 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
         if (menu.uncertain || !menu.projectEditor || operation === "rename-save" && (hasAssistantTabDraft(menu.tabId) || !projectRenameTextValid(menu, text ?? "")))
             return false;
     }
-    else if (operation === "settings-close") {
-        if (menu.uncertain || !menu.projectSettings)
+    else if (operation === "settings-close" || operation === "settings-show-instructions") {
+        if (menu.uncertain || !menu.projectSettings || operation === "settings-show-instructions" && (!menu.projectInstructionsRequested || menu.projectInstructionsRecoverOnly || hasAssistantTabDraft(menu.tabId) || !menu.projectSettings.fields.some(field => field.id === "instructions" && field.disclosureAvailable === true)))
             return false;
     }
     else if (operation === "close") {
         if (menu.uncertain || !menu.projectMenu?.token || menu.projectEditor || menu.projectSettings)
             return false;
     }
-    const token = operation === "open" ? menu.projectSnapshotToken : operation === "act" || operation === "close" ? menu.projectMenu?.token : operation === "rename-save" || operation === "rename-cancel" ? menu.projectEditor?.token : operation === "settings-close" ? menu.projectSettings?.token : undefined;
+    const token = operation === "open" ? menu.projectSnapshotToken : operation === "act" || operation === "close" ? menu.projectMenu?.token : operation === "rename-save" || operation === "rename-cancel" ? menu.projectEditor?.token : (operation === "settings-close" || operation === "settings-show-instructions") ? menu.projectSettings?.token : undefined;
     if (operation === "rename-save")
         menu.projectReview = { action: "rename", expected: text };
     else if (operation === "act" && (action === "home" || action === "pin" || action === "unpin"))
@@ -1181,8 +1185,26 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
         return false;
     }
     if (receipt?.outcome === "confirmed" && settings && !receipt.menu && !receipt.editor && !receipt.menuClosed && !menu.projectEditor && rotated(settings.token) &&
-        (operation === "act" && action === "settings" || operation === "recover" && !menu.projectReview)) {
-        menu.projectSettings = settings;
+        (operation === "act" && action === "settings" || operation === "recover" && !menu.projectReview || operation === "settings-show-instructions" && !!menu.projectInstructionsRequested && !settings.fields.some(field => field.disclosureAvailable))) {
+        const instructions = settings.fields.find(field => field.id === "instructions");
+        // A reopened renderer may recover an already disclosed provider form.
+        // Do not display/store its text until an explicit native Show gesture.
+        const recoverOnly = operation === "recover" && !menu.projectInstructionsRequested && instructions.value !== undefined;
+        if (instructions.value !== undefined && !menu.projectInstructionsRequested && !recoverOnly) {
+            menu.uncertain = true;
+            menu.notice = "The project action could not be verified. Recover the menu before continuing. No action will be repeated.";
+            renderSidebarRowMenu(true);
+            renderAssistantPresentation();
+            return false;
+        }
+        if (recoverOnly) {
+            menu.projectInstructionsRecoverOnly = true;
+            menu.projectSettings = { ...settings, fields: settings.fields.map(field => field.id === "instructions" ? { id: "instructions", label: "Project instructions", readOnly: true, unavailableReason: "Show project instructions to read them." } : field) };
+        }
+        else {
+            delete menu.projectInstructionsRecoverOnly;
+            menu.projectSettings = settings;
+        }
         delete menu.projectMenu;
         menu.rename = false;
         menu.uncertain = false;
@@ -1195,7 +1217,7 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
         renderAssistantPresentation();
         return false;
     }
-    if (receipt?.outcome === "confirmed" && receipt.menuClosed === true && receipt.pending !== true && !receipt.menu && !receipt.editor && !receipt.settings && operation !== "open" && !(operation === "act" && (action === "rename" || action === "settings"))) {
+    if (receipt?.outcome === "confirmed" && receipt.menuClosed === true && receipt.pending !== true && !receipt.menu && !receipt.editor && !receipt.settings && operation !== "open" && operation !== "settings-show-instructions" && !(operation === "act" && (action === "rename" || action === "settings"))) {
         const navigation = operation === "act" && action === "home" || operation === "recover" && menu.projectReview?.action === "home";
         forgetSidebarRowMenu();
         if (navigation)
@@ -1210,7 +1232,7 @@ async function invokeAssistantProjectMenu(menu, operation, action, text) {
         invalidateAssistantPresentation(true);
         return true;
     }
-    if (receipt?.outcome === "refused" && !receipt.pending) {
+    if (receipt?.outcome === "refused" && !receipt.pending && operation !== "settings-show-instructions") {
         if (operation === "open") {
             assistantSidebarRowRefusal = { tabId: menu.tabId, route: menu.route, notice: "Project actions could not be opened. Try again after the sidebar refreshes." };
             forgetSidebarRowMenu();
@@ -1763,6 +1785,16 @@ function renderSidebarRowMenu(focus = false) {
                 unavailable.className = "assistant-native-inline-note";
                 unavailable.textContent = localizeUiText(field.unavailableReason);
                 holder.append(unavailable);
+                if (field.id === "instructions" && (field.disclosureAvailable === true || menu.projectInstructionsRecoverOnly)) {
+                    const show = document.createElement("button");
+                    show.type = "button";
+                    show.className = "button secondary compact assistant-project-instructions-show";
+                    show.textContent = localizeUiText("Show project instructions");
+                    show.disabled = operationLocked || menu.uncertain || hasAssistantTabDraft(menu.tabId);
+                    show.addEventListener("click", event => { if (!event.isTrusted || show.disabled || assistantSidebarRowMenu !== menu || menu.busy || menu.uncertain)
+                        return; menu.projectInstructionsRequested = true; void invokeAssistantProjectMenu(menu, menu.projectInstructionsRecoverOnly ? "recover" : "settings-show-instructions"); });
+                    holder.append(show);
+                }
             }
             options.push(holder);
         }
@@ -2241,7 +2273,7 @@ function reconcileAssistantHistory(result) {
 let assistantWorkspaceDialog = null;
 function verifiedWorkspaceCatalogue(value, kind) {
     const text = (v, max) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/u.test(v);
-    return value && value.kind === kind && text(value.title, 100) && typeof value.partial === "boolean" && Array.isArray(value.items) && value.items.length <= (kind === "plugins" ? 160 : 100) && value.items.every(item => item && text(item.title, 200) && (item.detail === undefined || text(item.detail, 500)) && (item.status === undefined || text(item.status, 100)) && (item.group === undefined || text(item.group, 100))) ? value : null;
+    return value && value.kind === kind && text(value.title, 100) && typeof value.partial === "boolean" && Array.isArray(value.items) && value.items.length <= (kind === "plugins" || kind === "images" ? 160 : 100) && value.items.every(item => item && text(item.title, 200) && (item.detail === undefined || text(item.detail, 500)) && (item.status === undefined || text(item.status, 100)) && (item.group === undefined || text(item.group, 100)) && (kind !== "images" || Object.keys(item).length === 1)) && (kind !== "images" || value.partial === true && ["Your images", "Görsellerin"].includes(value.title)) ? value : null;
 }
 function canReadAssistantWorkspace(kind) {
     const current = assistantPresentationSnapshot, snapshot = current?.snapshot;
@@ -2259,7 +2291,7 @@ async function openAssistantWorkspace(kind, anchor) {
     dialog.setAttribute("aria-labelledby", "assistant-workspace-catalogue-title");
     const header = document.createElement("header"), title = document.createElement("h2"), close = document.createElement("button");
     title.id = "assistant-workspace-catalogue-title";
-    title.textContent = anchor.querySelector("span")?.textContent || localizeUiText(kind === "scheduled" ? "Scheduled" : "Plugins");
+    title.textContent = anchor.querySelector("span")?.textContent || localizeUiText(kind === "scheduled" ? "Scheduled" : kind === "plugins" ? "Plugins" : kind === "space" ? "Space" : "Images");
     close.type = "button";
     close.className = "assistant-native-icon";
     close.textContent = "×";
@@ -2304,7 +2336,7 @@ async function openAssistantWorkspace(kind, anchor) {
         return;
     }
     title.textContent = kind === "plugins" ? localizeUiText(catalogue.title) : catalogue.title;
-    note.textContent = localizeUiText(catalogue.partial ? "Only verified visible entries are shown. Changes are unavailable in Assistant." : "Read-only provider catalogue. Changes are unavailable in Assistant.");
+    note.textContent = localizeUiText(kind === "space" ? "Recommended Space items only. Documents cannot be opened or modified here." : kind === "images" ? "Verified image titles only. Thumbnails, generation, viewing and downloads are unavailable here." : catalogue.partial ? "Only verified visible entries are shown. Changes are unavailable in Assistant." : "Read-only provider catalogue. Changes are unavailable in Assistant.");
     const search = document.createElement("input");
     search.type = "search";
     search.placeholder = localizeUiText("Filter displayed entries");
@@ -2395,6 +2427,25 @@ async function openNativeTemporary() {
         renderAssistantPresentation();
     }
 }
+async function switchAssistantConversationMode(mode) {
+    const current = assistantPresentationSnapshot, proof = current?.snapshot.conversationMode, bridge = window.equinoxShell;
+    if (!bridge?.assistantModeSwitch || !current || current.tabId !== assistantSelectedTab || !proof?.token || proof.mode === mode || !assistantPresentationEligible() || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantSidebarRowMenu || currentAssistantDraft().trim() || hasAssistantTabDraft(current.tabId))
+        return;
+    const action = { tabId: current.tabId, key: null, kind: "mode-switch" };
+    assistantNativeAction = action;
+    try {
+        const pending = bridge.assistantModeSwitch({ tabId: current.tabId, token: proof.token, mode });
+        renderAssistantPresentation();
+        await pending;
+    }
+    catch { /* The old admission is never replayed. */ }
+    finally {
+        if (assistantNativeAction === action)
+            assistantNativeAction = null;
+        invalidateAssistantPresentation(false);
+        renderAssistantPresentation();
+    }
+}
 function renderAssistantSidebar(snapshot) {
     const host = $("assistant-native-conversations"), search = ($("assistant-native-search").value || "").trim().toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US");
     const current = assistantSelectedTab && assistantEphemeralTabs.has(assistantSelectedTab) ? undefined : assistantPresentationSnapshot?.tabId === assistantSelectedTab ? assistantPresentationSnapshot?.snapshot : undefined;
@@ -2412,7 +2463,9 @@ function renderAssistantSidebar(snapshot) {
     const visibleChat = (item) => !search || item.title.toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US").includes(search);
     function place(node, key) { if (host.children[position] !== node)
         host.insertBefore(node, host.children[position] ?? null); wanted.add(key); ++position; }
-    const workspace = verifiedAssistantWorkspace(snapshot?.sidebar?.workspace);
+    const verifiedWorkspace = verifiedAssistantWorkspace(snapshot?.sidebar?.workspace);
+    const modeProof = current?.conversationMode;
+    const workspace = modeProof ? [...verifiedWorkspace.filter(item => item.kind !== "mode"), { id: "mode-chat", label: "Chat", kind: "mode", enabled: false, selected: modeProof.mode === "chat" }, { id: "mode-work", label: "Work", kind: "mode", enabled: false, selected: modeProof.mode === "work" }] : verifiedWorkspace;
     const projectCreate = workspace.find(item => item.id === "new-project");
     const projectSection = groups.some(group => group.kind === "projects" && group.id === "projects");
     function workspaceHeading(key, label) {
@@ -2437,13 +2490,13 @@ function renderAssistantSidebar(snapshot) {
             row.addEventListener("click", event => { if (!event.isTrusted || row.disabled)
                 return; if (row.dataset.workspaceId === "new-project")
                 void openAssistantProjectCreate(row);
-            else if (row.dataset.workspaceId === "scheduled" || row.dataset.workspaceId === "plugins")
+            else if (row.dataset.workspaceId === "scheduled" || row.dataset.workspaceId === "plugins" || row.dataset.workspaceId === "space" || row.dataset.workspaceId === "images")
                 void openAssistantWorkspace(row.dataset.workspaceId, row); });
         }
         row.classList.toggle("is-project-create", inProject);
         row.dataset.workspaceId = item.id;
         row.querySelector("span").textContent = localizeUiText(item.label);
-        const scheduled = (item.id === "scheduled" || item.id === "plugins") && !!window.equinoxShell?.assistantWorkspace;
+        const scheduled = (item.id === "scheduled" || item.id === "plugins" || item.id === "space" || item.id === "images") && !!window.equinoxShell?.assistantWorkspace;
         const supported = scheduled || item.id === "new-project" && snapshot?.sidebar?.projectCreateAvailable === true && !!window.equinoxShell?.assistantProjectCreate;
         const status = row.querySelector("small");
         status.hidden = supported;
@@ -2466,10 +2519,10 @@ function renderAssistantSidebar(snapshot) {
         const canTemporary = item.id === "temporary" && current?.temporaryAvailable === true && !locked && !!window.equinoxShell?.assistantTemporaryOpen;
         if (canTemporary) {
             row.disabled = false;
-            row.title = localizeUiText(item.label) + " · " + localizeUiText("Preview (read-only)");
+            row.title = localizeUiText(item.label) + " · " + localizeUiText("Text only");
             row.setAttribute("aria-label", row.title);
             status.hidden = false;
-            status.textContent = localizeUiText("Preview (read-only)");
+            status.textContent = localizeUiText("Text only");
         }
         row.onclick = event => { if (!event.isTrusted || row.disabled || item.id !== "temporary")
             return; void openNativeTemporary(); };
@@ -2504,9 +2557,12 @@ function renderAssistantSidebar(snapshot) {
                     mode.append(control);
                 }
                 control.lastElementChild.textContent = localizeUiText(item.label);
-                control.disabled = true;
+                const modeReady = !!modeProof?.token && !!window.equinoxShell?.assistantModeSwitch && !assistantNativeAction && !assistantMenuState && !assistantSidebarRowMenu && !assistantProviderOpen && assistantPresentationEligible() && !currentAssistantDraft().trim() && !hasAssistantTabDraft(assistantSelectedTab ?? "");
+                control.disabled = item.selected === true || !modeReady;
                 control.setAttribute("aria-pressed", String(item.selected === true));
-                control.title = localizeUiText(item.label) + " · " + localizeUiText(item.selected ? "Current provider mode" : "Unavailable in Assistant");
+                control.onclick = event => { if (event.isTrusted && !control.disabled)
+                    void switchAssistantConversationMode(item.id === "mode-chat" ? "chat" : "work"); };
+                control.title = localizeUiText(item.label) + " · " + localizeUiText(item.selected ? "Current provider mode" : modeReady ? "Switch synchronized provider mode" : "Unavailable in Assistant");
                 control.setAttribute("aria-label", control.title);
             }
             place(mode, key);
@@ -3576,7 +3632,7 @@ function renderAssistantMessages(snapshot) {
     const host = $("assistant-native-messages"), feed = $("assistant-native-feed");
     // Only verified projected messages are shown. Passive rows are safe to
     // render without conveying any authority to interact with the conversation.
-    const messages = assistantDisplayableSnapshot(snapshot) ? snapshot.messages : [];
+    const messages = snapshot?.ephemeral && snapshot.temporary?.verified ? snapshot.temporary.messages : assistantDisplayableSnapshot(snapshot) ? snapshot.messages : [];
     const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 100;
     const old = new Map([...host.children].map(node => [node.dataset.messageId, node]));
     const user = observedAssistantUser(snapshot);
@@ -3929,6 +3985,59 @@ function renderAssistantAttachment() {
             void invokeAssistantAttachment("acknowledge"); });
     }
 }
+function renderTemporaryComposer(ephemeral, snapshot) {
+    const form = $("assistant-native-temporary-form"), input = $("assistant-native-temporary-input"), send = $("assistant-native-temporary-send"), note = $("assistant-native-temporary-note");
+    if (!ephemeral || temporaryDraftTab !== assistantSelectedTab) {
+        if (temporaryDraftTab && assistantEphemeralTabs.has(temporaryDraftTab))
+            temporaryDrafts.set(temporaryDraftTab, input.value);
+        temporaryDraftTab = ephemeral ? assistantSelectedTab : null;
+        input.value = temporaryDraftTab ? temporaryDrafts.get(temporaryDraftTab) ?? "" : "";
+    }
+    form.hidden = !ephemeral;
+    if (!ephemeral || !assistantSelectedTab)
+        return;
+    const state = snapshot?.temporary, pending = temporaryPending.get(assistantSelectedTab);
+    if (pending && state?.verified && state.messages.length > pending.prefix.length && pending.prefix.every((id, i) => state.messages[i]?.id === id) && state.messages.slice(pending.prefix.length).filter(m => m.role === "user").length === 1 && state.messages.slice(pending.prefix.length).find(m => m.role === "user")?.text === pending.text) {
+        if (input.value === pending.text)
+            input.value = "";
+        temporaryDrafts.delete(assistantSelectedTab);
+        temporaryPending.delete(assistantSelectedTab);
+    }
+    input.readOnly = !state?.verified || state.uncertain === true || !!assistantNativeAction || state.working || !state.canSend || temporaryPending.has(assistantSelectedTab);
+    send.disabled = input.readOnly || !state?.token || !input.value.trim();
+    note.textContent = localizeUiText(state?.uncertain || temporaryPending.has(assistantSelectedTab) && !assistantNativeAction ? "Temporary send could not be verified. No message will be repeated. Close this tab to leave." : state?.working ? "Agent is responding…" : state?.verified ? (state.canSend ? "Temporary chat message" : "Temporary message controls unavailable.") : "Temporary chat could not be verified.");
+}
+async function sendTemporaryComposer() {
+    const bridge = window.equinoxShell, current = assistantPresentationSnapshot, input = $("assistant-native-temporary-input"), state = current?.snapshot.temporary;
+    const text = input.value;
+    if (!bridge?.assistantTemporarySend || !current || !assistantEphemeralTabs.has(current.tabId) || current.tabId !== assistantSelectedTab || !state?.verified || !state.canSend || !state.token || state.uncertain || !!assistantNativeAction || input.readOnly || temporaryPending.has(current.tabId) || !text.trim())
+        return;
+    const pending = { text, prefix: state.messages.map(m => m.id) };
+    temporaryPending.set(current.tabId, pending);
+    const action = { tabId: current.tabId, key: null, kind: "temporary-send" };
+    assistantNativeAction = action;
+    try {
+        const request = bridge.assistantTemporarySend({ tabId: current.tabId, token: state.token, text });
+        renderAssistantPresentation();
+        const result = await request;
+        if (result.outcome === "confirmed") {
+            if (assistantSelectedTab === current.tabId && input.value === text)
+                input.value = "";
+            temporaryDrafts.delete(current.tabId);
+            if (temporaryPending.get(current.tabId) === pending)
+                temporaryPending.delete(current.tabId);
+        }
+        else if (result.outcome === "refused" && temporaryPending.get(current.tabId) === pending)
+            temporaryPending.delete(current.tabId);
+    }
+    catch { /* No retry: the private send may already have been delivered. */ }
+    finally {
+        if (assistantNativeAction === action)
+            assistantNativeAction = null;
+        invalidateAssistantPresentation(false);
+        renderAssistantPresentation();
+    }
+}
 function renderAssistantPresentation() {
     if (!$("assistant-presentation"))
         return;
@@ -3936,22 +4045,24 @@ function renderAssistantPresentation() {
     const value = assistantPresentationSnapshot, snapshot = privateTab && value?.snapshot.ephemeral !== true ? undefined : value?.snapshot;
     if (assistantWorkspaceDialog && (privateTab || assistantWorkspaceDialog.tabId !== assistantSelectedTab || snapshot?.reason === "sign-in" || snapshot?.route && snapshot.route !== assistantWorkspaceDialog.route))
         assistantWorkspaceDialog.dialog.close();
-    const display = privateTab || snapshot?.ephemeral ? undefined : assistantDisplaySnapshot?.tabId === assistantSelectedTab ? assistantDisplaySnapshot.snapshot : assistantDisplayableSnapshot(snapshot) ? snapshot : undefined;
+    const display = privateTab || snapshot?.ephemeral || snapshot?.modeRestricted ? undefined : assistantDisplaySnapshot?.tabId === assistantSelectedTab ? assistantDisplaySnapshot.snapshot : assistantDisplayableSnapshot(snapshot) ? snapshot : undefined;
     const uncertain = assistantSelectedTab ? assistantUncertain.get(assistantSelectedTab) : undefined;
     const ready = assistantReadySnapshot(snapshot), attachmentLocked = attachmentBlocksTab(assistantSelectedTab);
     const ephemeral = privateTab || snapshot?.ephemeral === true;
-    $("assistant-native-form").hidden = ephemeral;
+    const workMode = snapshot?.modeRestricted === true;
+    $("assistant-native-form").hidden = ephemeral || workMode;
+    renderTemporaryComposer(ephemeral, snapshot);
     // Keep the app-owned sidebar and tab strip even during a special,
     // explicitly identified provider security or draft interaction.
     const nativeMain = $("assistant-native-layout").querySelector(".assistant-native-main");
     nativeMain.hidden = assistantProviderOpen;
     $("assistant-provider-panel").hidden = !assistantProviderOpen;
-    $("assistant-native-title").textContent = ephemeral ? localizeUiText("Temporary chat") : display?.title || snapshot?.title || localizeUiText("New chat");
-    const progress = assistantNativeAction ? (assistantNativeAction.kind === "temporary-open" ? "Opening temporary chat…" : assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : assistantNativeAction.kind === "history-more" ? "Loading more conversations…" : "Opening conversation…") :
+    $("assistant-native-title").textContent = ephemeral ? localizeUiText("Temporary chat") : workMode ? localizeUiText("Work mode") : display?.title || snapshot?.title || localizeUiText("New chat");
+    const progress = assistantNativeAction ? (assistantNativeAction.kind === "mode-switch" ? "Switching provider mode…" : assistantNativeAction.kind === "temporary-open" ? "Opening temporary chat…" : (assistantNativeAction.kind === "send" || assistantNativeAction.kind === "temporary-send") ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : assistantNativeAction.kind === "history-more" ? "Loading more conversations…" : "Opening conversation…") :
         snapshot?.working ? "Agent is responding…" : assistantAwaitingRefresh;
     const unsupported = snapshot?.status === "provider" && !assistantProviderOpen;
     const signedOut = snapshot?.reason === "sign-in";
-    const stateLabel = ephemeral ? localizeUiText("Temporary chat") : ready || progress || attachmentLocked ? "" : signedOut ? "Sign in" : unsupported ? (assistantDisplayOnlySnapshot(display) ? "Limited conversation view" : "Conversation not available in Assistant") : chatLoadState === "failed" || chatLoadState === "offline" ? "ChatGPT connection unavailable" : "Connecting to ChatGPT…";
+    const stateLabel = ephemeral ? localizeUiText("Temporary chat") : workMode ? localizeUiText("Work mode") : ready || progress || attachmentLocked ? "" : signedOut ? "Sign in" : unsupported ? (assistantDisplayOnlySnapshot(display) ? "Limited conversation view" : "Conversation not available in Assistant") : chatLoadState === "failed" || chatLoadState === "offline" ? "ChatGPT connection unavailable" : "Connecting to ChatGPT…";
     updateAssistantSidebarToggle();
     $("assistant-native-status").title = localizeUiText(stateLabel);
     $("assistant-native-status").hidden = !stateLabel;
@@ -3959,12 +4070,20 @@ function renderAssistantPresentation() {
         setText("assistant-native-status", stateLabel);
     renderAssistantSidebar(display);
     const feed = $("assistant-native-feed"), followLatest = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 100;
-    renderAssistantMessages(display);
+    renderAssistantMessages(ephemeral ? snapshot : display);
     if (ephemeral) {
-        $("assistant-native-empty").hidden = false;
+        $("assistant-native-empty").hidden = !!snapshot?.temporary?.messages.length;
         $("assistant-native-welcome").textContent = localizeUiText("Temporary chat");
         $("assistant-native-empty-note").hidden = false;
-        setText("assistant-native-empty-note", snapshot?.temporaryVerified ? "Temporary chat is open. It will not be restored by Local. ChatGPT may retain a safety copy for up to 30 days. Sending is not yet available in this native mode. Close this tab to leave." : "Temporary chat could not be verified. This tab remains private and cannot be restored or used for ordinary chat. Close this tab to leave.");
+        setText("assistant-native-empty-note", snapshot?.temporaryVerified ? "Temporary chat is open. It will not be restored by Local. ChatGPT may retain a safety copy for up to 30 days. Only text messages are verified in this mode. Close this tab to leave." : "Temporary chat could not be verified. This tab remains private and cannot be restored or used for ordinary chat. Close this tab to leave.");
+        $("assistant-native-retry").hidden = true;
+        $("assistant-native-sign-in").hidden = true;
+    }
+    if (workMode && !ephemeral) {
+        $("assistant-native-empty").hidden = false;
+        $("assistant-native-welcome").textContent = localizeUiText("Work mode");
+        $("assistant-native-empty-note").hidden = false;
+        setText("assistant-native-empty-note", "The provider mode is synchronized across tabs. Work sending and task controls are not available in Assistant yet. Switch to Chat to continue.");
         $("assistant-native-retry").hidden = true;
         $("assistant-native-sign-in").hidden = true;
     }
@@ -5095,6 +5214,14 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
     const before = assistantPresentationSnapshot ?? assistantDisplaySnapshot;
     assistantPresentationSnapshot = result;
     const snap = result.snapshot, code = snap.eligibilityReason;
+    if (snap.modeRestricted) {
+        assistantDisplaySnapshot = null;
+        assistantProviderOpen = false;
+        assistantRequiredReview = null;
+        assistantHistoryLoad = null;
+        assistantHistoryNotice = null;
+        setAssistantDraftKey(null);
+    }
     reconcileSidebarProject(result);
     reconcileAssistantHistory(result);
     const projectDiagnostic = assistantProjectDiagnostics.get(result.tabId);
@@ -5210,8 +5337,11 @@ function observeAssistantTabSelection(value) {
     }
     const wanted = new Set(value.tabs.map(tab => tab.id));
     for (const id of assistantEphemeralTabs)
-        if (!wanted.has(id))
+        if (!wanted.has(id)) {
             assistantEphemeralTabs.delete(id);
+            temporaryPending.delete(id);
+            temporaryDrafts.delete(id);
+        }
     for (const tab of value.tabs)
         if (tab.ephemeral === true)
             rememberAssistantEphemeral(tab.id);
@@ -5767,6 +5897,14 @@ function bindAssistantPresentation() {
             return;
         void sendAssistantComposer(event);
     });
+    $("assistant-native-temporary-form").addEventListener("submit", event => event.preventDefault());
+    $("assistant-native-temporary-send").addEventListener("click", event => { if (event.isTrusted)
+        void sendTemporaryComposer(); });
+    $("assistant-native-temporary-input").addEventListener("input", () => renderAssistantPresentation());
+    $("assistant-native-temporary-input").addEventListener("keydown", event => { if (event.isTrusted && !event.isComposing && !event.repeat && event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        void sendTemporaryComposer();
+    } });
     $("assistant-native-form").addEventListener("submit", event => {
         event.preventDefault();
         if (!attachmentBlocksTab(assistantSelectedTab))

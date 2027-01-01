@@ -15,7 +15,9 @@ import { openLifecycleControl } from "./lifecycle-control.js";
 import { prepareWindowsUninstallHandoff, UninstallCleanupError } from "./uninstall-handoff.js";
 import { createCompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
+import { probeConversationMode, otherConversationModeIdle } from "./assistant-conversation-mode.js";
 import { hasTemporaryMarker, exactTemporaryHome, temporaryProbe } from "./assistant-temporary.js";
+import { createAssistantTemporaryConversation } from "./assistant-temporary-conversation.js";
 import { openAssistantSession, restorableAssistantUrl } from "./assistant-session.js";
 import { createEmbeddedChat } from "./embedded-chat.js";
 import { readOffscreenAssistantHistory, retireOffscreenAssistantHistory } from "./assistant-history-catalogue.js";
@@ -28,6 +30,8 @@ import { createAssistantProjectSources } from "./assistant-project-sources.js";
 import { createAssistantProjectSourceUpload } from "./assistant-project-source-upload.js";
 import { createAssistantAccountSettings } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions, parseAssistantTranscriptRequest } from "./assistant-transcript-actions.js";
+import { readImagesWorkspace, imagesWorkspaceUrl } from "./assistant-images-workspace.js";
+import { readSpaceWorkspace } from "./assistant-space-workspace.js";
 import { readPluginsWorkspace } from "./assistant-plugins-workspace.js";
 import { readScheduledWorkspace } from "./assistant-scheduled-workspace.js";
 import { installContextMenu } from "./context-menu.js";
@@ -81,6 +85,26 @@ let assistantProjectionActive = false;
 let assistantSelectionEpoch = 0;
 let assistantHumanActionId = null;
 let assistantHistoryCatalogue = null;
+let assistantModeBlocked = false;
+function setAssistantModeBlocked(blocked) {
+    if (assistantModeBlocked === blocked)
+        return;
+    assistantModeBlocked = blocked;
+    for (const tab of assistantTabs.values()) {
+        delete tab.readyEvidence;
+        delete tab.modeEvidence;
+        if (blocked)
+            tab.view.setBounds(null);
+    }
+    if (blocked) {
+        assistantBounds = null;
+        clearAssistantHistoryCatalogue();
+        closeAccountSettingsView("conversation-route");
+        cancelAssistantDraftContext();
+        brainReview = null;
+        ++brainReviewEpoch;
+    }
+}
 function clearAssistantHistoryCatalogue() { assistantHistoryCatalogue = null; retireOffscreenAssistantHistory(); }
 function exactRecentRows(snapshot) {
     const groups = snapshot.sidebar?.groups.filter(group => group.kind === "recent" && group.expanded === true);
@@ -1066,7 +1090,7 @@ function createAssistantTab(id, worker = false, binding, title, reviewer = false
             if (!host.isDestroyed() && isControlDocument(host.getURL()))
                 host.send("equinox-shell:assistant-conversation-changed", { tabId: id, route, ...(tab?.ephemeral ? { ephemeral: true } : {}) });
         }
-    }, { worker, reviewer, hasNativeDraft: () => { const current = assistantTabs.get(id); return Boolean(current && (current.ephemeral || current.nativeDraftPresent || current.actionUncertain || current.transcriptSession || current.attachmentSession?.hasState() || current.sidebarActions?.isOpen() || (current.view.assistantProvider.hasProjectMenu() || current.view.assistantProvider.hasProjectCreate()) || current.projectSources?.isOpen())); }, ...(saved ? { initialUrl: saved.url, savedIdentity: { instanceId: saved.instanceId, tabId: saved.tabId } } :
+    }, { worker, reviewer, isModeRestricted: () => assistantModeBlocked, hasNativeDraft: () => { const current = assistantTabs.get(id); return Boolean(current && (current.ephemeral || current.nativeDraftPresent || current.actionUncertain || current.transcriptSession || current.attachmentSession?.hasState() || current.sidebarActions?.isOpen() || (current.view.assistantProvider.hasProjectMenu() || current.view.assistantProvider.hasProjectCreate()) || current.projectSources?.isOpen())); }, ...(saved ? { initialUrl: saved.url, savedIdentity: { instanceId: saved.instanceId, tabId: saved.tabId } } :
             binding ? { initialUrl: binding.canonicalUrl, ...(binding.browserInstanceId && binding.tabId ? { savedIdentity: { instanceId: binding.browserInstanceId, tabId: binding.tabId } } : {}) } : {}),
         onTabLocation: url => {
             const tab = assistantTabs.get(id);
@@ -1138,6 +1162,7 @@ function removeAssistantTab(id) {
         selectedAssistantTab = null;
         embeddedChat = null;
     }
+    tab.temporarySession?.dispose();
     tab.attachmentSession?.dispose();
     tab.sidebarActions?.dispose();
     tab.projectSources?.dispose();
@@ -1166,6 +1191,7 @@ function disposeAssistantTabs() {
     selectedAssistantTab = null;
     embeddedChat = null;
     for (const tab of assistantTabs.values()) {
+        tab.temporarySession?.dispose();
         tab.attachmentSession?.dispose();
         tab.sidebarActions?.dispose();
         tab.projectSources?.dispose();
@@ -1548,11 +1574,33 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         latchAssistantTemporary(tab);
     if (tab.ephemeral) {
         const same = () => assistantProjectionActive && selectedAssistantTab === id && assistantSelectionEpoch === epoch && assistantTabs.get(id) === tab && embeddedChat === view;
-        const verified = exactTemporaryHome(view.contents.getURL()) && await temporaryProbe(view.contents, "blank", same);
+        tab.temporarySession ??= createAssistantTemporaryConversation(view.contents);
+        const temporary = await tab.temporarySession.snapshot(same);
         if (!same())
             return null;
-        return { tabId: id, snapshot: { ...presentationUnavailable("provider", verified ? "temporary-verified" : "temporary-unverified"), title: "Temporary chat", ephemeral: true, temporaryVerified: verified } };
+        return { tabId: id, snapshot: { ...presentationUnavailable("provider", temporary.verified ? "temporary-verified" : "temporary-unverified"), title: "Temporary chat", ephemeral: true, temporaryVerified: temporary.verified, temporary } };
     }
+    let conversationMode;
+    if (!tab.worker && view.contents.getURL() === "https://chatgpt.com/" && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !view.assistantProvider.hasNativeMenu() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && !assistantHumanActionId) {
+        const same = () => assistantProjectionActive && selectedAssistantTab === id && assistantSelectionEpoch === epoch && assistantTabs.get(id) === tab && embeddedChat === view;
+        const modeToken = randomUUID();
+        const observed = await probeConversationMode(view.contents, modeToken, same);
+        if (!same())
+            return null;
+        if (observed) {
+            setAssistantModeBlocked(observed.mode !== "chat");
+            if (observed.mode !== "unknown")
+                conversationMode = { mode: observed.mode, token: observed.idle ? modeToken : null };
+        }
+        if (conversationMode)
+            tab.modeEvidence = conversationMode;
+        else
+            delete tab.modeEvidence;
+    }
+    else
+        delete tab.modeEvidence;
+    if (assistantModeBlocked)
+        return { tabId: id, snapshot: { ...presentationUnavailable("provider", "work-mode"), title: "Work mode", conversationMode, modeRestricted: true } };
     const projectSources = tab.projectSources?.observe();
     if (projectSources)
         return { tabId: id, snapshot: { ...presentationUnavailable("loading", "project-source-menu-active"), route: projectSources.route, projectSources } };
@@ -1614,7 +1662,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         else if (snapshot.status !== "loading")
             clearAssistantHistoryCatalogue();
     }
-    const withCatalogue = { ...presentation, ...(historyCatalogue ? { historyCatalogue } : {}), ...(tab.readyEvidence?.temporaryAvailable ? { temporaryAvailable: true } : {}) };
+    const withCatalogue = { ...presentation, ...(conversationMode ? { conversationMode } : {}), ...(historyCatalogue ? { historyCatalogue } : {}), ...(tab.readyEvidence?.temporaryAvailable ? { temporaryAvailable: true } : {}) };
     return { tabId: id, snapshot: tab.actionUncertain ? { ...presentation, status: "provider", reason: "action_uncertain", canSend: false, canStop: false, token: null } : tab.transcriptSession ? { ...presentation, transcriptAction: { ...tab.transcriptSession }, canSend: false, canStop: false, token: null } : withCatalogue };
 });
 function parseAssistantProviderAction(value) {
@@ -1751,13 +1799,13 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
     const input = value, { tabId, route, id: projectId, operation, token, action, text } = input;
     const id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
     const bounded = (v) => typeof v === "string" && v.length > 0 && v.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(v);
-    const shape = operation === "open" || operation === "close" || operation === "rename-cancel" || operation === "settings-close" ? Object.keys(input).length === 5 && bounded(token) && action === undefined && text === undefined :
+    const shape = operation === "open" || operation === "close" || operation === "rename-cancel" || (operation === "settings-close" || operation === "settings-show-instructions") ? Object.keys(input).length === 5 && bounded(token) && action === undefined && text === undefined :
         operation === "act" ? Object.keys(input).length === 6 && bounded(token) && ["home", "settings", "rename", "pin", "unpin"].includes(String(action)) && text === undefined :
             operation === "rename-save" ? Object.keys(input).length === 6 && bounded(token) && action === undefined && typeof text === "string" && text.length > 0 && text.length <= 200 && text.trim() === text && !/[\u0000-\u001f\u007f]/u.test(text) :
                 operation === "recover" ? Object.keys(input).length === 4 && token === undefined && action === undefined && text === undefined : false;
     const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() &&
         id && tabId === id && selectedAssistantTab === id && epoch === assistantSelectionEpoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
-        !tab.worker && !tab.ephemeral && (!(operation === "settings-close" || operation === "act" && action === "settings") || !tab.working && !tab.providerDraftPresent && !tab.nativeDraftPresent && !tab.actionUncertain) && !view.assistantProvider.hasProjectCreate() && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
+        !tab.worker && !tab.ephemeral && (!(operation === "settings-close" || operation === "settings-show-instructions" || operation === "act" && action === "settings") || !tab.working && !tab.providerDraftPresent && !tab.nativeDraftPresent && !tab.actionUncertain) && !view.assistantProvider.hasProjectCreate() && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && assistantBounds === null && !view.isProviderPresented());
     const terminal = view?.assistantProvider.observeProjectMenuTerminal();
     const terminalRecovery = () => Boolean(operation === "recover" && terminal && terminal.id === projectId && (route === terminal.originRoute || route === terminal.route) && view && restorableAssistantUrl(view.contents.getURL()) === terminal.route);
     const routeMatches = () => Boolean(view && (restorableAssistantUrl(view.contents.getURL()) === route || terminalRecovery()));
@@ -1870,6 +1918,48 @@ ipcMain.handle("equinox-shell:assistant-project-sources", async (event, value) =
 });
 // Temporary chat entry is one explicit trusted human gesture. Retire the
 // ordinary tab identity BEFORE dispatch; a lost outcome can only be closed.
+ipcMain.handle("equinox-shell:assistant-mode-switch", async (event, value) => {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3)
+        return refuse("mode-invalid");
+    const { tabId, token, mode } = value, id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
+    const idle = (t) => !t.worker && !t.ephemeral && !t.working && !t.nativeDraftPresent && !t.providerDraftPresent && !t.actionUncertain && !t.attachmentSession?.hasState() && !t.sidebarActions?.isOpen() && !t.projectSources?.isOpen() && !t.transcriptSession && !t.view.assistantProvider.hasNativeMenu() && !t.view.assistantProvider.hasProjectMenu() && !t.view.assistantProvider.hasProjectCreate();
+    const same = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && id && tabId === id && selectedAssistantTab === id && assistantSelectionEpoch === epoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view && view.contents.getURL() === "https://chatgpt.com/" && assistantBounds === null && !view.isProviderPresented());
+    const prior = tab?.modeEvidence;
+    if (!same() || !id || !tab || !view || !prior || !prior.token || token !== prior.token || (mode !== "chat" && mode !== "work") || mode === prior.mode || assistantHumanActionId || accountSettingsView || ![...assistantTabs.values()].every(idle))
+        return refuse("mode-stale-or-busy");
+    delete tab.modeEvidence;
+    assistantHumanActionId = id;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!same() || ![...assistantTabs.values()].every(idle) || accountSettingsView)
+                return refuse("mode-stale-or-busy");
+            const others = [...assistantTabs.values()].filter(other => other !== tab);
+            if ((await Promise.all(others.map(other => otherConversationModeIdle(other.view.contents)))).some(ready => !ready) || !same() || others.some(other => assistantTabs.get(other.id) !== other || !idle(other)) || assistantTabs.size !== others.length + 1)
+                return refuse("mode-other-tab-unverified");
+            // Invalidate all ordinary receipts before the synchronized account mode
+            // changes. A lost receipt can only be resolved by a new observation.
+            setAssistantModeBlocked(true);
+            const dispatch = await probeConversationMode(view.contents, prior.token, same, mode);
+            if (!dispatch?.dispatched)
+                return { outcome: "uncertain", reason: "mode-dispatch-unverified" };
+            const deadline = Date.now() + 3500;
+            while (same() && Date.now() < deadline) {
+                const current = await probeConversationMode(view.contents, randomUUID(), same);
+                if (current?.mode === mode) {
+                    setAssistantModeBlocked(mode === "work");
+                    return { outcome: "confirmed" };
+                }
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            return { outcome: "uncertain", reason: "mode-result-unverified" };
+        }, refuse("mode-busy"), true);
+    }
+    finally {
+        if (assistantHumanActionId === id)
+            assistantHumanActionId = null;
+    }
+});
 ipcMain.handle("equinox-shell:assistant-temporary-open", async (event, value) => {
     if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3)
         return { outcome: "refused" };
@@ -1898,6 +1988,25 @@ ipcMain.handle("equinox-shell:assistant-temporary-open", async (event, value) =>
             }
             return { outcome: "uncertain" };
         }, { outcome: "refused" });
+    }
+    finally {
+        if (assistantHumanActionId === id)
+            assistantHumanActionId = null;
+    }
+});
+// Dedicated private text-only send. No route or provider IDs come from the
+// renderer, and no ordinary composer/history/task mutation is admitted.
+ipcMain.handle("equinox-shell:assistant-temporary-send", async (event, value) => {
+    const refused = { outcome: "refused" };
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3)
+        return refused;
+    const { tabId, token, text } = value, id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null, session = tab?.temporarySession;
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && id && id === tabId && selectedAssistantTab === id && assistantSelectionEpoch === epoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view && tab.ephemeral === true && !tab.worker && tab.temporarySession === session && assistantBounds === null && !view.isProviderPresented());
+    if (!id || !tab || !view || !session || !compatible() || assistantHumanActionId !== null || typeof token !== "string" || token.length > 256 || typeof text !== "string" || !text.trim() || text.length > 12000 || /[\u0000\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text))
+        return refused;
+    assistantHumanActionId = id;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => compatible() ? session.send(token, text, compatible) : refused, refused);
     }
     finally {
         if (assistantHumanActionId === id)
@@ -2085,9 +2194,9 @@ ipcMain.handle("equinox-shell:assistant-workspace", async (event, value) => {
         !tab.worker && !tab.ephemeral && !tab.working && !tab.actionUncertain && !tab.providerDraftPresent && !tab.transcriptSession && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() &&
         !view.assistantProvider.hasNativeMenu() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && !accountSettingsView && assistantBounds === null && !view.isProviderPresented() &&
         typeof route === "string" && restorableAssistantUrl(route) === route && restorableAssistantUrl(view.contents.getURL()) === route);
-    if ((kind !== "scheduled" && kind !== "plugins") || !id || !tab || !view || !prior || prior.token !== token || prior.route !== route || prior.working || !prior.workspaceIds?.includes(kind) || !compatible() || assistantHumanActionId !== null)
+    if ((kind !== "scheduled" && kind !== "plugins" && kind !== "space" && kind !== "images") || !id || !tab || !view || !prior || prior.token !== token || prior.route !== route || prior.working || !prior.workspaceIds?.includes(kind) || !compatible() || assistantHumanActionId !== null)
         return refuse("workspace-stale");
-    const target = kind === "scheduled" ? "https://chatgpt.com/scheduled" : "https://chatgpt.com/plugins";
+    const target = kind === "scheduled" ? "https://chatgpt.com/scheduled" : kind === "plugins" ? "https://chatgpt.com/plugins" : kind === "space" ? "https://chatgpt.com/space" : imagesWorkspaceUrl;
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
@@ -2108,7 +2217,7 @@ ipcMain.handle("equinox-shell:assistant-workspace", async (event, value) => {
                 const loaded = await Promise.race([contents.loadURL(target).then(() => true).catch(() => false), new Promise(resolve => { timeout = setTimeout(() => resolve(false), 12000); })]);
                 if (!loaded || !current())
                     return refuse("workspace-load-unverified");
-                const result = await Promise.race([kind === "scheduled" ? readScheduledWorkspace(contents, current) : readPluginsWorkspace(contents, current), new Promise(resolve => { if (timeout)
+                const result = await Promise.race([kind === "scheduled" ? readScheduledWorkspace(contents, current) : kind === "plugins" ? readPluginsWorkspace(contents, current) : kind === "space" ? readSpaceWorkspace(contents, current) : readImagesWorkspace(contents, current), new Promise(resolve => { if (timeout)
                         clearTimeout(timeout); timeout = setTimeout(() => resolve(refuse("workspace-catalogue-timeout")), 8000); })]);
                 return current() ? result : refuse("workspace-owner-changed");
             }
