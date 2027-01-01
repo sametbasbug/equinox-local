@@ -1,6 +1,6 @@
 import {randomUUID} from "node:crypto";
 import type {WebContents} from "electron";
-import {TEMPORARY_HOME} from "./assistant-temporary.js";
+import {TEMPORARY_HOME,temporaryHomePrivacyEvidence} from "./assistant-temporary.js";
 const THREAD=/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\?temporary-chat=true$/u;
 const LOCAL=/^https:\/\/chatgpt\.com\/c\/local-chatgpt%3A[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\?temporary-chat=true$/u;
 export const temporaryCanonical=(value:string)=>value===TEMPORARY_HOME||THREAD.test(value);
@@ -11,7 +11,7 @@ type Input={operation:"read"|"insert"|"ready"|"send";owner:string;lease?:string;
 type Probe={status:"ready"|"inserted"|"waiting"|"dispatched"|"refused";messages?:TemporaryMessage[];canSend?:boolean;working?:boolean;lease?:string;diagnostic?:string};
 // Separate ephemeral DOM lane. No ordinary route normalization, history,
 // task binding, file picker, tools, credential or provider API access.
-function temporaryConversationPage(input:Input):Probe{
+function temporaryConversationPage(input:Input,privacyEvidence:typeof temporaryHomePrivacyEvidence):Probe{
   const refuse=(diagnostic?:string):Probe=>({status:"refused",...(diagnostic?{diagnostic}:{})});
   const route=location.href,home=route==="https://chatgpt.com/?temporary-chat=true",thread=/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\?temporary-chat=true$/u.test(route);
   const live=()=>location.href===input.route&&route===input.route&&Date.now()<input.expires&&document.readyState!=="loading";
@@ -34,11 +34,7 @@ function temporaryConversationPage(input:Input):Probe{
   const scope=main[0];
   const marker=()=>{
     if(home){
-      const titles=all(scope,'h1',8),buttons=all(scope,'[data-testid="app-shell-header-context-menu-surface"] button',16);
-      const notices=["Bu sohbet belleğe, eklentilere ve özel talimatlara başvurabilir ancak geçmişinde görünmez.","This chat can reference memory, plugins, and custom instructions, but won’t appear in your history."];
-      const retention=["Güvenlik nedeniyle bu sohbetin bir kopyasını 30 güne kadar saklayabiliriz.","For safety purposes, we may keep a copy of this chat for up to 30 days."];
-      const leaf=(texts:string[])=>Array.from(scope.querySelectorAll('p,div,span')).filter(n=>!n.children.length&&visible(n)&&texts.includes(normalize(n.textContent??""))).length===1;
-      return titles?.filter(n=>visible(n)&&["Geçici sohbet","Temporary chat"].includes(normalize(n.textContent??""))).length===1&&buttons?.filter(n=>visible(n)&&["Geçici sohbeti kapat","Turn off temporary chat"].includes(n.getAttribute("aria-label")??"")).length===1&&leaf(notices)&&leaf(retention);
+      return privacyEvidence(scope,visible)==="blank";
     }
     const headers=all(scope,'header[data-app-shell-titlebar="true"]',4);if(headers?.length!==1||!visible(headers[0]!))return false;
     const header=headers[0]!,names=["Geçici sohbet","Temporary chat"],walker=document.createTreeWalker(header,NodeFilter.SHOW_TEXT);let labels=0,scanned=0;
@@ -135,7 +131,7 @@ export function createAssistantTemporaryConversation(contents:WebContents){
   async function probe(operation:Input["operation"],route:string,selected:()=>boolean,lease?:string,text?:string):Promise<Probe|null>{
     if(disposed||contents.isDestroyed()||contents.isLoadingMainFrame()||!selected()||contents.getURL()!==route||!temporaryCanonical(route))return null;
     const expires=Date.now()+1400;let timer:ReturnType<typeof setTimeout>|undefined;
-    try{const input:Input={operation,owner:leaseOwner,route,expires,...(lease?{lease}:{}),...(text!==undefined?{text}:{})};const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1023,[{code:`(${temporaryConversationPage.toString()})(${JSON.stringify(input)})`}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expires-Date.now()));})]) as Probe|null;return !disposed&&!contents.isDestroyed()&&selected()&&(operation==="send"||contents.getURL()===route)&&result?result:null;}catch{return null;}finally{if(timer)clearTimeout(timer);}
+    try{const input:Input={operation,owner:leaseOwner,route,expires,...(lease?{lease}:{}),...(text!==undefined?{text}:{})};const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1023,[{code:`(${temporaryConversationPage.toString()})(${JSON.stringify(input)},(${temporaryHomePrivacyEvidence.toString()}))`}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expires-Date.now()));})]) as Probe|null;return !disposed&&!contents.isDestroyed()&&selected()&&(operation==="send"||contents.getURL()===route)&&result?result:null;}catch{return null;}finally{if(timer)clearTimeout(timer);}
   }
   async function snapshot(selected:()=>boolean):Promise<TemporarySnapshot>{
     if(disposed||busy||!selected()||contents.isDestroyed())return{verified:false,messages:[],canSend:false,working:busy,...(uncertain?{uncertain:true}:{})};

@@ -1844,12 +1844,21 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
                 if (isolated.route !== route || isolated.id !== projectId || !(operation === "settings-close" || operation === "settings-show-instructions" || operation === "recover"))
                     return refuse("project-settings-host-stale");
                 const selected = () => compatible() && routeMatches() && tab.projectSettingsHost === isolated && !isolated.host.window.isDestroyed();
-                const receipt = await isolated.host.adapter.sidebarProjectMenu("https://chatgpt.com/", projectId, operation, typeof token === "string" ? token : undefined, undefined, selected);
-                if (operation === "settings-close" && receipt.outcome === "confirmed" && receipt.menuClosed === true) {
+                // This auxiliary host is strictly read-only. Closing the native
+                // settings panel discards that owned document, not a provider edit.
+                // Requiring a provider-modal animation/close receipt here can trap
+                // the user needlessly. The independent primary menu still requires
+                // its original exact-token close and actual terminal verification.
+                if (operation === "settings-close") {
+                    if (!selected() || token !== isolated.settingsToken)
+                        return { outcome: "refused", reason: "project-settings-host-stale", pending: true };
                     isolated.host.close();
                     delete tab.projectSettingsHost;
                     return view.assistantProvider.sidebarProjectMenu(route, projectId, "close", isolated.primaryToken, undefined, compatible);
                 }
+                const receipt = await isolated.host.adapter.sidebarProjectMenu("https://chatgpt.com/", projectId, operation, typeof token === "string" ? token : undefined, undefined, selected);
+                if (receipt.outcome === "confirmed" && receipt.settings && selected())
+                    isolated.settingsToken = receipt.settings.token;
                 return receipt;
             }
             if (operation === "act" && action === "settings" && typeof token === "string" && before?.title) {
@@ -1857,11 +1866,11 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
                 if (!await view.assistantProvider.admitProjectSettingsHost(route, projectId, token, selected))
                     return { outcome: "refused", reason: "project-settings-host-admission", pending: true };
                 const opened = await openProjectSettingsHost(view.contents.session, projectId, before.title, selected);
-                if (!opened.host || !selected()) {
+                if (!opened.host || !opened.receipt.settings || !selected()) {
                     opened.host?.close();
                     return opened.receipt;
                 }
-                tab.projectSettingsHost = { host: opened.host, route, id: projectId, primaryToken: token };
+                tab.projectSettingsHost = { host: opened.host, route, id: projectId, primaryToken: token, settingsToken: opened.receipt.settings.token };
                 return opened.receipt;
             }
             const result = await view.assistantProvider.sidebarProjectMenu(route, projectId, operation, typeof token === "string" ? token : undefined, typeof action === "string" ? action : undefined, compatible, typeof text === "string" ? text : undefined)
