@@ -8,7 +8,7 @@ const WORLD=1027;
 type WorkOperation="prepare"|"inspect"|"submit"|"decline";
 export type WorkComposerControls={
   total:number;submit:number;buttons:number;send:number;safeSend:number;startWork:number;attach:number;project:number;skills:number;desktop:number;tools:number;model:number;popup:number;unknown:number;disabled:number;fileInputs:number;
-  unknownTypes:[number,number,number,number];publicLabels:string[];
+  unknownTypes:[number,number,number,number];publicLabels:string[];controlEvidence?:string[];
 };
 export type WorkComposerReceipt={outcome:"prepared"|"confirmed"|"refused"|"uncertain"|"dispatched";reason:string;token?:string;ready?:boolean;controls?:WorkComposerControls};
 type WorkInput={op:WorkOperation;token:string;expires:number;leaseExpires:number};
@@ -86,7 +86,19 @@ function workPage(input:WorkInput):WorkComposerReceipt{
     const submits=all.filter(n=>n instanceof HTMLButtonElement&&n.type==="submit"&&n.form===o.form);
     const button=sends.length===1&&safe.length===1&&submits.every(n=>n===safe[0])?safe[0]!:null;
     const knownLabels=new Set<string>();for(let i=0;i<buckets.length;i++)for(const n of buckets[i]!)for(const label of families[i]!)if([n.getAttribute("aria-label"),n.getAttribute("title"),n instanceof HTMLElement?n.innerText:null].some(v=>v!==null&&collapse(v)===label))knownLabels.add(label);
-    const metadata:WorkComposerControls={total:rows.length,submit:submits.length,buttons:rows.filter(n=>n instanceof HTMLButtonElement).length,send:sends.length,safeSend:safe.length,startWork:buckets[1]!.length,attach:buckets[2]!.length,project:buckets[3]!.length,skills:buckets[4]!.length,desktop:buckets[5]!.length,tools:buckets[6]!.length,model:buckets[7]!.length,popup:rows.filter(n=>["menu","dialog","listbox"].includes(n.getAttribute("aria-haspopup")??"")).length,unknown:unknown.length,disabled:rows.filter(disabled).length,fileInputs:o.form.querySelectorAll('input[type="file"]').length,unknownTypes:[unknown.filter(n=>n instanceof HTMLButtonElement&&n.type==="submit").length,unknown.filter(n=>n instanceof HTMLButtonElement&&n.type==="button").length,unknown.filter(n=>!(n instanceof HTMLButtonElement)).length,unknown.filter(n=>n.hasAttribute("aria-label")||n.hasAttribute("title")||n.hasAttribute("aria-labelledby")).length],publicLabels:[...knownLabels]};
+    // Only non-popup form buttons with exact static control language are
+    // exposed in this Factory-only diagnostic. Do not read project names,
+    // files, arbitrary labels, editable text, tooltips from other surfaces,
+    // or any other account content. Unknown labels remain redacted.
+    const diagnosticWords=/^(?:[a-z0-9]+(?:[-_ ][a-z0-9]+){0,7}|[a-zçğıöşü]+(?: [a-zçğıöşü]+){0,6})$/iu;
+    const actionWords=/(?:^|[-_ ])(?:send|submit|start|run|task|work|prompt|message|compose|go|create|enter|stop|cancel|continue|arrow|up|button|gönder|başlat|görevi|çalışmayı|mesajı|ilet)(?:$|[-_ ])/iu;
+    const diagnosticVocabulary=new Set("send submit start run task work prompt message compose composer go create enter stop cancel continue arrow up button icon action new agent chatgpt coding code with to a your the this now request conversation working processing generate generating toggle mode press keyboard shortcut input voice attachments file upload add tools model select choose gönder başlat görevi görev çalışmayı çalışma mesajı mesaj ilet devam et iptal durdur yeni".split(" "));
+    const diagnostic=(v:string|null)=>{const c=collapse(v??"");return c.length<=64&&diagnosticWords.test(c)&&actionWords.test(c)&&c.toLocaleLowerCase("en").split(/[-_ ]/u).every(word=>diagnosticVocabulary.has(word))?c:"-";};
+    const controlEvidence=unknown.filter(n=>n instanceof HTMLButtonElement&&!n.hasAttribute("aria-haspopup")&&n.form===o.form).slice(0,12).map(n=>{
+      const b=n as HTMLButtonElement;
+      return [b.type,diagnostic(b.getAttribute("data-testid")),diagnostic(b.getAttribute("aria-label")),diagnostic(b.getAttribute("title")),diagnostic(b.innerText),b.hasAttribute("aria-labelledby")?"ref":"-",safeButton(b,o.form)?"safe":"blocked"].join("/");
+    });
+    const metadata:WorkComposerControls={total:rows.length,submit:submits.length,buttons:rows.filter(n=>n instanceof HTMLButtonElement).length,send:sends.length,safeSend:safe.length,startWork:buckets[1]!.length,attach:buckets[2]!.length,project:buckets[3]!.length,skills:buckets[4]!.length,desktop:buckets[5]!.length,tools:buckets[6]!.length,model:buckets[7]!.length,popup:rows.filter(n=>["menu","dialog","listbox"].includes(n.getAttribute("aria-haspopup")??"")).length,unknown:unknown.length,disabled:rows.filter(disabled).length,fileInputs:o.form.querySelectorAll('input[type="file"]').length,unknownTypes:[unknown.filter(n=>n instanceof HTMLButtonElement&&n.type==="submit").length,unknown.filter(n=>n instanceof HTMLButtonElement&&n.type==="button").length,unknown.filter(n=>!(n instanceof HTMLButtonElement)).length,unknown.filter(n=>n.hasAttribute("aria-label")||n.hasAttribute("title")||n.hasAttribute("aria-labelledby")).length],publicLabels:[...knownLabels],controlEvidence};
     return {metadata,button};
   }
   type Lease={token:string;expires:number;owner:Owner;button:HTMLButtonElement|null;spent:boolean};
@@ -112,7 +124,9 @@ function workPage(input:WorkInput):WorkComposerReceipt{
     return receipt(lease,read);
   }
   const lease=world.__elWorkTestLease;
-  if(!lease||lease.token!==input.token||lease.expires!==input.leaseExpires||lease.spent||!validTime()||!same(lease.owner,owner(draft)))return refuse("work-test-stale");
+  if(!lease||lease.token!==input.token||lease.expires!==input.leaseExpires||lease.spent||!validTime())return refuse("work-test-lease-stale");
+  const currentOwner=owner(draft);
+  if(!same(lease.owner,currentOwner))return refuse(currentOwner?"work-test-physical-owner-changed":"work-test-draft-"+ownerFailure);
   if(input.op==="inspect"){
     const read=controls(lease.owner);lease.button=read?.button??null;return receipt(lease,read);
   }

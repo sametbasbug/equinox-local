@@ -4054,6 +4054,8 @@ function renderFactoryWorkTest(workMode, snapshot) {
         parts.push("Controls: total=" + controls.total + " submit=" + controls.submit + " send=" + controls.send + " safe=" + controls.safeSend + " start=" + controls.startWork + " attachments=" + controls.attach + " project=" + controls.project + " skills=" + controls.skills + " desktop=" + controls.desktop + " tools=" + controls.tools + " model=" + controls.model + " popup=" + controls.popup + " unknown=" + controls.unknown + " disabled=" + controls.disabled + " files=" + controls.fileInputs + " unknown type=" + controls.unknownTypes.join("/"));
         if (Array.isArray(controls.publicLabels) && controls.publicLabels.length <= 32 && controls.publicLabels.every(v => typeof v === "string" && v.length <= 80 && !/https?:|www\.|@|[\u0000-\u001f\u007f]/iu.test(v)))
             parts.push(controls.publicLabels.join(" / "));
+        if (Array.isArray(controls.controlEvidence) && controls.controlEvidence.length <= 12 && controls.controlEvidence.every(v => typeof v === "string" && v.length <= 360 && /^[a-z0-9çğıöşü /_-]+$/iu.test(v)))
+            parts.push("Unclassified controls: " + controls.controlEvidence.join(" | "));
     }
     if (observation && typeof observation.diagnostic === "string" && /^[a-z0-9-]{1,80}$/u.test(observation.diagnostic))
         parts.push(observation.diagnostic);

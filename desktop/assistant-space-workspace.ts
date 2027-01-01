@@ -50,16 +50,25 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
   // A fallback title must be the exact leaf inside a visible, typed
   // canonical link's own visible name cell. Logical presentation only:
   // never permit hidden/inert, zero-opacity, filter or arbitrary clipping.
+  // aria-hidden on a visually rendered presentation duplicate does not
+  // mean CSS-hidden. Admit it only below the exact positive AX anchor;
+  // never exempt hidden/inert/closed, or an aria-hidden link/row/ancestor.
+  const passiveDuplicate=(n:Element,title:Element,link:Element)=>{
+    if(n===title)return !n.matches('[tabindex],[contenteditable],[aria-controls],[aria-owns],[href],[target]')&&(!n.hasAttribute("role")||["none","presentation"].includes(n.getAttribute("role")??""));
+    if(n===link||!link.contains(n)||!n.contains(title)||!/^(?:SPAN|DIV)$/u.test(n.tagName)||n.childElementCount!==1||n.querySelectorAll('[data-library-item-title]').length!==1||n.textContent!==title.textContent)return false;
+    return !n.matches('[role],[tabindex],[contenteditable],[aria-label],[aria-labelledby],[aria-controls],[aria-owns],[href],[target],[data-state]')&&!n.querySelector('a,button,input,select,textarea,iframe,[role="button"],[contenteditable],[tabindex]');
+  };
   const logicalTitle=(title:Element,link:HTMLAnchorElement,name:Element,row:Element)=>{
-    if(!(title instanceof HTMLElement)||title.tagName!=="SPAN"||title.children.length||title.childNodes.length>16||!shown(name)||!shown(row)||title.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]')||link.hasAttribute("aria-labelledby")||link.hasAttribute("title")||row.hasAttribute("aria-labelledby"))return "";
+    if(!(title instanceof HTMLElement)||title.tagName!=="SPAN"||title.children.length||title.childNodes.length>16||!shown(name)||!shown(row)||title.closest('[hidden],[inert],[data-state="closed"]')||link.closest('[aria-hidden="true"]')||link.hasAttribute("aria-labelledby")||link.hasAttribute("title")||row.hasAttribute("aria-labelledby"))return "";
     const text=clean(title.textContent,200);
-    if(!text||clean(title.innerText,200)!==text||title.hasAttribute("aria-labelledby")||title.hasAttribute("aria-label")&&clean(title.getAttribute("aria-label"),200)!==text||title.hasAttribute("title")&&clean(title.getAttribute("title"),200)!==text||link.hasAttribute("role")&&link.getAttribute("role")!=="link"||![7,9].includes(audit(title)))return "";
+    if(!text||clean(title.innerText,200)!==text||title.hasAttribute("aria-labelledby")||title.hasAttribute("aria-label")&&clean(title.getAttribute("aria-label"),200)!==text||title.hasAttribute("title")&&clean(title.getAttribute("title"),200)!==text||link.hasAttribute("role")&&link.getAttribute("role")!=="link"||![3,7,9].includes(audit(title)))return "";
     if([...title.childNodes].some(n=>n.nodeType!==Node.TEXT_NODE&&n.nodeType!==Node.COMMENT_NODE))return "";
-    let depth=0,mask=false,alpha=1;const bounds={left:0,top:0,right:innerWidth,bottom:innerHeight};
+    let depth=0,mask=false,ariaDuplicate=false,alpha=1;const bounds={left:0,top:0,right:innerWidth,bottom:innerHeight};
     for(let n:Element|null=title;n&&n!==row;n=n.parentElement){
       if(++depth>20||Date.now()>=expiresAt)return "";
       const v=getComputedStyle(n),opacity=Number(v.opacity);alpha*=opacity;
-      if(n.matches('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]')||v.display==="none"||v.visibility!=="visible"||v.contentVisibility==="hidden"||!Number.isFinite(alpha)||alpha<0.05||v.filter!=="none")return "";
+      if(n.getAttribute("aria-hidden")==="true"){if(!passiveDuplicate(n,title,link))return "";ariaDuplicate=true;}
+      if(n.matches('[hidden],[inert],[data-state="closed"]')||v.display==="none"||v.visibility!=="visible"||v.contentVisibility==="hidden"||!Number.isFinite(alpha)||alpha<0.05||v.filter!=="none")return "";
       if(clip(n,v,bounds,expiresAt))return "";
       const noBox=v.display==="contents"||v.display==="inline"&&/^(?:SPAN|B|I|EM|STRONG|SMALL|LABEL)$/u.test(n.tagName);
       if(n instanceof HTMLElement&&!noBox){
@@ -77,7 +86,8 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
     const inside=(r:DOMRect)=>r.width>0&&r.height>0&&r.left>=Math.max(cell.left,rr.left,bounds.left)-1&&r.right<=Math.min(cell.right,rr.right,bounds.right)+1&&r.top>=Math.max(cell.top,rr.top,bounds.top)-1&&r.bottom<=Math.min(cell.bottom,rr.bottom,bounds.bottom)+1;
     // A true boxless leaf can lack its own rect, but its direct text
     // must still have a positive range inside its verified visible cell.
-    if(!mask&&tstyle.display!=="contents"&&getComputedStyle(link).display!=="contents")return "";
+    if(audit(title)===3&&!ariaDuplicate)return "";
+    if(!ariaDuplicate&&!mask&&tstyle.display!=="contents"&&getComputedStyle(link).display!=="contents")return "";
     let glyphs=0;
     for(const child of title.childNodes){
       if(!child.textContent?.trim())continue;
@@ -88,7 +98,7 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
     }
     return glyphs?text:"";
   };
-  const candidates:number[]=[],ready:number[]=[],titleAudit=new Map<number,number>();
+  const candidates:number[]=[],ready:number[]=[],titleAudit=new Map<number,number>(),audit3=[0,0,0,0,0,0];
   const items:AssistantWorkspaceCatalogue["items"]=[];let rowOK=0,columnsOK=0,linkOK=0,pathOK=0,labelOK=0;const linkShape=[0,0,0,0,0,0,0];
   for(const row of rows){
     if(Date.now()>=expiresAt)return {reason:"workspace-space-budget"};
@@ -108,7 +118,12 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
     pathOK++;let label=shape[4]?paintedLeaf(title,200):"";const accessible=clean(link.getAttribute('aria-label'),210),rowLabel=clean(row.getAttribute('aria-label'),210);
     if(!accessible||accessible!==rowLabel)continue;
     if(!label){
-      const code=audit(title);titleAudit.set(code,(titleAudit.get(code)??0)+1);const logical=logicalTitle(title,link,name,row);
+      const code=audit(title);titleAudit.set(code,(titleAudit.get(code)??0)+1);
+      if(code===3){
+        const reasons=[!!title.closest("[hidden]"),!!title.closest("[inert]"),title.getAttribute("aria-hidden")==="true",!!title.parentElement?.closest('[aria-hidden="true"]')&&!link.closest('[aria-hidden="true"]'),!!link.closest('[aria-hidden="true"]'),!!title.closest('[data-state="closed"]')];
+        reasons.forEach((v,i)=>{if(v)audit3[i]!++;});
+      }
+      const logical=logicalTitle(title,link,name,row);
       if(!logical||(path.startsWith('/space/page_')?logical!==accessible:!accessible.startsWith(logical)||!/^\.[a-z0-9]{1,8}$/iu.test(accessible.slice(logical.length))))continue;
       if(ax){
         const index=ax.links.indexOf(link);
@@ -128,7 +143,7 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
     if(items.length>=100)break;
   }
   if(ax&&!ax.names)return {axReady:ready};
-  if(!items.length||Date.now()>=expiresAt)return {...(candidates.length&&!ax?{axCandidates:candidates}:{}),reason:columnsOK&&!linkOK?"workspace-space-link-"+linkShape.join("-"):"workspace-space-item-proof-"+[rows.length,rowOK,columnsOK,linkOK,pathOK,labelOK,...[0,3,4,5,7,8,9].map(code=>titleAudit.get(code)??0)].join("-")};
+  if(!items.length||Date.now()>=expiresAt)return {...(candidates.length&&!ax?{axCandidates:candidates}:{}),reason:titleAudit.get(3)?"workspace-space-title3-"+audit3.join("-"):columnsOK&&!linkOK?"workspace-space-link-"+linkShape.join("-"):"workspace-space-item-proof-"+[rows.length,rowOK,columnsOK,linkOK,pathOK,labelOK,...[0,3,4,5,7,8,9].map(code=>titleAudit.get(code)??0)].join("-")};
   // The visible Space catalogue is intrinsically a partial library view; no claim
   // that all Space documents are loaded, visible or accessible.
   return {catalogue:{kind:"space",title:"Space",items,partial:true}};

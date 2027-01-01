@@ -2042,12 +2042,12 @@ ipcMain.handle("equinox-shell:assistant-work-test", async (event, value) => {
     const same = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && id && tabId === id && selectedAssistantTab === id && assistantSelectionEpoch === epoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
         view.contents.getURL() === "https://chatgpt.com/" && assistantBounds === null && !view.isProviderPresented() && assistantModeBlocked && !tab.ephemeral && !tab.worker && !tab.working && !tab.nativeDraftPresent && !tab.providerDraftPresent && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && !view.assistantProvider.hasNativeMenu() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && !accountSettingsView);
     if (!same() || !view || !tab || !id || assistantHumanActionId !== null || typeof token !== "string" || token.length > 128 || !["prepare", "inspect", "submit", "observe", "close"].includes(String(operation)))
-        return refuse("work-test-stale");
+        return refuse("work-test-main-owner-stale");
     assistantHumanActionId = id;
     try {
         return await view.workerContinuity.withProviderMutation(async () => {
             if (!same())
-                return refuse("work-test-stale");
+                return refuse("work-test-main-owner-stale");
             if (operation === "prepare") {
                 if (factoryWorkTest || factoryWorkTestAttempted || tab.modeEvidence?.mode !== "work" || tab.modeEvidence.token !== token)
                     return refuse("work-test-already-attempted");
