@@ -848,8 +848,13 @@ function resizeAssistantInput() {
     input.style.height = Math.min(180, Math.max(40, input.scrollHeight)) + "px";
 }
 function assistantPresentationEligible() {
+    const dialogs = Array.from(document.querySelectorAll("dialog[open]"));
+    // The catalogue is an app-owned, read-only modal. Keeping its exact
+    // selected tab projection active is necessary for the hidden read's
+    // owner guard. All other dialogs still suspend the provider.
+    const onlyOwnedCatalogue = dialogs.length === 1 && assistantWorkspaceDialog?.dialog === dialogs[0] && assistantWorkspaceDialog?.tabId === assistantSelectedTab;
     return !assistantPresentationDisposed && state.activeSection === "chat" && !state.setupMode &&
-        document.visibilityState !== "hidden" && !document.body.classList.contains("control-loading") && !document.querySelector("dialog[open]");
+        document.visibilityState !== "hidden" && !document.body.classList.contains("control-loading") && (dialogs.length === 0 || onlyOwnedCatalogue);
 }
 function assistantReadySnapshot(snapshot) {
     return snapshot?.status === "ready" && snapshot.route !== null && typeof snapshot.token === "string" && !!snapshot.token;
@@ -2307,12 +2312,24 @@ async function openAssistantWorkspace(kind, anchor) {
     document.body.append(dialog);
     close.addEventListener("click", event => { if (event.isTrusted)
         dialog.close(); });
-    dialog.addEventListener("close", () => { if (assistantWorkspaceDialog?.dialog === dialog)
-        assistantWorkspaceDialog = null; dialog.replaceChildren(); dialog.remove(); if (anchor.isConnected)
-        anchor.focus(); });
+    dialog.addEventListener("close", () => {
+        const owned = assistantWorkspaceDialog?.dialog === dialog;
+        if (owned)
+            assistantWorkspaceDialog = null;
+        dialog.replaceChildren();
+        dialog.remove();
+        if (anchor.isConnected)
+            anchor.focus();
+        if (owned && assistantSelectedTab === current.tabId && !assistantPresentationDisposed)
+            invalidateAssistantPresentation(true);
+    });
     try {
         dialog.showModal();
         assistantWorkspaceDialog = { dialog, tabId: current.tabId, route: snapshot.route };
+        // A background poll must not retire the exact projection while its
+        // catalogue request holds the provider mutation lane.
+        ++assistantPresentationEpoch;
+        clearTimeout(assistantPresentationTimer);
     }
     catch {
         dialog.remove();
@@ -5430,7 +5447,7 @@ function observeAssistantTabSelection(value) {
 }
 function scheduleAssistantPresentation(delay) {
     clearTimeout(assistantPresentationTimer);
-    if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction)
+    if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || assistantWorkspaceDialog)
         return;
     assistantPresentationTimer = setTimeout(() => void pollAssistantPresentation(), delay);
 }
@@ -5461,7 +5478,7 @@ function projectMenuReviewPositive(menu, result) {
 }
 async function pollAssistantPresentation() {
     const bridge = window.equinoxShell;
-    if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || !bridge?.assistantPresentation)
+    if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || assistantWorkspaceDialog || !bridge?.assistantPresentation)
         return;
     if (assistantMenuState || sidebarMenuBlocksPresentationPoll() || assistantReconcileBusy || assistantTranscriptAction && (assistantTranscriptAction.busy || !assistantTranscriptAction.needsMeta && !!assistantTranscriptAction.token))
         return;
@@ -5478,7 +5495,7 @@ async function pollAssistantPresentation() {
         const result = await bridge.assistantPresentation(true, assistantProviderOpen);
         if (result && assistantEphemeralTabs.has(result.tabId) && result.snapshot.ephemeral !== true)
             return;
-        if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || assistantMenuState || sidebarMenuBlocksPresentationPoll() || assistantTranscriptAction && (assistantTranscriptAction.busy || !assistantTranscriptAction.needsMeta && !!assistantTranscriptAction.token) || revision !== assistantPresentationEpoch)
+        if (!assistantPresentationActive || assistantPresentationDisposed || assistantNativeAction || assistantWorkspaceDialog || assistantMenuState || sidebarMenuBlocksPresentationPoll() || assistantTranscriptAction && (assistantTranscriptAction.busy || !assistantTranscriptAction.needsMeta && !!assistantTranscriptAction.token) || revision !== assistantPresentationEpoch)
             return;
         if (!result || !result.tabId || !result.snapshot) {
             assistantPresentationSnapshot = null;

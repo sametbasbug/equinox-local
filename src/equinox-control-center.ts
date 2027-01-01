@@ -915,8 +915,13 @@ function resizeAssistantInput(){
   input.style.height=Math.min(180,Math.max(40,input.scrollHeight))+"px";
 }
 function assistantPresentationEligible(){
+  const dialogs=Array.from(document.querySelectorAll("dialog[open]"));
+  // The catalogue is an app-owned, read-only modal. Keeping its exact
+  // selected tab projection active is necessary for the hidden read's
+  // owner guard. All other dialogs still suspend the provider.
+  const onlyOwnedCatalogue=dialogs.length===1&&assistantWorkspaceDialog?.dialog===dialogs[0]&&assistantWorkspaceDialog?.tabId===assistantSelectedTab;
   return !assistantPresentationDisposed&&state.activeSection==="chat"&&!state.setupMode&&
-    document.visibilityState!=="hidden"&&!document.body.classList.contains("control-loading")&&!document.querySelector("dialog[open]");
+    document.visibilityState!=="hidden"&&!document.body.classList.contains("control-loading")&&(dialogs.length===0||onlyOwnedCatalogue);
 }
 function assistantReadySnapshot(snapshot:AssistantProviderSnapshot|undefined){
   return snapshot?.status==="ready"&&snapshot.route!==null&&typeof snapshot.token==="string"&&!!snapshot.token;
@@ -1822,8 +1827,18 @@ async function openAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"],anc
   const note=document.createElement("p");note.className="assistant-workspace-catalogue-note";note.setAttribute("role","status");note.textContent=localizeUiText("Reading provider catalogue…");
   const body=document.createElement("div");body.className="assistant-workspace-catalogue-list";dialog.append(header,note,body);document.body.append(dialog);
   close.addEventListener("click",event=>{if(event.isTrusted)dialog.close();});
-  dialog.addEventListener("close",()=>{if(assistantWorkspaceDialog?.dialog===dialog)assistantWorkspaceDialog=null;dialog.replaceChildren();dialog.remove();if(anchor.isConnected)anchor.focus();});
-  try{dialog.showModal();assistantWorkspaceDialog={dialog,tabId:current.tabId,route:snapshot.route!};}catch{dialog.remove();return;}
+  dialog.addEventListener("close",()=>{
+    const owned=assistantWorkspaceDialog?.dialog===dialog;
+    if(owned)assistantWorkspaceDialog=null;
+    dialog.replaceChildren();dialog.remove();if(anchor.isConnected)anchor.focus();
+    if(owned&&assistantSelectedTab===current.tabId&&!assistantPresentationDisposed)invalidateAssistantPresentation(true);
+  });
+  try{
+    dialog.showModal();assistantWorkspaceDialog={dialog,tabId:current.tabId,route:snapshot.route!};
+    // A background poll must not retire the exact projection while its
+    // catalogue request holds the provider mutation lane.
+    ++assistantPresentationEpoch;clearTimeout(assistantPresentationTimer);
+  }catch{dialog.remove();return;}
   let receipt:AssistantWorkspaceReceipt|null=null;
   try{receipt=await bridge.assistantWorkspace!({tabId:current.tabId,route:snapshot.route!,token:snapshot.token!,kind});}catch{}
   if(!dialog.open||!dialog.isConnected)return;
@@ -3707,7 +3722,7 @@ function observeAssistantTabSelection(value:AssistantTabSnapshot){
 }
 function scheduleAssistantPresentation(delay:number){
   clearTimeout(assistantPresentationTimer);
-  if(!assistantPresentationActive||assistantPresentationDisposed||assistantNativeAction)return;
+  if(!assistantPresentationActive||assistantPresentationDisposed||assistantNativeAction||assistantWorkspaceDialog)return;
   assistantPresentationTimer=setTimeout(()=>void pollAssistantPresentation(),delay);
 }
 function deferInitialProviderPane(result:{tabId:string;snapshot:AssistantProviderSnapshot}){
@@ -3734,7 +3749,7 @@ function projectMenuReviewPositive(menu:AssistantSidebarRowState,result:{tabId:s
 }
 async function pollAssistantPresentation(){
   const bridge=window.equinoxShell;
-  if(!assistantPresentationActive||assistantPresentationDisposed||assistantNativeAction||!bridge?.assistantPresentation)return;
+  if(!assistantPresentationActive||assistantPresentationDisposed||assistantNativeAction||assistantWorkspaceDialog||!bridge?.assistantPresentation)return;
   if(assistantMenuState||sidebarMenuBlocksPresentationPoll()||assistantReconcileBusy||assistantTranscriptAction&&(assistantTranscriptAction.busy||!assistantTranscriptAction.needsMeta&&!!assistantTranscriptAction.token))return;
   if(assistantPresentationBusy){scheduleAssistantPresentation(150);return;}
   assistantPresentationBusy=true;
@@ -3745,7 +3760,7 @@ async function pollAssistantPresentation(){
     // full transcript projection on every provider DOM change.
     const result=await bridge.assistantPresentation(true,assistantProviderOpen);
     if(result&&assistantEphemeralTabs.has(result.tabId)&&result.snapshot.ephemeral!==true)return;
-    if(!assistantPresentationActive||assistantPresentationDisposed||assistantNativeAction||assistantMenuState||sidebarMenuBlocksPresentationPoll()||assistantTranscriptAction&&(assistantTranscriptAction.busy||!assistantTranscriptAction.needsMeta&&!!assistantTranscriptAction.token)||revision!==assistantPresentationEpoch)return;
+    if(!assistantPresentationActive||assistantPresentationDisposed||assistantNativeAction||assistantWorkspaceDialog||assistantMenuState||sidebarMenuBlocksPresentationPoll()||assistantTranscriptAction&&(assistantTranscriptAction.busy||!assistantTranscriptAction.needsMeta&&!!assistantTranscriptAction.token)||revision!==assistantPresentationEpoch)return;
     if(!result||!result.tabId||!result.snapshot){
       assistantPresentationSnapshot=null;assistantAwaitingRefresh=assistantDisplaySnapshot?"Reconnecting…":"";delay=700;return;
     }
