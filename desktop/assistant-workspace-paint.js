@@ -305,9 +305,14 @@ export function createWorkspacePaintProof(expiresAt, explicitClip = applyWorkspa
         return null;
     } return { ...entry.bounds }; };
     const shown = (e) => {
-        const bound = paintBounds(e), rect = e.getBoundingClientRect();
-        return !!bound && rect.width > 0 && rect.height > 0 &&
-            Math.min(bound.right, rect.right) > Math.max(bound.left, rect.left) && Math.min(bound.bottom, rect.bottom) > Math.max(bound.top, rect.top);
+        // Positive rectangle intersection with the viewport is already a
+        // necessary condition of the full proof. Cull offscreen rows before
+        // expensive ancestor/CSS traversal; visibility is never broadened.
+        const rect = e.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 || rect.left >= innerWidth || rect.top >= innerHeight)
+            return false;
+        const bound = paintBounds(e);
+        return !!bound && Math.min(bound.right, rect.right) > Math.max(bound.left, rect.left) && Math.min(bound.bottom, rect.bottom) > Math.max(bound.top, rect.top);
     };
     // Numeric failure categories only: 0 shown, 1 disconnected, 2 budget,
     // 3 hidden/inert, 4 display/visibility, 5 opacity, 6 explicit clip,

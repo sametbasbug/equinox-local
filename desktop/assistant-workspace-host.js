@@ -69,7 +69,11 @@ export async function readWorkspaceCatalogue(session, kind, owner) {
             clearTimeout(timer);
             timer = undefined;
         }
-        if (!loaded || !current())
+        // A subresource or same-document load cancellation can reject the
+        // navigation promise after the exact guarded main document committed
+        // and produced a frame. In that case read only through the independent
+        // route, ready-state and stable structural catalogue proof below.
+        if (!current() || !loaded && paints === 0)
             return refuse("workspace-load-unverified", "workspace-stage=workspace-load-unverified paints=" + paints);
         const result = await Promise.race([
             kind === "scheduled" ? readScheduledWorkspace(contents, current) : kind === "plugins" ? readPluginsWorkspace(contents, current) : kind === "space" ? readSpaceWorkspace(contents, current) : readImagesWorkspace(contents, current),

@@ -72,13 +72,13 @@ function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,
   return {catalogue:{kind:"space",title:"Space",items,partial:true}};
 }
 export async function readSpaceWorkspace(contents:WebContents,stillSelected:()=>boolean):Promise<AssistantWorkspaceReceipt>{
-  const deadline=Date.now()+6000;
+  const deadline=Date.now()+7000;
   const compatible=()=>!contents.isDestroyed()&&stillSelected()&&contents.getURL()==="https://chatgpt.com/space"&&Date.now()<deadline&&!contents.isLoadingMainFrame();
   let fingerprint="",stable=0,lastReason="workspace-space-unverified";
   while(Date.now()<deadline){
     if(contents.isDestroyed()||!stillSelected()||contents.getURL()!=="https://chatgpt.com/space")return{outcome:"refused",reason:"workspace-owner-changed"};
     if(!compatible()){await new Promise<void>(resolve=>setTimeout(resolve,120));continue;}
-    const expiresAt=Math.min(deadline,Date.now()+1300);let timer:ReturnType<typeof setTimeout>|undefined;
+    const expiresAt=Math.min(deadline,Date.now()+2200);let timer:ReturnType<typeof setTimeout>|undefined;
     try{
       const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1014,[{code:`(${spaceCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()},${applyWorkspaceExplicitClip.toString()})`}]),
         new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expiresAt-Date.now()));})]) as {catalogue?:AssistantWorkspaceCatalogue;reason?:string}|null;

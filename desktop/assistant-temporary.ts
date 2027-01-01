@@ -20,8 +20,16 @@ export function temporaryHomePrivacyEvidence(scope:Element,visible:(n:Element)=>
   // links or inline presentation. Only exact positive privacy statements
   // in the visible blank-surface copy count; never infer from a heading.
   const canonical=(text:string)=>normalize(text).replace(/[’‘]/gu,"'").toLocaleLowerCase("en");
+  // Actual current blank private surface (observed, not an inferred
+  // translation): the history disclaimer uses "it" and no terminal mark,
+  // and the retention sentence begins "For safety,". It may be one
+  // visible owner or two adjacent owners. Admit only that exact wording.
+  const actualNotice="this chat can reference memory, plugins, and custom instructions, but it won't appear in your history";
+  const actualRetention="for safety, we may keep a copy of this chat for up to 30 days.";
+  const actualPair=(value:string)=>value===actualNotice+" "+actualRetention||value===actualNotice+". "+actualRetention;
   const notice=(text:string)=>{
     const value=canonical(text);
+    if(value===actualNotice||value===actualNotice+"."||actualPair(value))return true;
     // Conditional or contradictory disclosure is never positive evidence.
     if(/\b(?:unless|until|except|after|may appear|will appear|can appear|not private)\b/u.test(value)||/(?:hariç|dışında|sonrasında|görünebilir|görünecek|gizli değil)/u.test(value))return false;
     return /(?:^|[.!?]\s+|,?\s+but\s+)(?:this (?:temporary )?chat|temporary chats?)?\s*(?:won't|will not|does not|do not|don't|doesn't)\s+(?:appear|show up)\s+in\s+(?:your\s+|the\s+)?(?:chat\s+|conversation\s+)?history(?:[.,;!?]|\s+(?:and|or|nor)\b|$)/u.test(value)||
@@ -29,6 +37,7 @@ export function temporaryHomePrivacyEvidence(scope:Element,visible:(n:Element)=>
   };
   const retention=(text:string)=>{
     const value=canonical(text);
+    if(value===actualRetention||actualPair(value))return true;
     return /(?:^|[.!?]\s+)for safety purposes,?\s+(?:we may|we might)\s+(?:keep|retain)\s+a copy of this chat\s+for up to 30 days(?:[.!?]|$)/u.test(value)||
       /(?:^|[.!?]\s+)güvenlik (?:nedeniyle|amacıyla|amaçlı olarak),?\s+bu sohbetin bir kopyasını\s+30 güne kadar\s+saklayabiliriz(?:[.!?]|$)/u.test(value);
   };
@@ -42,7 +51,24 @@ export function temporaryHomePrivacyEvidence(scope:Element,visible:(n:Element)=>
       if(!(n instanceof HTMLElement)||!visible(n)||n.closest('header,form,[data-message-author-role],[data-turn-transcript]')||
         n.querySelector('button,input,textarea,select,[role="button"],[contenteditable],iframe,script,style,template'))return false;
       const text=normalize(n.innerText);
-      return text.length<=500&&text===normalize(n.textContent??"")&&match(text);
+      if(text.length>500||!match(text))return false;
+      if(text===normalize(n.textContent??""))return true;
+      // The observed provider may split the two public sentences into
+      // block elements: innerText inserts their visible line break while
+      // textContent concatenates the nodes. Reprove only the exact observed
+      // copy with actual visible text ranges rather than reading hidden text.
+      const value=canonical(text);
+      if(value!==actualNotice&&value!==actualNotice+"."&&value!==actualRetention&&!actualPair(value))return false;
+      const walker=document.createTreeWalker(n,NodeFilter.SHOW_TEXT),parts:string[]=[];let scanned=0;
+      for(let child=walker.nextNode();child;child=walker.nextNode()){
+        if(++scanned>64)return false;
+        const parent=child.parentElement,content=child.textContent??"";
+        if(!content.trim()||!parent||!visible(parent))continue;
+        const range=document.createRange();range.selectNodeContents(child);
+        if(!Array.from(range.getClientRects()).some(r=>r.width>0&&r.height>0&&r.right>0&&r.bottom>0&&r.left<innerWidth&&r.top<innerHeight))return false;
+        parts.push(content);
+      }
+      return normalize(parts.join(""))===text||normalize(parts.join(" "))===text;
     });
     return matches.filter(n=>!matches.some(m=>m!==n&&n.contains(m))).length===1;
   };
