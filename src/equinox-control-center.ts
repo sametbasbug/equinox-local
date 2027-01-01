@@ -1805,7 +1805,7 @@ function reconcileAssistantHistory(result:{tabId:string;snapshot:AssistantProvid
 let assistantWorkspaceDialog:{dialog:HTMLDialogElement;tabId:string;route:string}|null=null;
 type AssistantWorkspaceRequest={tabId:string;route:string;token:string;kind:"scheduled"|"plugins"|"space"|"images"};
 type AssistantWorkspaceCatalogue={kind:AssistantWorkspaceRequest["kind"];title:string;items:Array<{title:string;detail?:string;status?:string;group?:string}>;partial:boolean};
-type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;catalogue?:AssistantWorkspaceCatalogue};
+type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;diagnostic?:string;catalogue?:AssistantWorkspaceCatalogue};
 function verifiedWorkspaceCatalogue(value:AssistantWorkspaceCatalogue|undefined,kind:AssistantWorkspaceRequest["kind"]){
   const text=(v:unknown,max:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=max&&!/[\u0000-\u001f\u007f]/u.test(v);
   return value&&value.kind===kind&&text(value.title,100)&&typeof value.partial==="boolean"&&Array.isArray(value.items)&&value.items.length<=(kind==="plugins"||kind==="images"?160:100)&&value.items.every(item=>item&&text(item.title,200)&&(item.detail===undefined||text(item.detail,500))&&(item.status===undefined||text(item.status,100))&&(item.group===undefined||text(item.group,100))&&(kind!=="images"||Object.keys(item).length===1))&&(kind!=="images"||value.partial===true&&["Your images","Görsellerin"].includes(value.title))?value:null;
@@ -1845,7 +1845,16 @@ async function openAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"],anc
   const latest=assistantPresentationSnapshot;
   if(latest?.tabId!==current.tabId||latest.snapshot.route!==snapshot.route){dialog.close();return;}
   const catalogue=receipt?.outcome==="confirmed"?verifiedWorkspaceCatalogue(receipt.catalogue,kind):null;
-  if(!catalogue){note.textContent=localizeUiText("The provider catalogue could not be verified. No changes were made.");return;}
+  if(!catalogue){
+    note.textContent=localizeUiText("The provider catalogue could not be verified. No changes were made.");
+    const stage=receipt?.diagnostic;
+    if(typeof stage==="string"&&/^workspace-stage=(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64} paints=\d{1,3}(?: viewport=\d{1,4}\/\d{1,4} main=\d{1,3}\/\d{1,3} headings=\d{1,3} rows=\d{1,3} tiles=\d{1,3})?$/u.test(stage)){
+      const detail=document.createElement("p");detail.className="assistant-workspace-catalogue-note";detail.textContent=stage;body.append(detail);
+    }else if(typeof receipt?.reason==="string"&&/^(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64}$/u.test(receipt.reason)){
+      const detail=document.createElement("p");detail.className="assistant-workspace-catalogue-note";detail.textContent="workspace-stage="+receipt.reason;body.append(detail);
+    }
+    return;
+  }
   title.textContent=kind==="plugins"?localizeUiText(catalogue.title):catalogue.title;note.textContent=localizeUiText(kind==="space"?"Recommended Space items only. Documents cannot be opened or modified here.":kind==="images"?"Verified image titles only. Thumbnails, generation, viewing and downloads are unavailable here.":catalogue.partial?"Only verified visible entries are shown. Changes are unavailable in Assistant.":"Read-only provider catalogue. Changes are unavailable in Assistant.");
   const search=document.createElement("input");search.type="search";search.placeholder=localizeUiText("Filter displayed entries");search.setAttribute("aria-label",search.placeholder);search.className="assistant-workspace-catalogue-search";dialog.insertBefore(search,body);
   function renderCatalogue(){

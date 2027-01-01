@@ -2350,6 +2350,19 @@ async function openAssistantWorkspace(kind, anchor) {
     const catalogue = receipt?.outcome === "confirmed" ? verifiedWorkspaceCatalogue(receipt.catalogue, kind) : null;
     if (!catalogue) {
         note.textContent = localizeUiText("The provider catalogue could not be verified. No changes were made.");
+        const stage = receipt?.diagnostic;
+        if (typeof stage === "string" && /^workspace-stage=(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64} paints=\d{1,3}(?: viewport=\d{1,4}\/\d{1,4} main=\d{1,3}\/\d{1,3} headings=\d{1,3} rows=\d{1,3} tiles=\d{1,3})?$/u.test(stage)) {
+            const detail = document.createElement("p");
+            detail.className = "assistant-workspace-catalogue-note";
+            detail.textContent = stage;
+            body.append(detail);
+        }
+        else if (typeof receipt?.reason === "string" && /^(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64}$/u.test(receipt.reason)) {
+            const detail = document.createElement("p");
+            detail.className = "assistant-workspace-catalogue-note";
+            detail.textContent = "workspace-stage=" + receipt.reason;
+            body.append(detail);
+        }
         return;
     }
     title.textContent = kind === "plugins" ? localizeUiText(catalogue.title) : catalogue.title;

@@ -36,10 +36,8 @@ import {createAssistantProjectSources,type AssistantProjectSourceReceipt} from "
 import {createAssistantProjectSourceUpload} from "./assistant-project-source-upload.js";
 import { createAssistantAccountSettings, type InstructionFieldId, type InstructionValues, type InstructionEditorField, type KeyboardChord, type AssistantAccountShortcutReceipt, type AssistantAccountPluginToolReceipt } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions,parseAssistantTranscriptRequest,type AssistantTranscriptTarget,type AssistantTranscriptReceipt } from "./assistant-transcript-actions.js";
-import {readImagesWorkspace,imagesWorkspaceUrl} from "./assistant-images-workspace.js";
-import {readSpaceWorkspace} from "./assistant-space-workspace.js";
-import {readPluginsWorkspace} from "./assistant-plugins-workspace.js";
-import {readScheduledWorkspace,type AssistantWorkspaceReceipt} from "./assistant-scheduled-workspace.js";
+import {readWorkspaceCatalogue} from "./assistant-workspace-host.js";
+import type {AssistantWorkspaceReceipt} from "./assistant-scheduled-workspace.js";
 import { installContextMenu } from "./context-menu.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
@@ -1665,23 +1663,10 @@ ipcMain.handle("equinox-shell:assistant-workspace",async(event,value:unknown):Pr
     !view.assistantProvider.hasNativeMenu()&&!view.assistantProvider.hasProjectMenu()&&!view.assistantProvider.hasProjectCreate()&&!accountSettingsView&&assistantBounds===null&&!view.isProviderPresented()&&
     typeof route==="string"&&restorableAssistantUrl(route)===route&&restorableAssistantUrl(view.contents.getURL())===route);
   if((kind!=="scheduled"&&kind!=="plugins"&&kind!=="space"&&kind!=="images")||!id||!tab||!view||!prior||prior.token!==token||prior.route!==route||prior.working||!prior.workspaceIds?.includes(kind)||!compatible()||assistantHumanActionId!==null)return refuse("workspace-stale");
-  const target=kind==="scheduled"?"https://chatgpt.com/scheduled":kind==="plugins"?"https://chatgpt.com/plugins":kind==="space"?"https://chatgpt.com/space":imagesWorkspaceUrl;
   assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!compatible()||tab.readyEvidence!==prior)return refuse("workspace-stale");
-    const hidden=new WebContentsView({webPreferences:{session:view.contents.session,sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true}});
-    hidden.setBounds({x:0,y:0,width:1080,height:760});hidden.setVisible(false);
-    const contents=hidden.webContents;contents.setWindowOpenHandler(()=>({action:"deny"}));
-    const guard=(event:{url:string;preventDefault:()=>void})=>{if(event.url!==target)event.preventDefault();};
-    contents.on("will-navigate",guard);contents.on("will-redirect",guard);
-    const current=()=>compatible()&&!contents.isDestroyed()&&contents.getURL()===target;
-    let timeout:ReturnType<typeof setTimeout>|undefined;
-    try{
-      const loaded=await Promise.race([contents.loadURL(target).then(()=>true).catch(()=>false),new Promise<false>(resolve=>{timeout=setTimeout(()=>resolve(false),12000);})]);
-      if(!loaded||!current())return refuse("workspace-load-unverified");
-      const result=await Promise.race([kind==="scheduled"?readScheduledWorkspace(contents,current):kind==="plugins"?readPluginsWorkspace(contents,current):kind==="space"?readSpaceWorkspace(contents,current):readImagesWorkspace(contents,current),new Promise<AssistantWorkspaceReceipt>(resolve=>{if(timeout)clearTimeout(timeout);timeout=setTimeout(()=>resolve(refuse("workspace-catalogue-timeout")),8000);})]);
-      return current()?result:refuse("workspace-owner-changed");
-    }finally{if(timeout)clearTimeout(timeout);if(!contents.isDestroyed())contents.close();}
+    return readWorkspaceCatalogue(view.contents.session,kind,compatible);
   },refuse("workspace-busy"));}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });
 // Only the trusted local Assistant can open or act on an app-owned menu.

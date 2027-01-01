@@ -3,7 +3,7 @@ import {createWorkspacePaintProof} from "./assistant-workspace-paint.js";
 
 export type AssistantWorkspaceKind="scheduled"|"plugins"|"space"|"images";
 export type AssistantWorkspaceCatalogue={kind:AssistantWorkspaceKind;title:string;items:Array<{title:string;detail?:string;status?:string;group?:string}>;partial:boolean};
-export type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;catalogue?:AssistantWorkspaceCatalogue};
+export type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;diagnostic?:string;catalogue?:AssistantWorkspaceCatalogue};
 
 // A read-only, bounded projection from the genuine Scheduled table. No
 // provider click, form, task detail prompt, internal state, or arbitrary JS.
