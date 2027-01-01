@@ -1037,7 +1037,7 @@ function providerOperation(input) {
     const ownedCompactText = (root, limit = 200, opacityAnimationOwner) => {
         const clean = (value) => { const text = value.replace(/\s+/gu, " ").trim(); return text && text.length <= limit && !/[\u0000-\u001f\u007f]/u.test(text) ? text : ""; };
         const inner = textOf(root);
-        if (inner.trim())
+        if (inner.trim() && !opacityAnimationOwner)
             return clean(inner);
         let visited = 0, invalid = false;
         const fragments = [];
@@ -2920,16 +2920,27 @@ function providerOperation(input) {
             return result("dispatched");
         }
         const items = boundedShown(menu, '[role="menuitem"]', 32);
-        if (!items)
+        if (!items || all(document, '[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"],[role="listbox"][data-state="open"]').some(n => n !== menu))
             return result("refused", undefined, "sidebar-project-menu-items");
-        // Only an exact reciprocal open Radix menu may carry a frozen entry
-        // opacity animation, and only on the menu itself. Positive visible
-        // geometry, non-inert ancestry, an actual CSS animation whose own
-        // keyframes transition opacity from 0 to a positive value, and no
-        // other hidden/transparent ancestor are required on every read/action.
+        // The detached native provider can preserve opacity 0 indefinitely
+        // on a genuine open menu: no compositor frame or CSSAnimation exists.
+        // Only an explicitly admitted native menu with reciprocal trigger IDs,
+        // exact open Radix root and its direct popper wrapper may ignore that
+        // single root opacity. Geometry, all other visibility/opacity guards,
+        // actual collection item identity and exact catalogue labels remain
+        // required. This is not a general allowance for hidden controls.
         const menuEntryOpacity = () => {
             if (getComputedStyle(menu).opacity !== "0" || !visible(menu))
                 return null;
+            const foreignOpen = all(document, '[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"],[role="listbox"][data-state="open"]').some(n => n !== menu);
+            if (foreignOpen)
+                return null;
+            const wrapper = menu.parentElement;
+            if (request.menuOnly && wrapper instanceof HTMLElement && wrapper.hasAttribute("data-radix-popper-content-wrapper") &&
+                wrapper.querySelectorAll('[role="menu"][data-radix-menu-content]').length === 1 && wrapper.querySelector('[role="menu"][data-radix-menu-content]') === menu &&
+                !wrapper.hasAttribute("role") && !wrapper.hasAttribute("tabindex") && visible(wrapper) && !menu.closest('a,area,form,[role="link"]') &&
+                menu.querySelectorAll('[role="menuitem"]').length === 6 && items.length === 6 && items.every(n => n.hasAttribute("data-radix-collection-item") && n.closest('[role="menu"]') === menu))
+                return menu;
             const entry = menu.getAnimations().filter(animation => {
                 if (!(animation instanceof CSSAnimation) || !(animation.effect instanceof KeyframeEffect) || animation.effect.target !== menu ||
                     !["running", "paused"].includes(animation.playState) && !animation.pending)
@@ -2943,7 +2954,7 @@ function providerOperation(input) {
         const menuControlShown = (node) => {
             if (controlShown(node))
                 return true;
-            if (!animationOwner || !visible(node) || node.closest('[role="menu"]') !== menu)
+            if (!animationOwner || !visible(node) || node.closest('[role="menu"]') !== menu || !node.matches('[role="menuitem"][data-radix-collection-item]') || getComputedStyle(node).pointerEvents === "none")
                 return false;
             const bounds = node.getBoundingClientRect();
             if (bounds.width < 2 || bounds.height < 2)
@@ -2977,7 +2988,7 @@ function providerOperation(input) {
             if (labelledBy !== null) {
                 if (!references.length || new Set(references).size !== references.length)
                     return false;
-                const values = references.map(id => { const found = document.querySelectorAll('#' + CSS.escape(id)); return found.length === 1 && visible(found[0]) ? ownedCompactText(found[0], 100) : ""; });
+                const values = references.map(id => { const found = document.querySelectorAll('#' + CSS.escape(id)); return found.length === 1 && node.contains(found[0]) && visible(found[0]) ? ownedCompactText(found[0], 100, animationOwner ?? undefined) : ""; });
                 if (values.some(value => !value) || values.join(" ") !== text)
                     return false;
             }
