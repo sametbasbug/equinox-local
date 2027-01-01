@@ -63,17 +63,21 @@ function pagePluginsWorkspace(query: string, expiresAt: number): PageResult {
   // the element outside the visible scroll surface.
   type Bounds = { left: number; top: number; right: number; bottom: number };
   const clips = (value: string) => /^(?:hidden|clip|auto|scroll|overlay)$/u.test(value);
+  const noClipBox=(node:Element,style:CSSStyleDeclaration)=>style.display==="contents"||style.display==="inline"&&/^(?:SPAN|B|I|EM|STRONG|SMALL|LABEL)$/u.test(node.tagName);
   const paintContains = (style: CSSStyleDeclaration) => /(?:^|\s)(?:paint|strict|content)(?:\s|$)/u.test(style.contain) || style.contentVisibility === "auto";
-  const clippedBounds = (node: Element): Bounds | null => {
-    if (!node.isConnected || node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]')) return null;
+  const clippedBounds = (node: Element, failed?: (code:number)=>void): Bounds | null => {
+    const no=(code:number)=>{failed?.(code);return null;};
+    if (!node.isConnected) return no(1);
+    if(node.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]'))return no(3);
     let bounds: Bounds = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
     for (let ancestor: Element | null = node, depth = 0; ancestor; ancestor = ancestor.parentElement, depth++) {
-      if (depth >= 80 || Date.now() >= expiresAt) return null;
+      if (depth >= 80 || Date.now() >= expiresAt) return no(2);
       const style = getComputedStyle(ancestor);
-      if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) <= 0 ||
-        style.contentVisibility === "hidden" || style.clipPath && style.clipPath !== "none" || style.clip && style.clip !== "auto" ||
-        /opacity\(\s*0(?:\.0+)?%?\s*\)/iu.test(style.filter) || style.maskImage && style.maskImage !== "none") return null;
-      if (ancestor !== node && (paintContains(style) || clips(style.overflowX) || clips(style.overflowY))) {
+      if (style.display === "none" || style.visibility !== "visible" || style.contentVisibility === "hidden") return no(4);
+      if(Number(style.opacity)<=0)return no(5);
+      if(style.clipPath&&style.clipPath!=="none"||style.clip&&style.clip!=="auto")return no(6);
+      if(/opacity\(\s*0(?:\.0+)?%?\s*\)/iu.test(style.filter)||style.maskImage&&style.maskImage!=="none")return no(7);
+      if (ancestor !== node && !noClipBox(ancestor,style) && (paintContains(style) || clips(style.overflowX) || clips(style.overflowY))) {
         const paint = paintContains(style), r = ancestor.getBoundingClientRect();
         if (paint || clips(style.overflowX)) {
           bounds.left = Math.max(bounds.left, r.left + ancestor.clientLeft);
@@ -84,7 +88,7 @@ function pagePluginsWorkspace(query: string, expiresAt: number): PageResult {
           bounds.bottom = Math.min(bounds.bottom, r.top + ancestor.clientTop + ancestor.clientHeight);
         }
       }
-      if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return null;
+      if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return no(8);
     }
     return bounds;
   };
@@ -92,10 +96,6 @@ function pagePluginsWorkspace(query: string, expiresAt: number): PageResult {
     const bounds = clippedBounds(node), rect = node.getBoundingClientRect();
     return Boolean(bounds && rect.width > 0 && rect.height > 0 && Math.min(bounds.right, rect.right) > Math.max(bounds.left, rect.left) &&
       Math.min(bounds.bottom, rect.bottom) > Math.max(bounds.top, rect.top));
-  };
-  const shown = (scope: ParentNode, selector: string) => {
-    const nodes = scope.querySelectorAll(selector);
-    return nodes.length <= 5000 ? Array.from(nodes).filter(visible) : [];
   };
   // A positive exact text range, not mere innerText/textContent equality,
   // proves the requested characters are actually within the visible
@@ -120,11 +120,11 @@ function pagePluginsWorkspace(query: string, expiresAt: number): PageResult {
       // The node's own overflow can clip the text even when its box is
       // visible (the provider's truncate/ellipsis title is a common case).
       const own = parent.getBoundingClientRect();
-      if (paintContains(style) || clips(style.overflowX)) {
+      if (!noClipBox(parent,style)&&(paintContains(style) || clips(style.overflowX))) {
         bounds.left = Math.max(bounds.left, own.left + parent.clientLeft);
         bounds.right = Math.min(bounds.right, own.left + parent.clientLeft + parent.clientWidth);
       }
-      if (paintContains(style) || clips(style.overflowY)) {
+      if (!noClipBox(parent,style)&&(paintContains(style) || clips(style.overflowY))) {
         bounds.top = Math.max(bounds.top, own.top + parent.clientTop);
         bounds.bottom = Math.min(bounds.bottom, own.top + parent.clientTop + parent.clientHeight);
       }
@@ -152,9 +152,17 @@ function pagePluginsWorkspace(query: string, expiresAt: number): PageResult {
   const popupNodes = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]');
   if (popupNodes.length > 80 || Array.from(popupNodes).some(popupActive)) return refuse("plugins-workspace-popup");
   const outsideNav = (node: Element) => !node.closest('nav,aside,[role="navigation"],[role="complementary"]');
-  const headings = shown(document, "main h1,main [role=heading][aria-level='1'],[role=main] h1").filter(outsideNav);
+  const rawHeadings=Array.from(document.querySelectorAll("main h1,main [role=heading][aria-level='1'],[role=main] h1")).filter(outsideNav);
+  if(rawHeadings.length>32)return refuse("plugins-workspace-heading-budget");
+  const headings=rawHeadings.filter(visible);
   const ownerHeads = headings.filter(node => ["Plugins", "Eklentiler"].includes(display(node, 80)));
-  if (ownerHeads.length !== 1 || headings.length !== 1) return wait("plugins-workspace-heading");
+  if (ownerHeads.length !== 1 || headings.length !== 1) {
+    const first=rawHeadings.length===1?rawHeadings[0]:undefined;let paintCode=0;
+    if(first){const b=clippedBounds(first,code=>{paintCode=code;});if(b&&!visible(first))paintCode=9;}
+    const raw=first&&["Plugins","Eklentiler"].includes(clean(first.textContent??"",80));
+    const inner=first instanceof HTMLElement&&["Plugins","Eklentiler"].includes(clean(first.innerText,80));
+    return wait("plugins-workspace-heading-"+[rawHeadings.length,headings.length,raw?1:0,inner?1:0,ownerHeads.length,paintCode].join("-"));
+  }
   const owner = ownerHeads[0]!.closest("main,[role=main]");
   if (!(owner instanceof HTMLElement) || !visible(owner)) return refuse("plugins-workspace-owner");
   const searchFields = owner.querySelectorAll("#plugins-store-page-search");

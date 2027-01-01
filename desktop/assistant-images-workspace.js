@@ -11,19 +11,29 @@ function pageImagesWorkspace(open, expiresAt) {
     if (document.readyState === "loading")
         return wait("images-workspace-loading");
     const clip = (v) => /^(?:hidden|clip|auto|scroll|overlay)$/u.test(v);
-    const bounds = (e) => {
-        if (!e.isConnected || e.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]'))
-            return null;
+    const bounds = (e, failed) => {
+        const no = (code) => { failed?.(code); return null; };
+        if (!e.isConnected)
+            return no(1);
+        if (e.closest('[hidden],[inert],[aria-hidden="true"],[data-state="closed"]'))
+            return no(3);
         let left = 0, top = 0, right = innerWidth, bottom = innerHeight, depth = 0, alpha = 1;
         for (let n = e; n; n = n.parentElement) {
             if (++depth > 80 || Date.now() >= expiresAt)
-                return null;
+                return no(2);
             const s = getComputedStyle(n), opacity = Number(s.opacity);
             alpha *= opacity;
-            if (s.display === "none" || s.visibility !== "visible" || !Number.isFinite(opacity) || alpha < 0.05 || s.contentVisibility === "hidden" || s.clipPath !== "none" || s.clip !== "auto" || s.filter !== "none" || s.maskImage && s.maskImage !== "none")
-                return null;
+            if (s.display === "none" || s.visibility !== "visible" || s.contentVisibility === "hidden")
+                return no(4);
+            if (!Number.isFinite(opacity) || alpha < 0.05)
+                return no(5);
+            if (s.clipPath !== "none" || s.clip !== "auto")
+                return no(6);
+            if (s.filter !== "none" || s.maskImage && s.maskImage !== "none")
+                return no(7);
+            const noClipBox = s.display === "contents" || s.display === "inline" && /^(?:SPAN|B|I|EM|STRONG|SMALL|LABEL)$/u.test(n.tagName);
             const paint = /(?:^|\s)(?:paint|strict|content)(?:\s|$)/u.test(s.contain) || s.contentVisibility === "auto";
-            if (n instanceof HTMLElement && (n !== e || paint || clip(s.overflowX) || clip(s.overflowY))) {
+            if (n instanceof HTMLElement && !noClipBox && (n !== e || paint || clip(s.overflowX) || clip(s.overflowY))) {
                 const r = n.getBoundingClientRect(), x = r.left + n.clientLeft, y = r.top + n.clientTop;
                 if (paint || clip(s.overflowX)) {
                     left = Math.max(left, x);
@@ -35,7 +45,7 @@ function pageImagesWorkspace(open, expiresAt) {
                 }
             }
             if (right <= left || bottom <= top)
-                return null;
+                return no(8);
         }
         return { left, top, right, bottom };
     };
@@ -72,13 +82,25 @@ function pageImagesWorkspace(open, expiresAt) {
     const activePopup = () => { const popups = document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]'); return popups.length > 80 || [...popups].some(n => n.matches('dialog[open]') || shown(n) || n.matches('[aria-modal="true"],[data-state="open"],[role="dialog"],[role="alertdialog"]') && !n.closest('[hidden],[inert],[data-state="closed"]') && n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().height > 0 && getComputedStyle(n).display !== "none" && getComputedStyle(n).visibility === "visible"); };
     if (activePopup())
         return refuse("images-workspace-popup");
-    const mains = [...document.querySelectorAll('main[data-app-shell-main-surface]')].filter(shown);
-    if (mains.length !== 1)
-        return wait("images-workspace-owner");
+    const rawMains = [...document.querySelectorAll('main[data-app-shell-main-surface]')];
+    if (rawMains.length > 8)
+        return refuse("images-workspace-owner-budget");
+    const mains = rawMains.filter(shown);
+    if (mains.length !== 1) {
+        let code = 0;
+        if (rawMains.length === 1) {
+            const b = bounds(rawMains[0], v => { code = v; });
+            if (b)
+                code = 9;
+        }
+        return wait("images-workspace-owner-" + [rawMains.length, mains.length, code].join("-"));
+    }
     const main = mains[0];
     const headings = [...main.querySelectorAll('h1')].filter(shown), title = headings.length === 1 ? painted(headings[0], 100) : "", tr = title === "Görselleştirme";
-    if (!tr && title !== "Images")
-        return wait("images-workspace-heading");
+    if (!tr && title !== "Images") {
+        const first = headings.length === 1 ? headings[0] : undefined;
+        return wait("images-workspace-heading-" + [Math.min(9, headings.length), first && ["Görselleştirme", "Images"].includes(clean(first.textContent, 100)) ? 1 : 0, first instanceof HTMLElement && ["Görselleştirme", "Images"].includes(clean(first.innerText, 100)) ? 1 : 0].join("-"));
+    }
     const groups = [...main.querySelectorAll('[role="tablist"]')].filter(shown);
     if (groups.length !== 1 || groups[0].getAttribute("aria-label") !== (tr ? "Görsel prompt kategorileri" : "Image prompt categories"))
         return wait("images-workspace-tabs");
