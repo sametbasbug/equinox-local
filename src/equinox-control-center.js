@@ -2427,6 +2427,25 @@ async function openNativeTemporary() {
         renderAssistantPresentation();
     }
 }
+async function switchAssistantConversationMode(mode) {
+    const current = assistantPresentationSnapshot, proof = current?.snapshot.conversationMode, bridge = window.equinoxShell;
+    if (!bridge?.assistantModeSwitch || !current || current.tabId !== assistantSelectedTab || !proof?.token || proof.mode === mode || !assistantPresentationEligible() || assistantNativeAction || assistantMenuState || assistantProviderOpen || assistantSidebarRowMenu || currentAssistantDraft().trim() || hasAssistantTabDraft(current.tabId))
+        return;
+    const action = { tabId: current.tabId, key: null, kind: "mode-switch" };
+    assistantNativeAction = action;
+    try {
+        const pending = bridge.assistantModeSwitch({ tabId: current.tabId, token: proof.token, mode });
+        renderAssistantPresentation();
+        await pending;
+    }
+    catch { /* The old admission is never replayed. */ }
+    finally {
+        if (assistantNativeAction === action)
+            assistantNativeAction = null;
+        invalidateAssistantPresentation(false);
+        renderAssistantPresentation();
+    }
+}
 function renderAssistantSidebar(snapshot) {
     const host = $("assistant-native-conversations"), search = ($("assistant-native-search").value || "").trim().toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US");
     const current = assistantSelectedTab && assistantEphemeralTabs.has(assistantSelectedTab) ? undefined : assistantPresentationSnapshot?.tabId === assistantSelectedTab ? assistantPresentationSnapshot?.snapshot : undefined;
@@ -2444,7 +2463,9 @@ function renderAssistantSidebar(snapshot) {
     const visibleChat = (item) => !search || item.title.toLocaleLowerCase(state.language === "tr" ? "tr-TR" : "en-US").includes(search);
     function place(node, key) { if (host.children[position] !== node)
         host.insertBefore(node, host.children[position] ?? null); wanted.add(key); ++position; }
-    const workspace = verifiedAssistantWorkspace(snapshot?.sidebar?.workspace);
+    const verifiedWorkspace = verifiedAssistantWorkspace(snapshot?.sidebar?.workspace);
+    const modeProof = current?.conversationMode;
+    const workspace = modeProof ? [...verifiedWorkspace.filter(item => item.kind !== "mode"), { id: "mode-chat", label: "Chat", kind: "mode", enabled: false, selected: modeProof.mode === "chat" }, { id: "mode-work", label: "Work", kind: "mode", enabled: false, selected: modeProof.mode === "work" }] : verifiedWorkspace;
     const projectCreate = workspace.find(item => item.id === "new-project");
     const projectSection = groups.some(group => group.kind === "projects" && group.id === "projects");
     function workspaceHeading(key, label) {
@@ -2536,9 +2557,12 @@ function renderAssistantSidebar(snapshot) {
                     mode.append(control);
                 }
                 control.lastElementChild.textContent = localizeUiText(item.label);
-                control.disabled = true;
+                const modeReady = !!modeProof?.token && !!window.equinoxShell?.assistantModeSwitch && !assistantNativeAction && !assistantMenuState && !assistantSidebarRowMenu && !assistantProviderOpen && assistantPresentationEligible() && !currentAssistantDraft().trim() && !hasAssistantTabDraft(assistantSelectedTab ?? "");
+                control.disabled = item.selected === true || !modeReady;
                 control.setAttribute("aria-pressed", String(item.selected === true));
-                control.title = localizeUiText(item.label) + " · " + localizeUiText(item.selected ? "Current provider mode" : "Unavailable in Assistant");
+                control.onclick = event => { if (event.isTrusted && !control.disabled)
+                    void switchAssistantConversationMode(item.id === "mode-chat" ? "chat" : "work"); };
+                control.title = localizeUiText(item.label) + " · " + localizeUiText(item.selected ? "Current provider mode" : modeReady ? "Switch synchronized provider mode" : "Unavailable in Assistant");
                 control.setAttribute("aria-label", control.title);
             }
             place(mode, key);
@@ -4021,23 +4045,24 @@ function renderAssistantPresentation() {
     const value = assistantPresentationSnapshot, snapshot = privateTab && value?.snapshot.ephemeral !== true ? undefined : value?.snapshot;
     if (assistantWorkspaceDialog && (privateTab || assistantWorkspaceDialog.tabId !== assistantSelectedTab || snapshot?.reason === "sign-in" || snapshot?.route && snapshot.route !== assistantWorkspaceDialog.route))
         assistantWorkspaceDialog.dialog.close();
-    const display = privateTab || snapshot?.ephemeral ? undefined : assistantDisplaySnapshot?.tabId === assistantSelectedTab ? assistantDisplaySnapshot.snapshot : assistantDisplayableSnapshot(snapshot) ? snapshot : undefined;
+    const display = privateTab || snapshot?.ephemeral || snapshot?.modeRestricted ? undefined : assistantDisplaySnapshot?.tabId === assistantSelectedTab ? assistantDisplaySnapshot.snapshot : assistantDisplayableSnapshot(snapshot) ? snapshot : undefined;
     const uncertain = assistantSelectedTab ? assistantUncertain.get(assistantSelectedTab) : undefined;
     const ready = assistantReadySnapshot(snapshot), attachmentLocked = attachmentBlocksTab(assistantSelectedTab);
     const ephemeral = privateTab || snapshot?.ephemeral === true;
-    $("assistant-native-form").hidden = ephemeral;
+    const workMode = snapshot?.modeRestricted === true;
+    $("assistant-native-form").hidden = ephemeral || workMode;
     renderTemporaryComposer(ephemeral, snapshot);
     // Keep the app-owned sidebar and tab strip even during a special,
     // explicitly identified provider security or draft interaction.
     const nativeMain = $("assistant-native-layout").querySelector(".assistant-native-main");
     nativeMain.hidden = assistantProviderOpen;
     $("assistant-provider-panel").hidden = !assistantProviderOpen;
-    $("assistant-native-title").textContent = ephemeral ? localizeUiText("Temporary chat") : display?.title || snapshot?.title || localizeUiText("New chat");
-    const progress = assistantNativeAction ? (assistantNativeAction.kind === "temporary-open" ? "Opening temporary chat…" : (assistantNativeAction.kind === "send" || assistantNativeAction.kind === "temporary-send") ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : assistantNativeAction.kind === "history-more" ? "Loading more conversations…" : "Opening conversation…") :
+    $("assistant-native-title").textContent = ephemeral ? localizeUiText("Temporary chat") : workMode ? localizeUiText("Work mode") : display?.title || snapshot?.title || localizeUiText("New chat");
+    const progress = assistantNativeAction ? (assistantNativeAction.kind === "mode-switch" ? "Switching provider mode…" : assistantNativeAction.kind === "temporary-open" ? "Opening temporary chat…" : (assistantNativeAction.kind === "send" || assistantNativeAction.kind === "temporary-send") ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : assistantNativeAction.kind === "history-more" ? "Loading more conversations…" : "Opening conversation…") :
         snapshot?.working ? "Agent is responding…" : assistantAwaitingRefresh;
     const unsupported = snapshot?.status === "provider" && !assistantProviderOpen;
     const signedOut = snapshot?.reason === "sign-in";
-    const stateLabel = ephemeral ? localizeUiText("Temporary chat") : ready || progress || attachmentLocked ? "" : signedOut ? "Sign in" : unsupported ? (assistantDisplayOnlySnapshot(display) ? "Limited conversation view" : "Conversation not available in Assistant") : chatLoadState === "failed" || chatLoadState === "offline" ? "ChatGPT connection unavailable" : "Connecting to ChatGPT…";
+    const stateLabel = ephemeral ? localizeUiText("Temporary chat") : workMode ? localizeUiText("Work mode") : ready || progress || attachmentLocked ? "" : signedOut ? "Sign in" : unsupported ? (assistantDisplayOnlySnapshot(display) ? "Limited conversation view" : "Conversation not available in Assistant") : chatLoadState === "failed" || chatLoadState === "offline" ? "ChatGPT connection unavailable" : "Connecting to ChatGPT…";
     updateAssistantSidebarToggle();
     $("assistant-native-status").title = localizeUiText(stateLabel);
     $("assistant-native-status").hidden = !stateLabel;
@@ -4051,6 +4076,14 @@ function renderAssistantPresentation() {
         $("assistant-native-welcome").textContent = localizeUiText("Temporary chat");
         $("assistant-native-empty-note").hidden = false;
         setText("assistant-native-empty-note", snapshot?.temporaryVerified ? "Temporary chat is open. It will not be restored by Local. ChatGPT may retain a safety copy for up to 30 days. Only text messages are verified in this mode. Close this tab to leave." : "Temporary chat could not be verified. This tab remains private and cannot be restored or used for ordinary chat. Close this tab to leave.");
+        $("assistant-native-retry").hidden = true;
+        $("assistant-native-sign-in").hidden = true;
+    }
+    if (workMode && !ephemeral) {
+        $("assistant-native-empty").hidden = false;
+        $("assistant-native-welcome").textContent = localizeUiText("Work mode");
+        $("assistant-native-empty-note").hidden = false;
+        setText("assistant-native-empty-note", "The provider mode is synchronized across tabs. Work sending and task controls are not available in Assistant yet. Switch to Chat to continue.");
         $("assistant-native-retry").hidden = true;
         $("assistant-native-sign-in").hidden = true;
     }
@@ -5181,6 +5214,14 @@ function acceptAssistantPresentation(result, readinessOnly = false) {
     const before = assistantPresentationSnapshot ?? assistantDisplaySnapshot;
     assistantPresentationSnapshot = result;
     const snap = result.snapshot, code = snap.eligibilityReason;
+    if (snap.modeRestricted) {
+        assistantDisplaySnapshot = null;
+        assistantProviderOpen = false;
+        assistantRequiredReview = null;
+        assistantHistoryLoad = null;
+        assistantHistoryNotice = null;
+        setAssistantDraftKey(null);
+    }
     reconcileSidebarProject(result);
     reconcileAssistantHistory(result);
     const projectDiagnostic = assistantProjectDiagnostics.get(result.tabId);

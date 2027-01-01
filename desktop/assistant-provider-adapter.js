@@ -924,6 +924,8 @@ function providerOperation(input) {
     const originRoute = navigationRouteOf(location.href);
     if (location.origin !== "https://chatgpt.com" || !originRoute)
         return { observation: base("provider", "provider-route") };
+    if (document.querySelector('[contenteditable][aria-label="ChatGPT ile çalış"],[contenteditable][aria-label="Work with ChatGPT"]') || originRoute === "https://chatgpt.com/" && Array.from(document.querySelectorAll('[role="group"][aria-label="Oluşturucu modu"] button,[role="group"][aria-label="Composer mode"] button')).some(b => ["Çalışma", "Work"].includes(b.innerText.trim()) && b.getAttribute("aria-pressed") === "true"))
+        return { observation: base("provider", "work-mode") };
     // A nonce lives only in the isolated document. Reload replaces the world,
     // even when the visible URL and message identities are unchanged.
     const world = window;

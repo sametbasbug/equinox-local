@@ -20,6 +20,7 @@ import { prepareWindowsUninstallHandoff, UninstallCleanupError } from "./uninsta
 import { createCompanionController } from "./companion.js";
 import type { CompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
+import {probeConversationMode,otherConversationModeIdle,type ConversationModeEvidence} from "./assistant-conversation-mode.js";
 import {hasTemporaryMarker,exactTemporaryHome,temporaryProbe} from "./assistant-temporary.js";
 import {createAssistantTemporaryConversation} from "./assistant-temporary-conversation.js";
 import { openAssistantSession, restorableAssistantUrl, type SavedAssistantTab } from "./assistant-session.js";
@@ -83,7 +84,7 @@ type AssistantSidebarProjectReview={id:string;title:string;route:string;operatio
 type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
 type AssistantTranscriptSession=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"editing"|"uncertain"};
 type AssistantTranscriptTerminal={token:string;route:string;receipt:AssistantTranscriptReceipt};
-type AssistantTab={historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;saved?:SavedAssistantTab;
+type AssistantTab={modeEvidence?:ConversationModeEvidence;historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;saved?:SavedAssistantTab;
   readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;sidebarProjectReview?:AssistantSidebarProjectReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>;projectSources?:ReturnType<typeof createAssistantProjectSources>;transcriptActions?:ReturnType<typeof createAssistantTranscriptActions>;transcriptSession?:AssistantTranscriptSession;transcriptTerminal?:AssistantTranscriptTerminal;transcriptCopyDigest?:string};
 let embeddedChat: AssistantView | null = null;
 const assistantTabs=new Map<string,AssistantTab>();
@@ -95,6 +96,13 @@ let assistantProjectionActive=false;
 let assistantSelectionEpoch=0;
 let assistantHumanActionId:string|null=null;
 let assistantHistoryCatalogue:{tabId:string;epoch:number;generation:number;route:string;token:string;prefix:AssistantHistoryCatalogueRow[];rows:AssistantHistoryCatalogueRow[];state:"available"|"at-end"|"limit"|"unavailable"}|null=null;
+let assistantModeBlocked=false;
+function setAssistantModeBlocked(blocked:boolean){
+  if(assistantModeBlocked===blocked)return;
+  assistantModeBlocked=blocked;
+  for(const tab of assistantTabs.values()){delete tab.readyEvidence;delete tab.modeEvidence;if(blocked)tab.view.setBounds(null);}
+  if(blocked){assistantBounds=null;clearAssistantHistoryCatalogue();closeAccountSettingsView("conversation-route");cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;}
+}
 function clearAssistantHistoryCatalogue(){assistantHistoryCatalogue=null;retireOffscreenAssistantHistory();}
 function exactRecentRows(snapshot:AssistantProviderSnapshot):AssistantHistoryCatalogueRow[]|null{
   const groups=snapshot.sidebar?.groups.filter(group=>group.kind==="recent"&&group.expanded===true);
@@ -865,7 +873,7 @@ function createAssistantTab(id:string,worker=false,binding?:{browserInstanceId?:
     const tab=assistantTabs.get(id);if(tab&&hasTemporaryMarker(nextUrl))latchAssistantTemporary(tab);
     const route=tab?.ephemeral?null:restorableAssistantUrl(nextUrl);
     if(selectedAssistantTab===id){if(accountSettingsView?.tabId===id&&accountSettingsView.route!==route)closeAccountSettingsView("conversation-route");cancelAssistantDraftContext();brainReview=null;++brainReviewEpoch;if(!host.isDestroyed()&&isControlDocument(host.getURL()))host.send("equinox-shell:assistant-conversation-changed",{tabId:id,route,...(tab?.ephemeral?{ephemeral:true as const}:{})});}
-  },{worker,reviewer,hasNativeDraft:()=>{const current=assistantTabs.get(id);return Boolean(current&&(current.ephemeral||current.nativeDraftPresent||current.actionUncertain||current.transcriptSession||current.attachmentSession?.hasState()||current.sidebarActions?.isOpen()||(current.view.assistantProvider.hasProjectMenu()||current.view.assistantProvider.hasProjectCreate())||current.projectSources?.isOpen()));},...(saved?{initialUrl:saved.url,savedIdentity:{instanceId:saved.instanceId,tabId:saved.tabId}}:
+  },{worker,reviewer,isModeRestricted:()=>assistantModeBlocked,hasNativeDraft:()=>{const current=assistantTabs.get(id);return Boolean(current&&(current.ephemeral||current.nativeDraftPresent||current.actionUncertain||current.transcriptSession||current.attachmentSession?.hasState()||current.sidebarActions?.isOpen()||(current.view.assistantProvider.hasProjectMenu()||current.view.assistantProvider.hasProjectCreate())||current.projectSources?.isOpen()));},...(saved?{initialUrl:saved.url,savedIdentity:{instanceId:saved.instanceId,tabId:saved.tabId}}:
     binding?{initialUrl:binding.canonicalUrl,...(binding.browserInstanceId&&binding.tabId?{savedIdentity:{instanceId:binding.browserInstanceId,tabId:binding.tabId}}:{})}:{}),
     onTabLocation:url=>{
       const tab=assistantTabs.get(id);
@@ -1226,6 +1234,16 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
     if(!same())return null;
     return {tabId:id,snapshot:{...presentationUnavailable("provider",temporary.verified?"temporary-verified":"temporary-unverified"),title:"Temporary chat",ephemeral: true,temporaryVerified:temporary.verified,temporary}};
   }
+  let conversationMode:ConversationModeEvidence|undefined;
+  if(!tab.worker&&view.contents.getURL()==="https://chatgpt.com/"&&!tab.sidebarActions?.isOpen()&&!tab.projectSources?.isOpen()&&!view.assistantProvider.hasNativeMenu()&&!view.assistantProvider.hasProjectMenu()&&!view.assistantProvider.hasProjectCreate()&&!assistantHumanActionId){
+    const same=()=>assistantProjectionActive&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&assistantTabs.get(id)===tab&&embeddedChat===view;
+    const modeToken=randomUUID();
+    const observed=await probeConversationMode(view.contents,modeToken,same);
+    if(!same())return null;
+    if(observed){setAssistantModeBlocked(observed.mode!=="chat");if(observed.mode!=="unknown")conversationMode={mode:observed.mode,token:observed.idle?modeToken:null};}
+    if(conversationMode)tab.modeEvidence=conversationMode;else delete tab.modeEvidence;
+  }else delete tab.modeEvidence;
+  if(assistantModeBlocked)return {tabId:id,snapshot:{...presentationUnavailable("provider","work-mode"),title:"Work mode",conversationMode,modeRestricted:true}};
   const projectSources=tab.projectSources?.observe();
   if(projectSources)return {tabId:id,snapshot:{...presentationUnavailable("loading","project-source-menu-active"),route:projectSources.route,projectSources}};
   const sidebarAction=tab.sidebarActions?.observe();
@@ -1274,7 +1292,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
       historyCatalogue={token:state.token,rows:state.rows.slice(state.prefix.length),state:state.state};
     }else if(snapshot.status!=="loading")clearAssistantHistoryCatalogue();
   }
-  const withCatalogue={...presentation,...(historyCatalogue?{historyCatalogue}:{}),...(tab.readyEvidence?.temporaryAvailable?{temporaryAvailable:true as const}:{})};
+  const withCatalogue={...presentation,...(conversationMode?{conversationMode}:{}),...(historyCatalogue?{historyCatalogue}:{}),...(tab.readyEvidence?.temporaryAvailable?{temporaryAvailable:true as const}:{})};
   return {tabId:id,snapshot:tab.actionUncertain?{...presentation,status:"provider",reason:"action_uncertain",canSend:false,canStop:false,token:null}:tab.transcriptSession?{...presentation,transcriptAction:{...tab.transcriptSession},canSend:false,canStop:false,token:null}:withCatalogue};
 });
 function parseAssistantProviderAction(value:unknown):AssistantProviderAction|null{
@@ -1450,6 +1468,33 @@ ipcMain.handle("equinox-shell:assistant-project-sources",async(event,value:unkno
 });
 // Temporary chat entry is one explicit trusted human gesture. Retire the
 // ordinary tab identity BEFORE dispatch; a lost outcome can only be closed.
+ipcMain.handle("equinox-shell:assistant-mode-switch",async(event,value:unknown):Promise<AssistantProviderReceipt>=>{
+  const refuse=(reason:string):AssistantProviderReceipt=>({outcome:"refused",reason});
+  if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==3)return refuse("mode-invalid");
+  const {tabId,token,mode}=value as Record<string,unknown>,id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
+  const idle=(t:AssistantTab)=>!t.worker&&!t.ephemeral&&!t.working&&!t.nativeDraftPresent&&!t.providerDraftPresent&&!t.actionUncertain&&!t.attachmentSession?.hasState()&&!t.sidebarActions?.isOpen()&&!t.projectSources?.isOpen()&&!t.transcriptSession&&!t.view.assistantProvider.hasNativeMenu()&&!t.view.assistantProvider.hasProjectMenu()&&!t.view.assistantProvider.hasProjectCreate();
+  const same=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&id&&tabId===id&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&view.contents.getURL()==="https://chatgpt.com/"&&assistantBounds===null&&!view.isProviderPresented());
+  const prior=tab?.modeEvidence;
+  if(!same()||!id||!tab||!view||!prior||!prior.token||token!==prior.token||(mode!=="chat"&&mode!=="work")||mode===prior.mode||assistantHumanActionId||accountSettingsView||![...assistantTabs.values()].every(idle))return refuse("mode-stale-or-busy");
+  delete tab.modeEvidence;assistantHumanActionId=id;
+  try{return await view.workerContinuity.withProviderMutation(async()=>{
+    if(!same()||![...assistantTabs.values()].every(idle)||accountSettingsView)return refuse("mode-stale-or-busy");
+    const others=[...assistantTabs.values()].filter(other=>other!==tab);
+    if((await Promise.all(others.map(other=>otherConversationModeIdle(other.view.contents)))).some(ready=>!ready)||!same()||others.some(other=>assistantTabs.get(other.id)!==other||!idle(other))||assistantTabs.size!==others.length+1)return refuse("mode-other-tab-unverified");
+    // Invalidate all ordinary receipts before the synchronized account mode
+    // changes. A lost receipt can only be resolved by a new observation.
+    setAssistantModeBlocked(true);
+    const dispatch=await probeConversationMode(view.contents,prior.token!,same,mode);
+    if(!dispatch?.dispatched)return {outcome:"uncertain",reason:"mode-dispatch-unverified"} as AssistantProviderReceipt;
+    const deadline=Date.now()+3500;
+    while(same()&&Date.now()<deadline){
+      const current=await probeConversationMode(view.contents,randomUUID(),same);
+      if(current?.mode===mode){setAssistantModeBlocked(mode==="work");return {outcome:"confirmed"} as AssistantProviderReceipt;}
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    return {outcome:"uncertain",reason:"mode-result-unverified"} as AssistantProviderReceipt;
+  },refuse("mode-busy"),true);}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
+});
 ipcMain.handle("equinox-shell:assistant-temporary-open",async(event,value:unknown)=>{
   if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==3)return {outcome:"refused"};
   const {tabId,route,token}=value as Record<string,unknown>,id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;

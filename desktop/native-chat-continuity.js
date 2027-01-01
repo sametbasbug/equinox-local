@@ -70,6 +70,8 @@ function providerProbe(action, expected) {
     const result = { canonicalUrl, conversationId: canonicalUrl ? route?.[2] ?? null : null, home,
         title: (document.title || "ChatGPT").trim().slice(0, 200), userEpoch, assistantTurnKey, generationActive,
         composerReady: Boolean(composer), composerEmpty: Boolean(composer && !draft.trim() && !attachments), lastUserMatches: matches, performed: false };
+    if (document.querySelector('[contenteditable][aria-label="ChatGPT ile çalış"],[contenteditable][aria-label="Work with ChatGPT"]') || home === "root" && Array.from(document.querySelectorAll('[role="group"][aria-label="Oluşturucu modu"] button,[role="group"][aria-label="Composer mode"] button')).some(b => ["Çalışma", "Work"].includes(b.innerText.trim()) && b.getAttribute("aria-pressed") === "true"))
+        return { ...result, home: null, canonicalUrl: null, conversationId: null, composerReady: false, composerEmpty: false };
     if (action === "workerResult") {
         if (!expected?.worker || Date.now() >= expected.expiresAt || canonicalUrl !== expected.canonicalUrl ||
             generationActive || !userEpoch || !assistantTurnKey)
@@ -172,15 +174,15 @@ function routeIdentity(value) {
     }
 }
 /** Bound to a single owned WebContents, with one outstanding exchange. */
-export function createNativeChatContinuity(win, contents, isVisible, onBudget = () => { }, worker = false, savedIdentity, onTabState, reviewer = false, isProviderVisible = isVisible, hasNativeDraft = () => false, isEphemeral = () => false) {
+export function createNativeChatContinuity(win, contents, isVisible, onBudget = () => { }, worker = false, savedIdentity, onTabState, reviewer = false, isProviderVisible = isVisible, hasNativeDraft = () => false, isEphemeral = () => false, isModeRestricted = () => false) {
     const instanceId = savedIdentity ? savedIdentity.instanceId : "native-" + randomUUID();
     const tabId = savedIdentity ? savedIdentity.tabId : contents.id;
     let stopped = false;
     // One composer/navigation mutation at a time for this exact view only.
     // A human action in the app-owned workspace must not race a continuation.
     let providerMutation = false;
-    async function withProviderMutation(operation, refused) {
-        if (stopped || providerMutation)
+    async function withProviderMutation(operation, refused, allowModeSwitch = false) {
+        if (stopped || providerMutation || !allowModeSwitch && isModeRestricted())
             return refused;
         providerMutation = true;
         try {

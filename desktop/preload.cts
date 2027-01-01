@@ -94,6 +94,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
       return ipcRenderer.invoke("equinox-shell:assistant-sidebar-action",value);
     },
     assistantTemporarySend:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-temporary-send",value):Promise.resolve({outcome:"refused"}),
+    assistantModeSwitch:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-mode-switch",value):Promise.resolve({outcome:"refused"}),
     assistantTemporaryOpen:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-temporary-open",value):Promise.resolve({outcome:"refused"}),
     assistantProjectSources:(value:unknown)=>{
       const operation=value&&typeof value==="object"?(value as {operation?:unknown}).operation:undefined;
