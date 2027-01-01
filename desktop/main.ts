@@ -39,6 +39,8 @@ import {createAssistantProjectSourceUpload} from "./assistant-project-source-upl
 import { createAssistantAccountSettings, type InstructionFieldId, type InstructionValues, type InstructionEditorField, type KeyboardChord, type AssistantAccountShortcutReceipt, type AssistantAccountPluginToolReceipt } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions,parseAssistantTranscriptRequest,type AssistantTranscriptTarget,type AssistantTranscriptReceipt } from "./assistant-transcript-actions.js";
 import {readWorkspaceCatalogue} from "./assistant-workspace-host.js";
+import {openWorkTestHost,type WorkTestHost,type WorkTestObservation} from "./assistant-work-test-host.js";
+import type {WorkComposerReceipt} from "./assistant-work-composer.js";
 import type {AssistantWorkspaceReceipt} from "./assistant-scheduled-workspace.js";
 import { installContextMenu } from "./context-menu.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
@@ -97,6 +99,19 @@ let assistantSelectionEpoch=0;
 let assistantHumanActionId:string|null=null;
 let assistantHistoryCatalogue:{tabId:string;epoch:number;generation:number;route:string;token:string;prefix:AssistantHistoryCatalogueRow[];rows:AssistantHistoryCatalogueRow[];state:"available"|"at-end"|"limit"|"unavailable"}|null=null;
 let assistantModeBlocked=false;
+type FactoryWorkTest={tabId:string;epoch:number;token:string;host:WorkTestHost;composerToken?:string;phase:"prepared"|"uncertain"|"attempted";receipt?:WorkComposerReceipt;observation?:WorkTestObservation;timer?:ReturnType<typeof setTimeout>};
+let factoryWorkTest:FactoryWorkTest|null=null;
+let factoryWorkTestAttempted=false;
+function closeFactoryWorkTest(){
+  const existing=factoryWorkTest;factoryWorkTest=null;
+  if(!existing)return;
+  if(existing.timer)clearTimeout(existing.timer);
+  if(existing.phase==="prepared"&&existing.composerToken){
+    // Only the exact owned unsent diagnostic draft may be cleared; a
+    // stale/uncertain receipt never authorizes editing another document.
+    void existing.host.decline(existing.composerToken).finally(()=>existing.host.close());
+  }else existing.host.close();
+}
 function setAssistantModeBlocked(blocked:boolean){
   if(assistantModeBlocked===blocked)return;
   assistantModeBlocked=blocked;
@@ -200,7 +215,7 @@ async function openAccountSettingsView(tabId:string,source:AssistantView,route:s
 function setAssistantProjectionActive(active:boolean){
   if(assistantProjectionActive===active)return;
   assistantProjectionActive=active;
-  if(!active){closeAccountSettingsView("projection");clearAssistantHistoryCatalogue();}
+  if(!active){closeAccountSettingsView("projection");clearAssistantHistoryCatalogue();closeFactoryWorkTest();}
   ++assistantSelectionEpoch;
   embeddedChat?.setProjectedPresentation(active);
 }
@@ -833,7 +848,7 @@ function selectAssistantTab(id:string){
   if(!tab||!window||window.isDestroyed())return false;
   if(selectedAssistantTab!==id&&(assistantHumanActionId===selectedAssistantTab&&assistantHumanActionId!==null||Boolean(selectedAssistantTab&&(assistantTabs.get(selectedAssistantTab)?.transcriptSession||assistantTabs.get(selectedAssistantTab)?.projectSources?.isOpen()||(assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectMenu()||assistantTabs.get(selectedAssistantTab)?.view.assistantProvider.hasProjectCreate())))))return false;
   if(selectedAssistantTab!==id){
-    clearAssistantHistoryCatalogue();closeAccountSettingsView("tab-switch");
+    clearAssistantHistoryCatalogue();closeAccountSettingsView("tab-switch");closeFactoryWorkTest();
     embeddedChat?.setProjectedPresentation(false);
     embeddedChat?.setBounds(null);
     ++assistantSelectionEpoch;
@@ -903,7 +918,7 @@ function removeAssistantTab(id:string){
   const tab=assistantTabs.get(id);if(!tab||assistantHumanActionId===id)return;
   const ids=[...assistantTabs.keys()],index=ids.indexOf(id);
   assistantTabs.delete(id);
-  if(selectedAssistantTab===id){clearAssistantHistoryCatalogue();closeAccountSettingsView("tab-removed");++assistantSelectionEpoch;selectedAssistantTab=null;embeddedChat=null;}
+  if(selectedAssistantTab===id){clearAssistantHistoryCatalogue();closeAccountSettingsView("tab-removed");closeFactoryWorkTest();++assistantSelectionEpoch;selectedAssistantTab=null;embeddedChat=null;}
   tab.temporarySession?.dispose();tab.temporaryHost?.close();tab.projectSettingsHost?.host.close();tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.projectSources?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();
   if(!selectedAssistantTab){
     const next=ids[index-1]??ids[index+1];
@@ -914,7 +929,7 @@ function removeAssistantTab(id:string){
   persistAssistantTabs();
 }
 function disposeAssistantTabs(){
-  clearAssistantHistoryCatalogue();closeAccountSettingsView("dispose");
+  clearAssistantHistoryCatalogue();closeAccountSettingsView("dispose");closeFactoryWorkTest();
   assistantBounds=null;assistantProjectionActive=false;++assistantSelectionEpoch;assistantHumanActionId=null;selectedAssistantTab=null;embeddedChat=null;
   for(const tab of assistantTabs.values()){tab.temporarySession?.dispose();tab.temporaryHost?.close();tab.projectSettingsHost?.host.close();tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.projectSources?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();}
   assistantTabs.clear();
@@ -1247,7 +1262,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
     if(observed){setAssistantModeBlocked(observed.mode!=="chat");if(observed.mode!=="unknown")conversationMode={mode:observed.mode,token:observed.idle?modeToken:null,...(observed.mode==="work"&&typeof observed.workDiagnostic==="string"&&observed.workDiagnostic.length<=160&&/^work-gate owner=\d{1,3}\/\d{1,3}\/[01]\/[01]\/[01] controls=\d{1,3}(?:\/\d{1,3}){10} flags=[01]\/[01]\/[01]\/[01]\/\d{1,3}\/[01]$/u.test(observed.workDiagnostic)?{workDiagnostic:observed.workDiagnostic}:{})};}
     if(conversationMode)tab.modeEvidence=conversationMode;else delete tab.modeEvidence;
   }else delete tab.modeEvidence;
-  if(assistantModeBlocked)return {tabId:id,snapshot:{...presentationUnavailable("provider","work-mode"),title:"Work mode",conversationMode,modeRestricted:true}};
+  if(assistantModeBlocked)return {tabId:id,snapshot:{...presentationUnavailable("provider","work-mode"),title:"Work mode",conversationMode,modeRestricted:true,...(runtimeRole==="source"&&(factoryWorkTest?.tabId===id||!factoryWorkTestAttempted&&conversationMode?.mode==="work"&&conversationMode.token)?{workTestAvailable:true as const}:{})}};
   const projectSources=tab.projectSources?.observe();
   if(projectSources)return {tabId:id,snapshot:{...presentationUnavailable("loading","project-source-menu-active"),route:projectSources.route,projectSources}};
   const sidebarAction=tab.sidebarActions?.observe();
@@ -1511,7 +1526,7 @@ ipcMain.handle("equinox-shell:assistant-mode-switch",async(event,value:unknown):
   const idle=(t:AssistantTab)=>!t.worker&&!t.ephemeral&&!t.working&&!t.nativeDraftPresent&&!t.providerDraftPresent&&!t.actionUncertain&&!t.attachmentSession?.hasState()&&!t.sidebarActions?.isOpen()&&!t.projectSources?.isOpen()&&!t.transcriptSession&&!t.view.assistantProvider.hasNativeMenu()&&!t.view.assistantProvider.hasProjectMenu()&&!t.view.assistantProvider.hasProjectCreate();
   const same=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&id&&tabId===id&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&view.contents.getURL()==="https://chatgpt.com/"&&assistantBounds===null&&!view.isProviderPresented());
   const prior=tab?.modeEvidence;
-  if(!same()||!id||!tab||!view||!prior||!prior.token||token!==prior.token||(mode!=="chat"&&mode!=="work")||mode===prior.mode||assistantHumanActionId||accountSettingsView||![...assistantTabs.values()].every(idle))return refuse("mode-stale-or-busy");
+  if(!same()||!id||!tab||!view||!prior||!prior.token||token!==prior.token||(mode!=="chat"&&mode!=="work")||mode===prior.mode||assistantHumanActionId||factoryWorkTest||accountSettingsView||![...assistantTabs.values()].every(idle))return refuse("mode-stale-or-busy");
   delete tab.modeEvidence;assistantHumanActionId=id;
   try{return await view.workerContinuity.withProviderMutation(async()=>{
     if(!same()||![...assistantTabs.values()].every(idle)||accountSettingsView)return refuse("mode-stale-or-busy");
@@ -1530,6 +1545,65 @@ ipcMain.handle("equinox-shell:assistant-mode-switch",async(event,value:unknown):
     }
     return {outcome:"uncertain",reason:"mode-result-unverified"} as AssistantProviderReceipt;
   },refuse("mode-busy"),true);}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
+});
+// Factory acceptance of the fixed harmless Work test. Separate user
+// gestures prepare and submit; no production account action or generic
+// script endpoint is exposed. A real/uncertain dispatch is never repeated.
+ipcMain.handle("equinox-shell:assistant-work-test",async(event,value:unknown)=>{
+  const refuse=(reason:string)=>({outcome:"refused" as const,reason});
+  if(runtimeRole!=="source"||!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==3)return refuse("work-test-unavailable");
+  const {tabId,operation,token}=value as Record<string,unknown>,id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null;
+  const same=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&id&&tabId===id&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&
+    view.contents.getURL()==="https://chatgpt.com/"&&assistantBounds===null&&!view.isProviderPresented()&&assistantModeBlocked&&!tab.ephemeral&&!tab.worker&&!tab.working&&!tab.nativeDraftPresent&&!tab.providerDraftPresent&&!tab.actionUncertain&&!tab.attachmentSession?.hasState()&&!tab.sidebarActions?.isOpen()&&!tab.projectSources?.isOpen()&&!tab.transcriptSession&&!view.assistantProvider.hasNativeMenu()&&!view.assistantProvider.hasProjectMenu()&&!view.assistantProvider.hasProjectCreate()&&!accountSettingsView);
+  if(!same()||!view||!tab||!id||assistantHumanActionId!==null||typeof token!=="string"||token.length>128||!["prepare","inspect","submit","observe","close"].includes(String(operation)))return refuse("work-test-stale");
+  assistantHumanActionId=id;
+  try{return await view.workerContinuity.withProviderMutation(async()=>{
+    if(!same())return refuse("work-test-stale");
+    if(operation==="prepare"){
+      if(factoryWorkTest||factoryWorkTestAttempted||tab.modeEvidence?.mode!=="work"||tab.modeEvidence.token!==token)return refuse("work-test-already-attempted");
+      const ready=await probeConversationMode(view.contents,randomUUID(),same);
+      if(ready?.mode!=="work"||!ready.idle||!same())return refuse("work-test-primary-unverified");
+      const host=await openWorkTestHost(view.contents.session,same);
+      if(!host||!same()){host?.close();return refuse("work-test-host-unavailable");}
+      const current:FactoryWorkTest={tabId:id,epoch,token:randomUUID(),host,phase:"uncertain"};
+      factoryWorkTest=current;
+      const receipt=await host.prepare();current.receipt=receipt;
+      if(receipt.token)current.composerToken=receipt.token;
+      if(receipt.outcome==="prepared"&&receipt.token)current.phase="prepared";
+      // Expire before the underlying draft lease; abandoned Factory test
+      // hosts cannot retain an open renderer indefinitely.
+      current.timer=setTimeout(()=>{if(factoryWorkTest===current)closeFactoryWorkTest();},50000);
+      return {...receipt,token:current.token};
+    }
+    const current=factoryWorkTest;
+    if(!current||current.tabId!==id||current.epoch!==epoch||current.token!==token)return refuse("work-test-owner");
+    if(operation==="close"){
+      if(current.phase==="prepared"&&current.composerToken){
+        const declined=await current.host.decline(current.composerToken);
+        if(declined.outcome!=="confirmed")return {...declined,token:current.token};
+      }
+      if(current.timer)clearTimeout(current.timer);
+      factoryWorkTest=null;current.host.close();return {outcome:"confirmed",reason:"work-test-closed"};
+    }
+    if(operation==="observe"){
+      if(current.phase!=="attempted")return refuse("work-test-not-dispatched");
+      current.observation=await current.host.observe();
+      return {outcome:"confirmed",reason:"work-test-observed",token:current.token,observation:current.observation};
+    }
+    if(current.phase!=="prepared"||!current.composerToken)return refuse("work-test-draft-unavailable");
+    if(operation==="inspect"){
+      const receipt=await current.host.inspect(current.composerToken);current.receipt=receipt;
+      if(receipt.outcome!=="prepared")current.phase="uncertain";
+      return {...receipt,token:current.token};
+    }
+    if(operation!=="submit"||factoryWorkTestAttempted||current.receipt?.ready!==true)return refuse("work-test-send-unverified");
+    // Consume before the one native send attempt regardless of receipt.
+    factoryWorkTestAttempted=true;current.phase="attempted";
+    if(current.timer)clearTimeout(current.timer);
+    const receipt=await current.host.submit(current.composerToken);current.receipt=receipt;
+    current.timer=setTimeout(()=>{if(factoryWorkTest===current)closeFactoryWorkTest();},120000);
+    return {...receipt,token:current.token};
+  },refuse("work-test-busy"),true);}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });
 ipcMain.handle("equinox-shell:assistant-temporary-open",async(event,value:unknown)=>{
   if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==3)return {outcome:"refused"};

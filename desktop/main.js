@@ -33,6 +33,7 @@ import { createAssistantProjectSourceUpload } from "./assistant-project-source-u
 import { createAssistantAccountSettings } from "./assistant-account-settings.js";
 import { createAssistantTranscriptActions, parseAssistantTranscriptRequest } from "./assistant-transcript-actions.js";
 import { readWorkspaceCatalogue } from "./assistant-workspace-host.js";
+import { openWorkTestHost } from "./assistant-work-test-host.js";
 import { installContextMenu } from "./context-menu.js";
 import { createNativeWorkerViews } from "./native-worker-views.js";
 import { createNativeActivityHistory } from "./native-activity-history.js";
@@ -85,6 +86,23 @@ let assistantSelectionEpoch = 0;
 let assistantHumanActionId = null;
 let assistantHistoryCatalogue = null;
 let assistantModeBlocked = false;
+let factoryWorkTest = null;
+let factoryWorkTestAttempted = false;
+function closeFactoryWorkTest() {
+    const existing = factoryWorkTest;
+    factoryWorkTest = null;
+    if (!existing)
+        return;
+    if (existing.timer)
+        clearTimeout(existing.timer);
+    if (existing.phase === "prepared" && existing.composerToken) {
+        // Only the exact owned unsent diagnostic draft may be cleared; a
+        // stale/uncertain receipt never authorizes editing another document.
+        void existing.host.decline(existing.composerToken).finally(() => existing.host.close());
+    }
+    else
+        existing.host.close();
+}
 function setAssistantModeBlocked(blocked) {
     if (assistantModeBlocked === blocked)
         return;
@@ -227,6 +245,7 @@ function setAssistantProjectionActive(active) {
     if (!active) {
         closeAccountSettingsView("projection");
         clearAssistantHistoryCatalogue();
+        closeFactoryWorkTest();
     }
     ++assistantSelectionEpoch;
     embeddedChat?.setProjectedPresentation(active);
@@ -1029,6 +1048,7 @@ function selectAssistantTab(id) {
     if (selectedAssistantTab !== id) {
         clearAssistantHistoryCatalogue();
         closeAccountSettingsView("tab-switch");
+        closeFactoryWorkTest();
         embeddedChat?.setProjectedPresentation(false);
         embeddedChat?.setBounds(null);
         ++assistantSelectionEpoch;
@@ -1157,6 +1177,7 @@ function removeAssistantTab(id) {
     if (selectedAssistantTab === id) {
         clearAssistantHistoryCatalogue();
         closeAccountSettingsView("tab-removed");
+        closeFactoryWorkTest();
         ++assistantSelectionEpoch;
         selectedAssistantTab = null;
         embeddedChat = null;
@@ -1185,6 +1206,7 @@ function removeAssistantTab(id) {
 function disposeAssistantTabs() {
     clearAssistantHistoryCatalogue();
     closeAccountSettingsView("dispose");
+    closeFactoryWorkTest();
     assistantBounds = null;
     assistantProjectionActive = false;
     ++assistantSelectionEpoch;
@@ -1609,7 +1631,7 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
     else
         delete tab.modeEvidence;
     if (assistantModeBlocked)
-        return { tabId: id, snapshot: { ...presentationUnavailable("provider", "work-mode"), title: "Work mode", conversationMode, modeRestricted: true } };
+        return { tabId: id, snapshot: { ...presentationUnavailable("provider", "work-mode"), title: "Work mode", conversationMode, modeRestricted: true, ...(runtimeRole === "source" && (factoryWorkTest?.tabId === id || !factoryWorkTestAttempted && conversationMode?.mode === "work" && conversationMode.token) ? { workTestAvailable: true } : {}) } };
     const projectSources = tab.projectSources?.observe();
     if (projectSources)
         return { tabId: id, snapshot: { ...presentationUnavailable("loading", "project-source-menu-active"), route: projectSources.route, projectSources } };
@@ -1975,7 +1997,7 @@ ipcMain.handle("equinox-shell:assistant-mode-switch", async (event, value) => {
     const idle = (t) => !t.worker && !t.ephemeral && !t.working && !t.nativeDraftPresent && !t.providerDraftPresent && !t.actionUncertain && !t.attachmentSession?.hasState() && !t.sidebarActions?.isOpen() && !t.projectSources?.isOpen() && !t.transcriptSession && !t.view.assistantProvider.hasNativeMenu() && !t.view.assistantProvider.hasProjectMenu() && !t.view.assistantProvider.hasProjectCreate();
     const same = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && id && tabId === id && selectedAssistantTab === id && assistantSelectionEpoch === epoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view && view.contents.getURL() === "https://chatgpt.com/" && assistantBounds === null && !view.isProviderPresented());
     const prior = tab?.modeEvidence;
-    if (!same() || !id || !tab || !view || !prior || !prior.token || token !== prior.token || (mode !== "chat" && mode !== "work") || mode === prior.mode || assistantHumanActionId || accountSettingsView || ![...assistantTabs.values()].every(idle))
+    if (!same() || !id || !tab || !view || !prior || !prior.token || token !== prior.token || (mode !== "chat" && mode !== "work") || mode === prior.mode || assistantHumanActionId || factoryWorkTest || accountSettingsView || ![...assistantTabs.values()].every(idle))
         return refuse("mode-stale-or-busy");
     delete tab.modeEvidence;
     assistantHumanActionId = id;
@@ -2003,6 +2025,97 @@ ipcMain.handle("equinox-shell:assistant-mode-switch", async (event, value) => {
             }
             return { outcome: "uncertain", reason: "mode-result-unverified" };
         }, refuse("mode-busy"), true);
+    }
+    finally {
+        if (assistantHumanActionId === id)
+            assistantHumanActionId = null;
+    }
+});
+// Factory acceptance of the fixed harmless Work test. Separate user
+// gestures prepare and submit; no production account action or generic
+// script endpoint is exposed. A real/uncertain dispatch is never repeated.
+ipcMain.handle("equinox-shell:assistant-work-test", async (event, value) => {
+    const refuse = (reason) => ({ outcome: "refused", reason });
+    if (runtimeRole !== "source" || !trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3)
+        return refuse("work-test-unavailable");
+    const { tabId, operation, token } = value, id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null;
+    const same = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && id && tabId === id && selectedAssistantTab === id && assistantSelectionEpoch === epoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view &&
+        view.contents.getURL() === "https://chatgpt.com/" && assistantBounds === null && !view.isProviderPresented() && assistantModeBlocked && !tab.ephemeral && !tab.worker && !tab.working && !tab.nativeDraftPresent && !tab.providerDraftPresent && !tab.actionUncertain && !tab.attachmentSession?.hasState() && !tab.sidebarActions?.isOpen() && !tab.projectSources?.isOpen() && !tab.transcriptSession && !view.assistantProvider.hasNativeMenu() && !view.assistantProvider.hasProjectMenu() && !view.assistantProvider.hasProjectCreate() && !accountSettingsView);
+    if (!same() || !view || !tab || !id || assistantHumanActionId !== null || typeof token !== "string" || token.length > 128 || !["prepare", "inspect", "submit", "observe", "close"].includes(String(operation)))
+        return refuse("work-test-stale");
+    assistantHumanActionId = id;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => {
+            if (!same())
+                return refuse("work-test-stale");
+            if (operation === "prepare") {
+                if (factoryWorkTest || factoryWorkTestAttempted || tab.modeEvidence?.mode !== "work" || tab.modeEvidence.token !== token)
+                    return refuse("work-test-already-attempted");
+                const ready = await probeConversationMode(view.contents, randomUUID(), same);
+                if (ready?.mode !== "work" || !ready.idle || !same())
+                    return refuse("work-test-primary-unverified");
+                const host = await openWorkTestHost(view.contents.session, same);
+                if (!host || !same()) {
+                    host?.close();
+                    return refuse("work-test-host-unavailable");
+                }
+                const current = { tabId: id, epoch, token: randomUUID(), host, phase: "uncertain" };
+                factoryWorkTest = current;
+                const receipt = await host.prepare();
+                current.receipt = receipt;
+                if (receipt.token)
+                    current.composerToken = receipt.token;
+                if (receipt.outcome === "prepared" && receipt.token)
+                    current.phase = "prepared";
+                // Expire before the underlying draft lease; abandoned Factory test
+                // hosts cannot retain an open renderer indefinitely.
+                current.timer = setTimeout(() => { if (factoryWorkTest === current)
+                    closeFactoryWorkTest(); }, 50000);
+                return { ...receipt, token: current.token };
+            }
+            const current = factoryWorkTest;
+            if (!current || current.tabId !== id || current.epoch !== epoch || current.token !== token)
+                return refuse("work-test-owner");
+            if (operation === "close") {
+                if (current.phase === "prepared" && current.composerToken) {
+                    const declined = await current.host.decline(current.composerToken);
+                    if (declined.outcome !== "confirmed")
+                        return { ...declined, token: current.token };
+                }
+                if (current.timer)
+                    clearTimeout(current.timer);
+                factoryWorkTest = null;
+                current.host.close();
+                return { outcome: "confirmed", reason: "work-test-closed" };
+            }
+            if (operation === "observe") {
+                if (current.phase !== "attempted")
+                    return refuse("work-test-not-dispatched");
+                current.observation = await current.host.observe();
+                return { outcome: "confirmed", reason: "work-test-observed", token: current.token, observation: current.observation };
+            }
+            if (current.phase !== "prepared" || !current.composerToken)
+                return refuse("work-test-draft-unavailable");
+            if (operation === "inspect") {
+                const receipt = await current.host.inspect(current.composerToken);
+                current.receipt = receipt;
+                if (receipt.outcome !== "prepared")
+                    current.phase = "uncertain";
+                return { ...receipt, token: current.token };
+            }
+            if (operation !== "submit" || factoryWorkTestAttempted || current.receipt?.ready !== true)
+                return refuse("work-test-send-unverified");
+            // Consume before the one native send attempt regardless of receipt.
+            factoryWorkTestAttempted = true;
+            current.phase = "attempted";
+            if (current.timer)
+                clearTimeout(current.timer);
+            const receipt = await current.host.submit(current.composerToken);
+            current.receipt = receipt;
+            current.timer = setTimeout(() => { if (factoryWorkTest === current)
+                closeFactoryWorkTest(); }, 120000);
+            return { ...receipt, token: current.token };
+        }, refuse("work-test-busy"), true);
     }
     finally {
         if (assistantHumanActionId === id)

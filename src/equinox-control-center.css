@@ -1936,3 +1936,7 @@ body:not(.chat-workspace-active) .service-list {
 
 .assistant-project-instructions-show { justify-self:start; }
 .assistant-native-temporary-actions { display:flex;justify-content:flex-end;align-items:center;padding:0 2px 2px; }
+
+.assistant-native-work-test-actions { display:flex;flex-wrap:wrap;gap:8px;justify-content:center; }
+#assistant-native-work-test-status { white-space:pre-wrap;overflow-wrap:anywhere; }
+#assistant-native-work-test { width:min(520px,100%);margin-top:16px;text-align:start; }
