@@ -112,7 +112,7 @@ function temporaryConversationPage(input) {
         const form = forms[0], editor = editors[0], labels = home ? ["ChatGPT'ye sor Geçici sohbet", "Ask ChatGPT Temporary chat", "ChatGPT'ye sor", "Ask ChatGPT"] : ["Geçici sohbet", "Temporary chat"];
         const self = (s) => !s || s.toLowerCase() === "_self";
         if (!scope.contains(form) || !form.contains(editor) || !visible(form) || !visible(editor) || form.getAttribute("data-composer-placement") !== (home ? "home" : "thread") || form.getAttribute("data-thread-find-composer") !== "true" ||
-            !editor.matches('[data-composer-markdown][contenteditable="true"][role="textbox"][aria-multiline="true"]') || !labels.includes(editor.getAttribute("aria-label") ?? "") || editor.hasAttribute("aria-labelledby") || !noObjects(editor) ||
+            !editor.matches('[data-composer-markdown][contenteditable="true"][role="textbox"][aria-multiline="true"]') || (home ? ["ChatGPT ile çalış", "Work with ChatGPT"].includes(editor.getAttribute("aria-label") ?? "") : !labels.includes(editor.getAttribute("aria-label") ?? "") || editor.hasAttribute("aria-labelledby")) || !noObjects(editor) ||
             form.action !== route || !self(form.getAttribute("target")) || !self(document.querySelector('base[target]')?.getAttribute("target") ?? null) || !["", "post"].includes((form.getAttribute("method") ?? "").toLowerCase()) || form.querySelector('[form],[formaction],[formtarget],[formmethod],[formenctype],[formnovalidate]') ||
             (expected === undefined ? Boolean((editor.textContent ?? "").replace(/[\s\u200b]/gu, "") || editor.innerText.replace(/[\s\u200b]/gu, "")) : exactText(editor) !== expected))
             return null;

@@ -2698,7 +2698,7 @@ function providerOperation(input) {
             const icon = buttons.filter(b => safeButton(b) && b.form === form && b.getAttribute("aria-haspopup") === "dialog" && b.getAttribute("aria-expanded") === "false" && b.getAttribute("data-state") === "closed");
             const remove = buttons.filter(b => safeButton(b) && b.form === form && ["Delete project", "Projeyi sil"].includes(b.getAttribute("aria-label") ?? "") && !b.hasAttribute("aria-haspopup"));
             const closeName = (b) => {
-                const expected = ["Close dialog", "İletişim kutusunu kapat"], values = [];
+                const expected = ["Close dialog", "İletişim kutusunu kapat", "Close", "Kapat"], values = [];
                 const aria = b.getAttribute("aria-label"), title = b.getAttribute("title"), refs = b.getAttribute("aria-labelledby"), rendered = normalize(ownedCompactText(b, 100)), raw = normalize(b.textContent ?? "");
                 if (aria !== null)
                     values.push(normalize(aria));
@@ -2720,9 +2720,17 @@ function providerOperation(input) {
                 return values.length > 0 && expected.includes(values[0]) && values.every(v => v === values[0]) && Boolean(aria || rendered || refs || Array.from(b.children).filter(n => n.matches('span.sr-only') && normalize(n.textContent ?? "") === values[0]).length === 1);
             };
             const close = buttons.filter(b => safeButton(b) && !b.form && !form.contains(b) && closeName(b) && !b.hasAttribute("aria-haspopup"));
-            if (buttons.length !== 6 || memory.length !== 1 || sources.length !== 1 || icon.length !== 1 || remove.length !== 1 || close.length !== 1 || state.memory && state.memory !== memory[0] || state.close && state.close !== close[0])
-                return result("refused", undefined, "project-settings-controls");
-            const selected = space.getAttribute("aria-checked") === "true", memoryText = normalize(ownedCompactText(memory[0], 100)), memoryValue = memoryText.replace(/^(?:Memory|Bellek) /iu, "");
+            // The exact owner/form/name/instructions/Space were independently
+            // verified above. Unrelated read-only menu buttons are not action
+            // authority: their presence need not invalidate the whole catalogue.
+            // Only the unique actual close button may dispatch; optional memory
+            // value is withheld unless its own exact label is proved.
+            if (buttons.length > 32 || close.length !== 1 || state.close && state.close !== close[0])
+                return result("refused", undefined, "project-settings-controls-close-" + [buttons.length, close.length, memory.length, sources.length, icon.length, remove.length].map(v => Math.min(99, v)).join("-"));
+            const memoryOwner = memory.length === 1 ? memory[0] : undefined;
+            if (state.memory && state.memory !== memoryOwner)
+                return result("refused", undefined, "project-settings-controls-memory");
+            const selected = space.getAttribute("aria-checked") === "true", memoryText = memoryOwner ? normalize(ownedCompactText(memoryOwner, 100)) : "", memoryValue = memoryText ? memoryText.replace(/^(?:Memory|Bellek) /iu, "") : "Unavailable";
             // Only an actually rendered, exact owned textarea may expose its
             // content to the local native read-only field. Never read a collapsed
             // provider field merely because it is present in the DOM.
@@ -2735,7 +2743,8 @@ function providerOperation(input) {
                 state.name = name;
                 state.instructions = instructions;
                 state.space = space;
-                state.memory = memory[0];
+                if (memoryOwner)
+                    state.memory = memoryOwner;
                 state.close = close[0];
                 state.files = fileInputs;
                 state.disclosure = { details, summary, initiallyOpen: details.open };

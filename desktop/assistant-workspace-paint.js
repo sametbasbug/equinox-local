@@ -1,12 +1,10 @@
 // Explicit rectangular clipping proof. A clip-path inset(0px) is a
 // border-box clip, not "hidden"; intersect it like any real clip instead
 // of excluding the whole document. Never accept arbitrary shapes, URLs,
-// rounded corners, non-axis-aligned transforms or ambiguous geometry.
+// non-axis-aligned transforms or ambiguous geometry; a rounded inset
+// contributes only a conservative central inscribed rectangle.
 export function applyWorkspaceExplicitClip(node, style, bounds, expiresAt) {
     const legacy = style.clip.trim(), path = style.clipPath.trim();
-    // The legacy clip property applies only to absolutely positioned
-    // elements (absolute/fixed). A computed rect on an ordinary layout
-    // box does not establish a clipping rectangle.
     const legacyActive = ["absolute", "fixed"].includes(style.position) && legacy !== "auto" && !/^rect\(auto,\s*auto,\s*auto,\s*auto\)$/iu.test(legacy);
     const legacyMatch = legacyActive ? /^rect\(([^()]*)\)$/u.exec(legacy) : null;
     const legacyTokens = legacyMatch ? legacyMatch[1].split(/,\s*/u).map(v => v.trim()) : [];
@@ -15,36 +13,53 @@ export function applyWorkspaceExplicitClip(node, style, bounds, expiresAt) {
         return 10;
     if (path === "none" && !legacyActive)
         return 0;
-    const match = path === "none" ? null : /^inset\(([^()]*)\)(?: border-box)?$/u.exec(path);
-    if (path !== "none" && !match || !(node instanceof HTMLElement) || style.display === "contents" || style.display === "inline")
-        return path !== "none" ? 6 : 10;
-    const tokens = match ? match[1].trim().split(/\s+/u) : [];
-    if (match && (tokens.length < 1 || tokens.length > 4 || tokens.some(t => !numeric.test(t) && t !== "0")))
-        return 6;
-    // Axis-aligned translation preserves the border rectangle. Reject
-    // rotations, scales, perspective, zoom and fragmented boxes rather
-    // than overestimating the actual visible polygon.
+    const shape = path.startsWith("inset(") ? 1 : path.startsWith("rect(") ? 2 : path.startsWith("xywh(") ? 3 : path.startsWith("polygon(") ? 4 : path.startsWith("circle(") ? 5 : path.startsWith("ellipse(") ? 6 : path.startsWith("path(") ? 7 : path.startsWith("url(") ? 8 : 9;
+    // Static decomposition: 600 + shape*10 + failure (700 base if rounded). Shape 1 inset,
+    // 2 rect, 3 xywh, 4 polygon, 5 circle, 6 ellipse, 7 path, 8 URL,
+    // 9 other. Failure 1 grammar, 2 tokens, 3 box type, 4 perspective,
+    // 5 rotate, 6 scale, 7 zoom, 8 transform, 9 physical rect.
+    const rounded = /\bround\b/u.test(path);
+    const fail = (reason) => path === "none" ? 10 : (rounded ? 700 : 600) + shape * 10 + reason;
+    const match = path === "none" ? null : /^(inset|rect|xywh|polygon)\(([^()]*)\)(?: border-box)?$/u.exec(path);
+    if (path !== "none" && !match)
+        return fail(1);
+    if (!(node instanceof HTMLElement) || style.display === "contents" || style.display === "inline")
+        return fail(3);
+    const raw = match?.[2]?.trim() ?? "", parts = raw.split(/\s+round\s+/u);
+    if (parts.length > 2 || match?.[1] === "polygon" && parts.length !== 1)
+        return fail(2);
+    const tokens = parts[0].trim().split(/\s+/u);
+    const valid = (v) => numeric.test(v) || v === "0";
+    // Axis-aligned translation preserves border coordinates; exact
+    // scale/rotation/zoom/3D uncertainty is still refused with reason.
     let depth = 0;
     for (let p = node; p; p = p.parentElement) {
         if (Date.now() >= expiresAt || ++depth > 96)
             return 2;
         const s = getComputedStyle(p);
-        if (s.perspective !== "none" || !["none", "0deg"].includes(s.rotate) || !["none", "1", "1 1", "1 1 1"].includes(s.scale) || s.zoom && s.zoom !== "1" && s.zoom !== "normal")
-            return path !== "none" ? 6 : 10;
+        if (s.perspective !== "none")
+            return fail(4);
+        if (!["none", "0deg"].includes(s.rotate))
+            return fail(5);
+        if (!["none", "1", "1 1", "1 1 1"].includes(s.scale))
+            return fail(6);
+        if (s.zoom && s.zoom !== "1" && s.zoom !== "normal")
+            return fail(7);
         if (s.transform !== "none") {
             try {
                 const m = new DOMMatrixReadOnly(s.transform);
                 if (m.m11 !== 1 || m.m22 !== 1 || m.m33 !== 1 || m.m44 !== 1 || [m.m12, m.m13, m.m14, m.m21, m.m23, m.m24, m.m31, m.m32, m.m34, m.m43].some(v => v !== 0))
-                    return path !== "none" ? 6 : 10;
+                    return fail(8);
             }
             catch {
-                return path !== "none" ? 6 : 10;
+                return fail(8);
             }
         }
     }
     const rects = node.getClientRects(), r = node.getBoundingClientRect();
     if (rects.length !== 1 || r.width <= 0 || r.height <= 0)
-        return path !== "none" ? 6 : 10;
+        return fail(9);
+    const length = (v, axis) => v.endsWith("%") ? Number.parseFloat(v) * axis / 100 : Number.parseFloat(v);
     if (legacyActive) {
         const lengths = legacyTokens.map((v, i) => v === "auto" ? [0, r.width, r.height, 0][i] : Number.parseFloat(v));
         if (lengths.some(n => !Number.isFinite(n)))
@@ -55,17 +70,70 @@ export function applyWorkspaceExplicitClip(node, style, bounds, expiresAt) {
         bounds.left = Math.max(bounds.left, r.left + lengths[3]);
     }
     if (match) {
-        const expanded = tokens.length === 1 ? [tokens[0], tokens[0], tokens[0], tokens[0]] : tokens.length === 2 ? [tokens[0], tokens[1], tokens[0], tokens[1]] : tokens.length === 3 ? [tokens[0], tokens[1], tokens[2], tokens[1]] : tokens;
-        const lengths = expanded.map((v, i) => { const n = Number.parseFloat(v); return v.endsWith("%") ? n * (i % 2 ? r.width : r.height) / 100 : n; });
-        // CSS reduces overlapping inset percentages proportionally. We
-        // conservatively reject those cases instead of calculating a larger
-        // region than the actual visible shape.
-        if (lengths.some(n => !Number.isFinite(n)) || lengths[0] + lengths[2] >= r.height || lengths[1] + lengths[3] >= r.width)
+        let left = 0, top = 0, right = r.width, bottom = r.height;
+        if (match[1] === "polygon") {
+            const segments = parts[0].split(",").map(v => v.trim());
+            if (["nonzero", "evenodd"].includes(segments[0] ?? ""))
+                segments.shift();
+            const pairs = segments.map(v => v.split(/\s+/u));
+            if (pairs.length !== 4 || pairs.some(v => v.length !== 2 || v.some(x => !valid(x))))
+                return fail(2);
+            const pts = pairs.map(v => [length(v[0], r.width), length(v[1], r.height)]);
+            const xs = [...new Set(pts.map(p => p[0]))], ys = [...new Set(pts.map(p => p[1]))];
+            if (xs.length !== 2 || ys.length !== 2 || pts.some(p => p.some(x => !Number.isFinite(x))) || new Set(pts.map(p => p.join(","))).size !== 4 ||
+                pts.some((p, i) => { const q = pts[(i + 1) % 4]; return (p[0] === q[0]) === (p[1] === q[1]); }))
+                return fail(2);
+            left = Math.min(...xs);
+            right = Math.max(...xs);
+            top = Math.min(...ys);
+            bottom = Math.max(...ys);
+        }
+        else if (match[1] === "inset") {
+            if (tokens.length < 1 || tokens.length > 4 || tokens.some(v => !valid(v)))
+                return fail(2);
+            const e = tokens.length === 1 ? [tokens[0], tokens[0], tokens[0], tokens[0]] : tokens.length === 2 ? [tokens[0], tokens[1], tokens[0], tokens[1]] : tokens.length === 3 ? [tokens[0], tokens[1], tokens[2], tokens[1]] : tokens;
+            top = length(e[0], r.height);
+            right = r.width - length(e[1], r.width);
+            bottom = r.height - length(e[2], r.height);
+            left = length(e[3], r.width);
+        }
+        else if (match[1] === "rect") {
+            if (tokens.length !== 4 || tokens.some(v => !valid(v) && v !== "auto"))
+                return fail(2);
+            const e = tokens.map((v, i) => v === "auto" ? [0, r.width, r.height, 0][i] : length(v, i % 2 ? r.width : r.height));
+            [top, right, bottom, left] = e;
+        }
+        else {
+            if (tokens.length !== 4 || tokens.some(v => !valid(v)))
+                return fail(2);
+            left = length(tokens[0], r.width);
+            top = length(tokens[1], r.height);
+            right = left + length(tokens[2], r.width);
+            bottom = top + length(tokens[3], r.height);
+        }
+        if ([left, right, top, bottom].some(v => !Number.isFinite(v)) || right <= left || bottom <= top)
             return 8;
-        bounds.top = Math.max(bounds.top, r.top + lengths[0]);
-        bounds.right = Math.min(bounds.right, r.right - lengths[1]);
-        bounds.bottom = Math.min(bounds.bottom, r.bottom - lengths[2]);
-        bounds.left = Math.max(bounds.left, r.left + lengths[3]);
+        if (parts.length === 2) {
+            // Conservative central inscribed rectangle: use unscaled maximum
+            // horizontal/vertical radius, so even CSS proportional reduction
+            // cannot enlarge the admitted area into an actually rounded corner.
+            const corners = parts[1].split("/").map(v => v.trim().split(/\s+/u));
+            if (corners.length > 2 || corners.some(v => v.length < 1 || v.length > 4 || v.some(x => !valid(x) || Number.parseFloat(x) < 0)))
+                return fail(2);
+            const rx = Math.max(...corners[0].map(v => length(v, Math.max(r.width, right - left)))), ry = Math.max(...(corners[1] ?? corners[0]).map(v => length(v, Math.max(r.height, bottom - top))));
+            if (!Number.isFinite(rx) || !Number.isFinite(ry))
+                return fail(2);
+            left += rx;
+            right -= rx;
+            top += ry;
+            bottom -= ry;
+            if (right <= left || bottom <= top)
+                return 8;
+        }
+        bounds.top = Math.max(bounds.top, r.top + top);
+        bounds.right = Math.min(bounds.right, r.left + right);
+        bounds.bottom = Math.min(bounds.bottom, r.top + bottom);
+        bounds.left = Math.max(bounds.left, r.left + left);
     }
     return bounds.right > bounds.left && bounds.bottom > bounds.top ? 0 : 8;
 }
@@ -152,7 +220,7 @@ export function createWorkspacePaintProof(expiresAt, explicitClip = applyWorkspa
     // Numeric failure categories only: 0 shown, 1 disconnected, 2 budget,
     // 3 hidden/inert, 4 display/visibility, 5 opacity, 6 explicit clip,
     // 7 filter/mask, 8 empty clipping bounds, 9 zero/outside physical rect,
-    // 10 unsupported legacy clip; 6 unsupported clip-path geometry.
+    // 10 unsupported legacy clip; 6xx/7xx exact clip-path shape/failure.
     const audit = (e) => { let code = 0; const b = paintBounds(e, v => { code = v; }); if (!b)
         return code; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && Math.min(b.right, r.right) > Math.max(b.left, r.left) && Math.min(b.bottom, r.bottom) > Math.max(b.top, r.top) ? 0 : 9; };
     const clean = (v, max) => { const x = (v ?? "").trim(); return x && x.length <= max && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(x) ? x : ""; };
