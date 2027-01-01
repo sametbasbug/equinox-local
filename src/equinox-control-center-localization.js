@@ -494,6 +494,7 @@ const TR_UI = Object.freeze({
     "Agent browser": "Ajan tarayıcısı",
     "None": "Yok",
     "Technical details": "Teknik ayrıntılar",
+    "Provider tabs": "Sağlayıcı sekmeleri",
     "ChatGPT connector refresh": "ChatGPT bağlayıcı yenileme",
     "Refresh the exact enrolled development plugin when Local's published tool metadata changes.": "Local'ın yayımlanan araç bilgileri değiştiğinde kaydedilmiş geliştirme eklentisini yenileyin.",
     "Refresh status": "Durumu yenile",

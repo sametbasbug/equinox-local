@@ -1806,7 +1806,7 @@ function reconcileAssistantHistory(result:{tabId:string;snapshot:AssistantProvid
 let assistantWorkspaceDialog:{dialog:HTMLDialogElement;tabId:string;route:string}|null=null;
 type AssistantWorkspaceRequest={tabId:string;route:string;token:string;kind:"scheduled"|"plugins"|"space"|"images"};
 type AssistantWorkspaceCatalogue={kind:AssistantWorkspaceRequest["kind"];title:string;items:Array<{title:string;detail?:string;status?:string;group?:string}>;partial:boolean};
-type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;diagnostic?:string;catalogue?:AssistantWorkspaceCatalogue};
+type AssistantWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;diagnostic?:string;observedTabLabels?:string[];catalogue?:AssistantWorkspaceCatalogue};
 function verifiedWorkspaceCatalogue(value:AssistantWorkspaceCatalogue|undefined,kind:AssistantWorkspaceRequest["kind"]){
   const text=(v:unknown,max:number):v is string=>typeof v==="string"&&v.length>0&&v.length<=max&&!/[\u0000-\u001f\u007f]/u.test(v);
   return value&&value.kind===kind&&text(value.title,100)&&typeof value.partial==="boolean"&&Array.isArray(value.items)&&value.items.length<=(kind==="plugins"||kind==="images"?160:100)&&value.items.every(item=>item&&text(item.title,200)&&(item.detail===undefined||text(item.detail,500))&&(item.status===undefined||text(item.status,100))&&(item.group===undefined||text(item.group,100))&&(kind!=="images"||Object.keys(item).length===1))&&(kind!=="images"||value.partial===true&&["Your images","Görsellerin"].includes(value.title))?value:null;
@@ -1849,10 +1849,17 @@ async function openAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"],anc
   if(!catalogue){
     note.textContent=localizeUiText("The provider catalogue could not be verified. No changes were made.");
     const stage=receipt?.diagnostic;
-    if(typeof stage==="string"&&/^workspace-stage=(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64} paints=\d{1,3}(?: viewport=\d{1,4}\/\d{1,4} main=\d{1,3}\/\d{1,3} headings=\d{1,3} rows=\d{1,3} tiles=\d{1,3})?$/u.test(stage)){
-      const detail=document.createElement("p");detail.className="assistant-workspace-catalogue-note";detail.textContent=stage;body.append(detail);
-    }else if(typeof receipt?.reason==="string"&&/^(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64}$/u.test(receipt.reason)){
-      const detail=document.createElement("p");detail.className="assistant-workspace-catalogue-note";detail.textContent="workspace-stage="+receipt.reason;body.append(detail);
+    const lines:string[]=[];
+    if(typeof stage==="string"&&/^workspace-stage=(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64} paints=\d{1,3}(?: viewport=\d{1,4}\/\d{1,4} main=\d{1,3}\/\d{1,3} headings=\d{1,3} rows=\d{1,3} tiles=\d{1,3})?$/u.test(stage))lines.push(stage);
+    else if(typeof receipt?.reason==="string"&&/^(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64}$/u.test(receipt.reason))lines.push("workspace-stage="+receipt.reason);
+    const labels=receipt?.observedTabLabels;
+    if(kind==="images"&&Array.isArray(labels)&&labels.length>0&&labels.length<=2&&labels.every(v=>typeof v==="string"&&v.length>0&&v.length<=80&&!/https?:|www\.|@|[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/iu.test(v)))lines.push(localizeUiText("Provider tabs")+": "+labels.join(" / "));
+    // Keep implementation diagnostics available for a developer without
+    // turning an ordinary product error into a screen of internal codes.
+    if(lines.length){
+      const details=document.createElement("details");details.className="assistant-workspace-diagnostics";
+      const summary=document.createElement("summary");summary.textContent=localizeUiText("Technical details");
+      const content=document.createElement("code");content.textContent=lines.join("\n");details.append(summary,content);body.append(details);
     }
     return;
   }

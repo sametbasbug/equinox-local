@@ -2352,17 +2352,25 @@ async function openAssistantWorkspace(kind, anchor) {
     if (!catalogue) {
         note.textContent = localizeUiText("The provider catalogue could not be verified. No changes were made.");
         const stage = receipt?.diagnostic;
-        if (typeof stage === "string" && /^workspace-stage=(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64} paints=\d{1,3}(?: viewport=\d{1,4}\/\d{1,4} main=\d{1,3}\/\d{1,3} headings=\d{1,3} rows=\d{1,3} tiles=\d{1,3})?$/u.test(stage)) {
-            const detail = document.createElement("p");
-            detail.className = "assistant-workspace-catalogue-note";
-            detail.textContent = stage;
-            body.append(detail);
-        }
-        else if (typeof receipt?.reason === "string" && /^(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64}$/u.test(receipt.reason)) {
-            const detail = document.createElement("p");
-            detail.className = "assistant-workspace-catalogue-note";
-            detail.textContent = "workspace-stage=" + receipt.reason;
-            body.append(detail);
+        const lines = [];
+        if (typeof stage === "string" && /^workspace-stage=(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64} paints=\d{1,3}(?: viewport=\d{1,4}\/\d{1,4} main=\d{1,3}\/\d{1,3} headings=\d{1,3} rows=\d{1,3} tiles=\d{1,3})?$/u.test(stage))
+            lines.push(stage);
+        else if (typeof receipt?.reason === "string" && /^(?:workspace|plugins-workspace|images-workspace)-[a-z0-9-]{1,64}$/u.test(receipt.reason))
+            lines.push("workspace-stage=" + receipt.reason);
+        const labels = receipt?.observedTabLabels;
+        if (kind === "images" && Array.isArray(labels) && labels.length > 0 && labels.length <= 2 && labels.every(v => typeof v === "string" && v.length > 0 && v.length <= 80 && !/https?:|www\.|@|[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/iu.test(v)))
+            lines.push(localizeUiText("Provider tabs") + ": " + labels.join(" / "));
+        // Keep implementation diagnostics available for a developer without
+        // turning an ordinary product error into a screen of internal codes.
+        if (lines.length) {
+            const details = document.createElement("details");
+            details.className = "assistant-workspace-diagnostics";
+            const summary = document.createElement("summary");
+            summary.textContent = localizeUiText("Technical details");
+            const content = document.createElement("code");
+            content.textContent = lines.join("\n");
+            details.append(summary, content);
+            body.append(details);
         }
         return;
     }

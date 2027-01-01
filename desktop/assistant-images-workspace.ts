@@ -1,15 +1,15 @@
 import {BrowserWindow,type WebContents} from "electron";
 import {applyWorkspaceExplicitClip} from "./assistant-workspace-paint.js";
 
-export type ImagesWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;catalogue?:{kind:"images";title:string;items:Array<{title:string}>;partial:boolean}};
+export type ImagesWorkspaceReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;observedTabLabels?:string[];catalogue?:{kind:"images";title:string;items:Array<{title:string}>;partial:boolean}};
 export const imagesWorkspaceUrl="https://chatgpt.com/images/";
 export function isImagesWorkspaceRoute(value:string):boolean{return value===imagesWorkspaceUrl;}
 
-type PageResult={status:"waiting"|"refused"|"opened";reason:string}|{status:"ready";title:string;items:Array<{title:string}>;partial:boolean};
+type PageResult={status:"waiting"|"refused"|"opened";reason:string;observedTabLabels?:string[]}|{status:"ready";title:string;items:Array<{title:string}>;partial:boolean};
 // Fixed isolated world. Only the exact provider Images surface and its
 // own read-only gallery tab are admitted. No image URLs, pixels, hidden
 // descriptions, prompts, IDs, downloads or creative actions are returned.
-type AxTabProof={main:Element;group:Element;tabs:[Element,Element];names:[string,string];selected:[boolean,boolean]};
+type AxTabProof={main:Element;group:Element;tabs:[Element,Element];names:[string,string];selected:[boolean|null,boolean|null];diagnostic?:string};
 function pageImagesWorkspace(open:boolean,expiresAt:number,explicitClip:typeof applyWorkspaceExplicitClip,ax?:AxTabProof):PageResult{
   const refuse=(reason:string):PageResult=>({status:"refused",reason});
   const wait=(reason:string):PageResult=>({status:"waiting",reason});
@@ -66,6 +66,21 @@ function pageImagesWorkspace(open:boolean,expiresAt:number,explicitClip:typeof a
   if(!groupBounds)return wait("images-workspace-tab-group-"+groupCode);
   const tabs=[...tablist.querySelectorAll('[role="tab"]')];
   if(tabs.length!==2||tabs.some(t=>!(t instanceof HTMLButtonElement)||t.type!=="button"||t.form||t.disabled||t.getAttribute("aria-disabled")==="true"||!shown(t)||t.closest('[role="tablist"]')!==tablist||t.querySelector('a,button,input,select,textarea,[role="button"],[href],[contenteditable],[tabindex]')||t.getAttribute('aria-labelledby')))return refuse("images-workspace-tab-proof-"+[Math.min(999,tabs.length),Math.min(999,tabs.filter(shown).length)].join("-"));
+  const panelNodes=[...main.querySelectorAll('[role="tabpanel"]')].filter(shown),panel=panelNodes[0];
+  const owns=(tab:Element)=>panelNodes.length===1&&panel&&!tablist.contains(panel)&&tab.id&&document.querySelectorAll('[id]').length<=5000&&[...document.querySelectorAll('[id]')].filter(e=>e.id===tab.id).length===1&&panel.getAttribute('aria-labelledby')===tab.id&&tab.getAttribute('aria-controls')===panel.id&&panel.id&&[...document.querySelectorAll('[id]')].filter(e=>e.id===panel.id).length===1;
+  // Unknown names are never action choices. Diagnostic labels require the
+  // same physical positive AX tab objects and visible literal text, an exact
+  // selected reciprocal panel, no contradictory names, and a short
+  // letters-only public navigation shape. No IDs or gallery titles are read.
+  if(ax?.diagnostic){
+    const selectedTabs=tabs.filter(t=>t.getAttribute("aria-selected")==="true");
+    if(tabs.some((t,i)=>t!==ax.tabs[i]||!["true","false"].includes(t.getAttribute("aria-selected")??"")||ax.selected[i]!==null&&String(ax.selected[i])!==t.getAttribute("aria-selected"))||selectedTabs.length!==1||!owns(selectedTabs[0]!))return wait(ax.diagnostic+"-owner");
+    const labels=tabs.map((t,i)=>{
+      const visible=painted(t,40),name=ax.names[i]??"",aria=t.getAttribute("aria-label"),title=t.getAttribute("title");
+      return visible===name&&/^[\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,4}$/u.test(name)&&(!aria||clean(aria,40)===name)&&(!title||clean(title,40)===name)?name:"";
+    });
+    return {status:"waiting",reason:ax.diagnostic,...(labels.every(Boolean)&&new Set(labels).size===2?{observedTabLabels:labels}:{})};
+  }
   const exactTab=(t:Element,names:string[])=>{const name=painted(t,60),aria=t.getAttribute("aria-label"),title=t.getAttribute("title");return names.includes(name)&&(!aria||clean(aria,60)===name)&&(!title||clean(title,60)===name);};
   // Independent bilingual labels, not guessed locale from the heading or
   // an unrelated tablist aria-label. Physical reciprocal panel proof
@@ -74,8 +89,6 @@ function pageImagesWorkspace(open:boolean,expiresAt:number,explicitClip:typeof a
   const explore=explores[0],yours=personal[0];
   if(ax&&(tabs.some((t,i)=>t!==ax.tabs[i]||painted(t,60)!==ax.names[i]||t.getAttribute("aria-selected")!==String(ax.selected[i]))||ax.selected.filter(Boolean).length!==1))return refuse("images-workspace-ax-stale");
   if(explores.length!==1||personal.length!==1||!explore||!yours||explore===yours)return wait("images-workspace-tab-label-"+[explores.length,personal.length].join("-"));
-  const panelNodes=[...main.querySelectorAll('[role="tabpanel"]')].filter(shown),panel=panelNodes[0];
-  const owns=(tab:Element)=>panelNodes.length===1&&panel&&!tablist.contains(panel)&&tab.id&&document.querySelectorAll('[id]').length<=5000&&[...document.querySelectorAll('[id]')].filter(e=>e.id===tab.id).length===1&&panel.getAttribute('aria-labelledby')===tab.id&&tab.getAttribute('aria-controls')===panel.id&&panel.id&&[...document.querySelectorAll('[id]')].filter(e=>e.id===panel.id).length===1;
   if(explore.getAttribute('aria-selected')==='true'&&yours.getAttribute('aria-selected')==='false'){
     if(!owns(explore))return wait("images-workspace-explore-owner");
     if(!open)return wait("images-workspace-personal-tab");
@@ -129,10 +142,15 @@ async function readImagesAxTabs(contents:WebContents,current:()=>boolean,open:bo
     return r.nodeIds?.length===count&&r.nodeIds.every(nodeId)?r.nodeIds:[];
   };
   type AxNode={ignored?:boolean;backendDOMNodeId?:number;role?:{value?:unknown};name?:{value?:unknown};properties?:Array<{name?:string;value?:{value?:unknown}}>};
-  async function exactAx(id:number,role:string):Promise<AxNode|null>{
+  // Bitmask: missing/multiple=1, ignored=2, backend=4, role=8,
+  // missing/unsafe name=16, non-allowlisted name=32, selected count=64,
+  // selected value type=128, disabled count/value=256/512.
+  async function inspectAx(id:number,role:string):Promise<{node?:AxNode;code:number}>{
     const result=await bounded("Accessibility.getPartialAXTree",{nodeId:id,fetchRelatives:false}) as {nodes?:AxNode[]};
     const n=result.nodes?.length===1?result.nodes[0]:undefined;
-    return n&&n.ignored===false&&nodeId(n.backendDOMNodeId)&&n.role?.value===role?n:null;
+    if(!n)return {code:1};
+    const code=(n.ignored===false?0:2)|(nodeId(n.backendDOMNodeId)?0:4)|(n.role?.value===role?0:8);
+    return {node:n,code};
   }
   try{
     contents.debugger.attach("1.3");attached=true;
@@ -144,16 +162,24 @@ async function readImagesAxTabs(contents:WebContents,current:()=>boolean,open:bo
     if(!group[0])return failed("group");
     const tabs=await query(group[0],'[role="tab"]',2);
     if(tabs.length!==2)return failed("count");
-    const groupAx=await exactAx(group[0],"tablist");
-    if(!groupAx)return failed("group-role");
-    const names:string[]=[],selected:boolean[]=[],backend:number[]=[groupAx.backendDOMNodeId!];
+    const groupProof=await inspectAx(group[0],"tablist"),groupAx=groupProof.node;
+    if(groupProof.code||!groupAx)return failed("group-role-"+groupProof.code);
+    const names:string[]=[],selected:Array<boolean|null>=[],backend:number[]=[groupAx.backendDOMNodeId!],codes:number[]=[];
+    let physical=true;
     for(const id of tabs){
-      const ax=await exactAx(id,"tab"),name=ax?.name?.value;
+      const proof=await inspectAx(id,"tab"),ax=proof.node,name=ax?.name?.value;
       const state=ax?.properties?.filter(p=>p.name==="selected")??[],disabled=ax?.properties?.filter(p=>p.name==="disabled")??[];
-      if(!ax||typeof name!=="string"||!["Explore","Keşfet","Your images","Görsellerin"].includes(name)||state.length!==1||typeof state[0]?.value?.value!=="boolean"||disabled.length>1||disabled.some(p=>p.value?.value!==false))return failed("tab-role");
-      names.push(name);selected.push(state[0].value!.value as boolean);backend.push(ax.backendDOMNodeId!);
+      const safeName=typeof name==="string"&&name.length<=40&&/^[\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,4}$/u.test(name)?name:"";
+      const selectedValue=state.length===1&&typeof state[0]?.value?.value==="boolean"?state[0].value!.value as boolean:null;
+      const code=proof.code|(!safeName?16:!["Explore","Keşfet","Your images","Görsellerin"].includes(safeName)?32:0)|(state.length!==1?64:0)|(state.length===1&&selectedValue===null?128:0)|(disabled.length>1?256:0)|(disabled.some(p=>p.value?.value!==false)?512:0);
+      codes.push(code);
+      if(proof.code||!ax){physical=false;continue;}
+      names.push(safeName);selected.push(selectedValue);backend.push(ax.backendDOMNodeId!);
     }
-    if(new Set(backend).size!==3||selected.filter(Boolean).length!==1||names.filter(n=>["Explore","Keşfet"].includes(n)).length!==1||names.filter(n=>["Your images","Görsellerin"].includes(n)).length!==1)return failed("tab-pair");
+    const diagnostic=codes.some(Boolean)?"images-workspace-ax-tab-role-"+codes.join("-"):"";
+    if(!physical||new Set(backend).size!==3)return failed("tab-role-"+codes.join("-"));
+    const pair=selected.filter(Boolean).length===1&&names.filter(n=>["Explore","Keşfet"].includes(n)).length===1&&names.filter(n=>["Your images","Görsellerin"].includes(n)).length===1;
+    const diagnosticReason=diagnostic||(!pair?"images-workspace-ax-tab-pair":"");
     const tree=await bounded("Page.getFrameTree") as {frameTree?:{frame?:{id?:string;url?:string}}};
     const frame=tree.frameTree?.frame;
     if(!frame?.id||frame.url!==imagesWorkspaceUrl)return failed("frame");
@@ -166,13 +192,16 @@ async function readImagesAxTabs(contents:WebContents,current:()=>boolean,open:bo
     const mainObject=await resolve({nodeId:main[0]});
     const objects:string[]=[];for(const backendNodeId of backend){const object=await resolve({backendNodeId});if(!object)return failed("nodes");objects.push(object);}
     if(!mainObject||objects.some(o=>!o)||!alive())return failed("nodes");
-    const result=await bounded("Runtime.callFunctionOn",{objectId:mainObject,functionDeclaration:`function(group,a,b){return (${pageImagesWorkspace.toString()})(${open},${expiresAt},${applyWorkspaceExplicitClip.toString()},{main:this,group,tabs:[a,b],names:${JSON.stringify(names)},selected:${JSON.stringify(selected)}})}`,arguments:objects.map(objectId=>({objectId})),returnByValue:true}) as {result?:{value?:PageResult};exceptionDetails?:unknown};
-    return !result.exceptionDetails&&result.result?.value?result.result.value:failed("receipt");
+    const result=await bounded("Runtime.callFunctionOn",{objectId:mainObject,functionDeclaration:`function(group,a,b){return (${pageImagesWorkspace.toString()})(${open&&!diagnosticReason},${expiresAt},${applyWorkspaceExplicitClip.toString()},{main:this,group,tabs:[a,b],names:${JSON.stringify(names)},selected:${JSON.stringify(selected)},diagnostic:${JSON.stringify(diagnosticReason)}})}`,arguments:objects.map(objectId=>({objectId})),returnByValue:true}) as {result?:{value?:PageResult};exceptionDetails?:unknown};
+    if(result.exceptionDetails||!result.result?.value)return failed("receipt");
+    const value=result.result.value;
+    if(diagnosticReason&&value.status!=="ready"&&!value.reason.startsWith(diagnosticReason))return {status:"waiting",reason:diagnosticReason+"-dom"};
+    return value;
   }catch{return {status:"refused",reason:"images-workspace-ax-uncertain"};}
   finally{if(timer)clearTimeout(timer);if(attached&&!contents.isDestroyed()&&contents.debugger.isAttached())try{contents.debugger.detach();}catch{}}
 }
 export async function readImagesWorkspace(contents:WebContents,stillSelected:()=>boolean):Promise<ImagesWorkspaceReceipt>{
-  const deadline=Date.now()+6000;let dispatched=false,previous="",stable=0,lastReason="images-workspace-loading";
+  const deadline=Date.now()+6000;let dispatched=false,previous="",stable=0,lastReason="images-workspace-loading";let observedTabLabels:string[]|undefined;
   const current=()=>!contents.isDestroyed()&&stillSelected()&&isImagesWorkspaceRoute(contents.getURL())&&Date.now()<deadline;
   while(current()){
     if(contents.isLoadingMainFrame()){await new Promise<void>(r=>setTimeout(r,120));continue;}
@@ -187,12 +216,12 @@ export async function readImagesWorkspace(contents:WebContents,stillSelected:()=
       }
       // A timed-out isolated execution may already have clicked the tab;
       // no automatic replay of that read-only navigation is permitted.
-      if(!result){dispatched=true;lastReason="images-workspace-receipt";stable=0;previous="";}
-      else if(result.status==="opened"){dispatched=true;lastReason=result.reason;stable=0;previous="";}
-      else if(result.status==="refused")return{outcome:"refused",reason:result.reason};
+      if(!result){observedTabLabels=undefined;dispatched=true;lastReason="images-workspace-receipt";stable=0;previous="";}
+      else if(result.status==="opened"){observedTabLabels=undefined;dispatched=true;lastReason=result.reason;stable=0;previous="";}
+      else if(result.status==="refused")return{outcome:"refused",reason:result.reason,...(result.observedTabLabels?{observedTabLabels:result.observedTabLabels}:{})};
       else if(result.status==="ready"&&Date.now()<deadline){const fingerprint=JSON.stringify(result.items);stable=previous===fingerprint?stable+1:1;previous=fingerprint;if(stable>=2)return{outcome:"confirmed",catalogue:{kind:"images",title:result.title,items:result.items,partial:result.partial}};}
-      else{stable=0;previous="";if(result.status==="waiting")lastReason=result.reason;}
-    }catch{dispatched=true;lastReason="images-workspace-isolated-context";stable=0;previous="";}finally{if(timer)clearTimeout(timer);}
+      else{stable=0;previous="";if(result.status==="waiting"){lastReason=result.reason;observedTabLabels=result.observedTabLabels;}}
+    }catch{observedTabLabels=undefined;dispatched=true;lastReason="images-workspace-isolated-context";stable=0;previous="";}finally{if(timer)clearTimeout(timer);}
     await new Promise<void>(r=>setTimeout(r,150));
-  }return{outcome:"uncertain",reason:lastReason};
+  }return{outcome:"uncertain",reason:lastReason,...(observedTabLabels?{observedTabLabels}:{})};
 }
