@@ -82,7 +82,10 @@ function spaceCatalogue(expiresAt, paint, clip) {
         const name = cols[1], links = [...name.querySelectorAll('a[data-library-item-action]')], titles = [...name.querySelectorAll('span[data-library-item-title]')], link = links[0], title = titles[0];
         // The visible title may sit inside an inline presentation wrapper.
         // The exact typed anchor must still uniquely own it and the row.
-        const shape = [links.length === 1 && row.querySelectorAll('a[data-library-item-action]').length === 1, titles.length === 1 && row.querySelectorAll('[data-library-item-title]').length === 1, link instanceof HTMLAnchorElement, Boolean(link && title && link.contains(title) && title.closest('a') === link), Boolean(link && shown(link)), Boolean(link && !link.hasAttribute('download') && !link.hasAttribute('target')), Boolean(link && !link.querySelector('a,button,input,textarea,select,[role="button"],[contenteditable],iframe'))];
+        // The link itself can be boxless; the admitted visible object is its
+        // exact painted title, not an interaction with the anchor's rectangle.
+        // A hidden/clip/opacity ancestor still defeats the title's full proof.
+        const shape = [links.length === 1 && row.querySelectorAll('a[data-library-item-action]').length === 1, titles.length === 1 && row.querySelectorAll('[data-library-item-title]').length === 1, link instanceof HTMLAnchorElement, Boolean(link && title && link.contains(title) && title.closest('a') === link), Boolean(title && shown(title)), Boolean(link && !link.hasAttribute('download') && !link.hasAttribute('target')), Boolean(link && !link.querySelector('a,button,input,textarea,select,[role="button"],[contenteditable],iframe'))];
         shape.forEach((ok, index) => { if (ok)
             linkShape[index]++; });
         if (shape.some(ok => !ok) || !(link instanceof HTMLAnchorElement) || !title)
