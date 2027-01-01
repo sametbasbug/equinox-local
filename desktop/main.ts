@@ -21,6 +21,7 @@ import { createCompanionController } from "./companion.js";
 import type { CompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
 import {hasTemporaryMarker,exactTemporaryHome,temporaryProbe} from "./assistant-temporary.js";
+import {createAssistantTemporaryConversation} from "./assistant-temporary-conversation.js";
 import { openAssistantSession, restorableAssistantUrl, type SavedAssistantTab } from "./assistant-session.js";
 import { createEmbeddedChat, type EmbeddedChatLoadState } from "./embedded-chat.js";
 import type { AssistantProviderAction, AssistantProviderReceipt, AssistantProviderSnapshot, AssistantNativeMenuReceipt, AssistantProjectMenuReceipt, AssistantProjectCreateReceipt, AssistantHistoryCatalogueRow } from "./assistant-provider-adapter.js";
@@ -82,7 +83,7 @@ type AssistantSidebarProjectReview={id:string;title:string;route:string;operatio
 type AssistantTerminalReview={tokenHash:string;route:string;tokenless:boolean;outcome:Exclude<AssistantReviewReceipt["outcome"],"unresolved">};
 type AssistantTranscriptSession=AssistantTranscriptTarget&{token:string;phase:"menu"|"more"|"feedback"|"fork"|"retry-confirm"|"editing"|"uncertain"};
 type AssistantTranscriptTerminal={token:string;route:string;receipt:AssistantTranscriptReceipt};
-type AssistantTab={historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;saved?:SavedAssistantTab;
+type AssistantTab={historyGeneration?:number;id:string;view:AssistantView;title:string;working:boolean;worker:boolean;loadState:EmbeddedChatLoadState;nativeDraftPresent:boolean;actionUncertain:boolean;ephemeral?:true;temporarySession?:ReturnType<typeof createAssistantTemporaryConversation>;saved?:SavedAssistantTab;
   readyEvidence?:AssistantReadyEvidence;actionReview?:AssistantActionReview;terminalReview?:AssistantTerminalReview;sidebarProjectReview?:AssistantSidebarProjectReview;providerDraftPresent?:boolean;attachmentSession?:AssistantAttachmentSession;sidebarActions?:ReturnType<typeof createAssistantSidebarActions>;projectSources?:ReturnType<typeof createAssistantProjectSources>;transcriptActions?:ReturnType<typeof createAssistantTranscriptActions>;transcriptSession?:AssistantTranscriptSession;transcriptTerminal?:AssistantTranscriptTerminal;transcriptCopyDigest?:string};
 let embeddedChat: AssistantView | null = null;
 const assistantTabs=new Map<string,AssistantTab>();
@@ -895,7 +896,7 @@ function removeAssistantTab(id:string){
   const ids=[...assistantTabs.keys()],index=ids.indexOf(id);
   assistantTabs.delete(id);
   if(selectedAssistantTab===id){clearAssistantHistoryCatalogue();closeAccountSettingsView("tab-removed");++assistantSelectionEpoch;selectedAssistantTab=null;embeddedChat=null;}
-  tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.projectSources?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();
+  tab.temporarySession?.dispose();tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.projectSources?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();
   if(!selectedAssistantTab){
     const next=ids[index-1]??ids[index+1];
     if(next&&assistantTabs.has(next))selectAssistantTab(next);
@@ -907,7 +908,7 @@ function removeAssistantTab(id:string){
 function disposeAssistantTabs(){
   clearAssistantHistoryCatalogue();closeAccountSettingsView("dispose");
   assistantBounds=null;assistantProjectionActive=false;++assistantSelectionEpoch;assistantHumanActionId=null;selectedAssistantTab=null;embeddedChat=null;
-  for(const tab of assistantTabs.values()){tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.projectSources?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();}
+  for(const tab of assistantTabs.values()){tab.temporarySession?.dispose();tab.attachmentSession?.dispose();tab.sidebarActions?.dispose();tab.projectSources?.dispose();tab.transcriptActions?.dispose();tab.view.dispose();}
   assistantTabs.clear();
 }
 function cleanupPresentation(): void {
@@ -1220,9 +1221,10 @@ ipcMain.handle("equinox-shell:assistant-presentation", async(event,active:unknow
   if(hasTemporaryMarker(view.contents.getURL()))latchAssistantTemporary(tab);
   if(tab.ephemeral){
     const same=()=>assistantProjectionActive&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&assistantTabs.get(id)===tab&&embeddedChat===view;
-    const verified=exactTemporaryHome(view.contents.getURL())&&await temporaryProbe(view.contents,"blank",same);
+    tab.temporarySession??=createAssistantTemporaryConversation(view.contents);
+    const temporary=await tab.temporarySession.snapshot(same);
     if(!same())return null;
-    return {tabId:id,snapshot:{...presentationUnavailable("provider",verified?"temporary-verified":"temporary-unverified"),title:"Temporary chat",ephemeral: true,temporaryVerified:verified}};
+    return {tabId:id,snapshot:{...presentationUnavailable("provider",temporary.verified?"temporary-verified":"temporary-unverified"),title:"Temporary chat",ephemeral: true,temporaryVerified:temporary.verified,temporary}};
   }
   const projectSources=tab.projectSources?.observe();
   if(projectSources)return {tabId:id,snapshot:{...presentationUnavailable("loading","project-source-menu-active"),route:projectSources.route,projectSources}};
@@ -1470,6 +1472,18 @@ ipcMain.handle("equinox-shell:assistant-temporary-open",async(event,value:unknow
     }
     return{outcome:"uncertain"};
   },{outcome:"refused"});}finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
+});
+// Dedicated private text-only send. No route or provider IDs come from the
+// renderer, and no ordinary composer/history/task mutation is admitted.
+ipcMain.handle("equinox-shell:assistant-temporary-send",async(event,value:unknown)=>{
+  const refused={outcome:"refused" as const};
+  if(!trustedSender(event)||quitting||!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==3)return refused;
+  const {tabId,token,text}=value as Record<string,unknown>,id=selectedAssistantTab,view=embeddedChat,epoch=assistantSelectionEpoch,tab=id?assistantTabs.get(id):null,session=tab?.temporarySession;
+  const compatible=()=>Boolean(trustedSender(event)&&!quitting&&assistantProjectionActive&&window?.isVisible()&&!window.isMinimized()&&id&&id===tabId&&selectedAssistantTab===id&&assistantSelectionEpoch===epoch&&tab&&assistantTabs.get(id)===tab&&view&&embeddedChat===view&&tab.ephemeral===true&&!tab.worker&&tab.temporarySession===session&&assistantBounds===null&&!view.isProviderPresented());
+  if(!id||!tab||!view||!session||!compatible()||assistantHumanActionId!==null||typeof token!=="string"||token.length>256||typeof text!=="string"||!text.trim()||text.length>12000||/[\u0000\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text))return refused;
+  assistantHumanActionId=id;
+  try{return await view.workerContinuity.withProviderMutation(async()=>compatible()?session.send(token,text,compatible):refused,refused);}
+  finally{if(assistantHumanActionId===id)assistantHumanActionId=null;}
 });
 // New Project is a separate exact native draft, never a generic provider
 // action or guessed destination. Only a real local Create gesture submits.

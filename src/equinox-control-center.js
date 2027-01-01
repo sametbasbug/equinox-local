@@ -680,6 +680,9 @@ let assistantRequiredReview = null;
 let assistantSignInBusy = false;
 let assistantSelectedTab = null;
 const assistantEphemeralTabs = new Set();
+let temporaryDraftTab = null;
+const temporaryDrafts = new Map();
+const temporaryPending = new Map();
 let assistantProviderOpen = false, assistantProviderReason = "";
 let assistantProviderDetail = null;
 let assistantInitialHydration = null;
@@ -2495,10 +2498,10 @@ function renderAssistantSidebar(snapshot) {
         const canTemporary = item.id === "temporary" && current?.temporaryAvailable === true && !locked && !!window.equinoxShell?.assistantTemporaryOpen;
         if (canTemporary) {
             row.disabled = false;
-            row.title = localizeUiText(item.label) + " · " + localizeUiText("Preview (read-only)");
+            row.title = localizeUiText(item.label) + " · " + localizeUiText("Text only");
             row.setAttribute("aria-label", row.title);
             status.hidden = false;
-            status.textContent = localizeUiText("Preview (read-only)");
+            status.textContent = localizeUiText("Text only");
         }
         row.onclick = event => { if (!event.isTrusted || row.disabled || item.id !== "temporary")
             return; void openNativeTemporary(); };
@@ -3605,7 +3608,7 @@ function renderAssistantMessages(snapshot) {
     const host = $("assistant-native-messages"), feed = $("assistant-native-feed");
     // Only verified projected messages are shown. Passive rows are safe to
     // render without conveying any authority to interact with the conversation.
-    const messages = assistantDisplayableSnapshot(snapshot) ? snapshot.messages : [];
+    const messages = snapshot?.ephemeral && snapshot.temporary?.verified ? snapshot.temporary.messages : assistantDisplayableSnapshot(snapshot) ? snapshot.messages : [];
     const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 100;
     const old = new Map([...host.children].map(node => [node.dataset.messageId, node]));
     const user = observedAssistantUser(snapshot);
@@ -3958,6 +3961,59 @@ function renderAssistantAttachment() {
             void invokeAssistantAttachment("acknowledge"); });
     }
 }
+function renderTemporaryComposer(ephemeral, snapshot) {
+    const form = $("assistant-native-temporary-form"), input = $("assistant-native-temporary-input"), send = $("assistant-native-temporary-send"), note = $("assistant-native-temporary-note");
+    if (!ephemeral || temporaryDraftTab !== assistantSelectedTab) {
+        if (temporaryDraftTab && assistantEphemeralTabs.has(temporaryDraftTab))
+            temporaryDrafts.set(temporaryDraftTab, input.value);
+        temporaryDraftTab = ephemeral ? assistantSelectedTab : null;
+        input.value = temporaryDraftTab ? temporaryDrafts.get(temporaryDraftTab) ?? "" : "";
+    }
+    form.hidden = !ephemeral;
+    if (!ephemeral || !assistantSelectedTab)
+        return;
+    const state = snapshot?.temporary, pending = temporaryPending.get(assistantSelectedTab);
+    if (pending && state?.verified && state.messages.length > pending.prefix.length && pending.prefix.every((id, i) => state.messages[i]?.id === id) && state.messages.slice(pending.prefix.length).filter(m => m.role === "user").length === 1 && state.messages.slice(pending.prefix.length).find(m => m.role === "user")?.text === pending.text) {
+        if (input.value === pending.text)
+            input.value = "";
+        temporaryDrafts.delete(assistantSelectedTab);
+        temporaryPending.delete(assistantSelectedTab);
+    }
+    input.readOnly = !state?.verified || state.uncertain === true || !!assistantNativeAction || state.working || !state.canSend || temporaryPending.has(assistantSelectedTab);
+    send.disabled = input.readOnly || !state?.token || !input.value.trim();
+    note.textContent = localizeUiText(state?.uncertain || temporaryPending.has(assistantSelectedTab) && !assistantNativeAction ? "Temporary send could not be verified. No message will be repeated. Close this tab to leave." : state?.working ? "Agent is responding…" : state?.verified ? (state.canSend ? "Temporary chat message" : "Temporary message controls unavailable.") : "Temporary chat could not be verified.");
+}
+async function sendTemporaryComposer() {
+    const bridge = window.equinoxShell, current = assistantPresentationSnapshot, input = $("assistant-native-temporary-input"), state = current?.snapshot.temporary;
+    const text = input.value;
+    if (!bridge?.assistantTemporarySend || !current || !assistantEphemeralTabs.has(current.tabId) || current.tabId !== assistantSelectedTab || !state?.verified || !state.canSend || !state.token || state.uncertain || !!assistantNativeAction || input.readOnly || temporaryPending.has(current.tabId) || !text.trim())
+        return;
+    const pending = { text, prefix: state.messages.map(m => m.id) };
+    temporaryPending.set(current.tabId, pending);
+    const action = { tabId: current.tabId, key: null, kind: "temporary-send" };
+    assistantNativeAction = action;
+    try {
+        const request = bridge.assistantTemporarySend({ tabId: current.tabId, token: state.token, text });
+        renderAssistantPresentation();
+        const result = await request;
+        if (result.outcome === "confirmed") {
+            if (assistantSelectedTab === current.tabId && input.value === text)
+                input.value = "";
+            temporaryDrafts.delete(current.tabId);
+            if (temporaryPending.get(current.tabId) === pending)
+                temporaryPending.delete(current.tabId);
+        }
+        else if (result.outcome === "refused" && temporaryPending.get(current.tabId) === pending)
+            temporaryPending.delete(current.tabId);
+    }
+    catch { /* No retry: the private send may already have been delivered. */ }
+    finally {
+        if (assistantNativeAction === action)
+            assistantNativeAction = null;
+        invalidateAssistantPresentation(false);
+        renderAssistantPresentation();
+    }
+}
 function renderAssistantPresentation() {
     if (!$("assistant-presentation"))
         return;
@@ -3970,13 +4026,14 @@ function renderAssistantPresentation() {
     const ready = assistantReadySnapshot(snapshot), attachmentLocked = attachmentBlocksTab(assistantSelectedTab);
     const ephemeral = privateTab || snapshot?.ephemeral === true;
     $("assistant-native-form").hidden = ephemeral;
+    renderTemporaryComposer(ephemeral, snapshot);
     // Keep the app-owned sidebar and tab strip even during a special,
     // explicitly identified provider security or draft interaction.
     const nativeMain = $("assistant-native-layout").querySelector(".assistant-native-main");
     nativeMain.hidden = assistantProviderOpen;
     $("assistant-provider-panel").hidden = !assistantProviderOpen;
     $("assistant-native-title").textContent = ephemeral ? localizeUiText("Temporary chat") : display?.title || snapshot?.title || localizeUiText("New chat");
-    const progress = assistantNativeAction ? (assistantNativeAction.kind === "temporary-open" ? "Opening temporary chat…" : assistantNativeAction.kind === "send" ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : assistantNativeAction.kind === "history-more" ? "Loading more conversations…" : "Opening conversation…") :
+    const progress = assistantNativeAction ? (assistantNativeAction.kind === "temporary-open" ? "Opening temporary chat…" : (assistantNativeAction.kind === "send" || assistantNativeAction.kind === "temporary-send") ? "Sending message…" : assistantNativeAction.kind === "stop" ? "Stopping response…" : assistantNativeAction.kind === "remove-tool" ? "Removing selected tool…" : assistantNativeAction.kind === "attachment-pick" ? "Preparing files for ChatGPT…" : assistantNativeAction.kind === "attachment-remove" ? "Removing attached file…" : assistantNativeAction.kind === "attachment-send" ? "Sending message and files…" : assistantNativeAction.kind === "attachment-acknowledge" ? "Finishing attachment review…" : assistantNativeAction.kind === "project-open" ? "Opening project…" : assistantNativeAction.kind === "project-disclosure" ? "Updating project chats…" : assistantNativeAction.kind === "project-tab" ? "Switching project section…" : assistantNativeAction.kind === "history-more" ? "Loading more conversations…" : "Opening conversation…") :
         snapshot?.working ? "Agent is responding…" : assistantAwaitingRefresh;
     const unsupported = snapshot?.status === "provider" && !assistantProviderOpen;
     const signedOut = snapshot?.reason === "sign-in";
@@ -3988,12 +4045,12 @@ function renderAssistantPresentation() {
         setText("assistant-native-status", stateLabel);
     renderAssistantSidebar(display);
     const feed = $("assistant-native-feed"), followLatest = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 100;
-    renderAssistantMessages(display);
+    renderAssistantMessages(ephemeral ? snapshot : display);
     if (ephemeral) {
-        $("assistant-native-empty").hidden = false;
+        $("assistant-native-empty").hidden = !!snapshot?.temporary?.messages.length;
         $("assistant-native-welcome").textContent = localizeUiText("Temporary chat");
         $("assistant-native-empty-note").hidden = false;
-        setText("assistant-native-empty-note", snapshot?.temporaryVerified ? "Temporary chat is open. It will not be restored by Local. ChatGPT may retain a safety copy for up to 30 days. Sending is not yet available in this native mode. Close this tab to leave." : "Temporary chat could not be verified. This tab remains private and cannot be restored or used for ordinary chat. Close this tab to leave.");
+        setText("assistant-native-empty-note", snapshot?.temporaryVerified ? "Temporary chat is open. It will not be restored by Local. ChatGPT may retain a safety copy for up to 30 days. Only text messages are verified in this mode. Close this tab to leave." : "Temporary chat could not be verified. This tab remains private and cannot be restored or used for ordinary chat. Close this tab to leave.");
         $("assistant-native-retry").hidden = true;
         $("assistant-native-sign-in").hidden = true;
     }
@@ -5239,8 +5296,11 @@ function observeAssistantTabSelection(value) {
     }
     const wanted = new Set(value.tabs.map(tab => tab.id));
     for (const id of assistantEphemeralTabs)
-        if (!wanted.has(id))
+        if (!wanted.has(id)) {
             assistantEphemeralTabs.delete(id);
+            temporaryPending.delete(id);
+            temporaryDrafts.delete(id);
+        }
     for (const tab of value.tabs)
         if (tab.ephemeral === true)
             rememberAssistantEphemeral(tab.id);
@@ -5796,6 +5856,14 @@ function bindAssistantPresentation() {
             return;
         void sendAssistantComposer(event);
     });
+    $("assistant-native-temporary-form").addEventListener("submit", event => event.preventDefault());
+    $("assistant-native-temporary-send").addEventListener("click", event => { if (event.isTrusted)
+        void sendTemporaryComposer(); });
+    $("assistant-native-temporary-input").addEventListener("input", () => renderAssistantPresentation());
+    $("assistant-native-temporary-input").addEventListener("keydown", event => { if (event.isTrusted && !event.isComposing && !event.repeat && event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        void sendTemporaryComposer();
+    } });
     $("assistant-native-form").addEventListener("submit", event => {
         event.preventDefault();
         if (!attachmentBlocksTab(assistantSelectedTab))

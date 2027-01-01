@@ -93,6 +93,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
       if(operation!=="recover"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"sidebar-user-gesture"});
       return ipcRenderer.invoke("equinox-shell:assistant-sidebar-action",value);
     },
+    assistantTemporarySend:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-temporary-send",value):Promise.resolve({outcome:"refused"}),
     assistantTemporaryOpen:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-temporary-open",value):Promise.resolve({outcome:"refused"}),
     assistantProjectSources:(value:unknown)=>{
       const operation=value&&typeof value==="object"?(value as {operation?:unknown}).operation:undefined;

@@ -1931,3 +1931,4 @@ body:not(.chat-workspace-active) .service-list {
 .assistant-native-project-settings-preferences small { color:var(--muted);font-size:12px;text-align:end; }
 
 .assistant-project-instructions-show { justify-self:start; }
+.assistant-native-temporary-actions { display:flex;justify-content:flex-end;align-items:center;padding:0 2px 2px; }

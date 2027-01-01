@@ -16,6 +16,7 @@ import { prepareWindowsUninstallHandoff, UninstallCleanupError } from "./uninsta
 import { createCompanionController } from "./companion.js";
 import { openShellPreferences } from "./shell-preferences.js";
 import { hasTemporaryMarker, exactTemporaryHome, temporaryProbe } from "./assistant-temporary.js";
+import { createAssistantTemporaryConversation } from "./assistant-temporary-conversation.js";
 import { openAssistantSession, restorableAssistantUrl } from "./assistant-session.js";
 import { createEmbeddedChat } from "./embedded-chat.js";
 import { readOffscreenAssistantHistory, retireOffscreenAssistantHistory } from "./assistant-history-catalogue.js";
@@ -1140,6 +1141,7 @@ function removeAssistantTab(id) {
         selectedAssistantTab = null;
         embeddedChat = null;
     }
+    tab.temporarySession?.dispose();
     tab.attachmentSession?.dispose();
     tab.sidebarActions?.dispose();
     tab.projectSources?.dispose();
@@ -1168,6 +1170,7 @@ function disposeAssistantTabs() {
     selectedAssistantTab = null;
     embeddedChat = null;
     for (const tab of assistantTabs.values()) {
+        tab.temporarySession?.dispose();
         tab.attachmentSession?.dispose();
         tab.sidebarActions?.dispose();
         tab.projectSources?.dispose();
@@ -1550,10 +1553,11 @@ ipcMain.handle("equinox-shell:assistant-presentation", async (event, active = tr
         latchAssistantTemporary(tab);
     if (tab.ephemeral) {
         const same = () => assistantProjectionActive && selectedAssistantTab === id && assistantSelectionEpoch === epoch && assistantTabs.get(id) === tab && embeddedChat === view;
-        const verified = exactTemporaryHome(view.contents.getURL()) && await temporaryProbe(view.contents, "blank", same);
+        tab.temporarySession ??= createAssistantTemporaryConversation(view.contents);
+        const temporary = await tab.temporarySession.snapshot(same);
         if (!same())
             return null;
-        return { tabId: id, snapshot: { ...presentationUnavailable("provider", verified ? "temporary-verified" : "temporary-unverified"), title: "Temporary chat", ephemeral: true, temporaryVerified: verified } };
+        return { tabId: id, snapshot: { ...presentationUnavailable("provider", temporary.verified ? "temporary-verified" : "temporary-unverified"), title: "Temporary chat", ephemeral: true, temporaryVerified: temporary.verified, temporary } };
     }
     const projectSources = tab.projectSources?.observe();
     if (projectSources)
@@ -1900,6 +1904,25 @@ ipcMain.handle("equinox-shell:assistant-temporary-open", async (event, value) =>
             }
             return { outcome: "uncertain" };
         }, { outcome: "refused" });
+    }
+    finally {
+        if (assistantHumanActionId === id)
+            assistantHumanActionId = null;
+    }
+});
+// Dedicated private text-only send. No route or provider IDs come from the
+// renderer, and no ordinary composer/history/task mutation is admitted.
+ipcMain.handle("equinox-shell:assistant-temporary-send", async (event, value) => {
+    const refused = { outcome: "refused" };
+    if (!trustedSender(event) || quitting || !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3)
+        return refused;
+    const { tabId, token, text } = value, id = selectedAssistantTab, view = embeddedChat, epoch = assistantSelectionEpoch, tab = id ? assistantTabs.get(id) : null, session = tab?.temporarySession;
+    const compatible = () => Boolean(trustedSender(event) && !quitting && assistantProjectionActive && window?.isVisible() && !window.isMinimized() && id && id === tabId && selectedAssistantTab === id && assistantSelectionEpoch === epoch && tab && assistantTabs.get(id) === tab && view && embeddedChat === view && tab.ephemeral === true && !tab.worker && tab.temporarySession === session && assistantBounds === null && !view.isProviderPresented());
+    if (!id || !tab || !view || !session || !compatible() || assistantHumanActionId !== null || typeof token !== "string" || token.length > 256 || typeof text !== "string" || !text.trim() || text.length > 12000 || /[\u0000\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text))
+        return refused;
+    assistantHumanActionId = id;
+    try {
+        return await view.workerContinuity.withProviderMutation(async () => compatible() ? session.send(token, text, compatible) : refused, refused);
     }
     finally {
         if (assistantHumanActionId === id)
