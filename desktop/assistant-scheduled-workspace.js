@@ -1,10 +1,10 @@
-import { createWorkspacePaintProof } from "./assistant-workspace-paint.js";
+import { createWorkspacePaintProof, applyWorkspaceExplicitClip } from "./assistant-workspace-paint.js";
 // A read-only, bounded projection from the genuine Scheduled table. No
 // provider click, form, task detail prompt, internal state, or arbitrary JS.
-function scheduledCatalogue(expiresAt, paint) {
+function scheduledCatalogue(expiresAt, paint, clip) {
     if (location.href !== "https://chatgpt.com/scheduled" || Date.now() >= expiresAt || document.readyState === "loading")
         return { reason: "workspace-scheduled-route" };
-    const { shown, clean, paintedLeaf, audit, activePopup } = paint(expiresAt);
+    const { shown, clean, paintedLeaf, audit, activePopup } = paint(expiresAt, clip);
     const rawMains = [...document.querySelectorAll('main[data-app-shell-main-surface]')];
     if (rawMains.length > 8)
         return { reason: "workspace-scheduled-owner-budget" };
@@ -90,7 +90,7 @@ export async function readScheduledWorkspace(contents, stillSelected) {
         const expiresAt = Math.min(deadline, Date.now() + 1300);
         let timer;
         try {
-            const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1013, [{ code: `(${scheduledCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()})` }]),
+            const result = await Promise.race([contents.executeJavaScriptInIsolatedWorld(1013, [{ code: `(${scheduledCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()},${applyWorkspaceExplicitClip.toString()})` }]),
                 new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })]);
             const catalogue = result?.catalogue;
             if (result?.reason && /^workspace-scheduled-[a-z0-9-]{1,48}$/u.test(result.reason))

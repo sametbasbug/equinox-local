@@ -1,12 +1,12 @@
 import type { WebContents } from "electron";
 import type { AssistantWorkspaceCatalogue, AssistantWorkspaceReceipt } from "./assistant-scheduled-workspace.js";
-import {createWorkspacePaintProof} from "./assistant-workspace-paint.js";
+import {createWorkspacePaintProof,applyWorkspaceExplicitClip} from "./assistant-workspace-paint.js";
 
 // Only exact visible names and the existing provider file/page label.
 // No preview/editor text, page content, identifiers, links, exports or clicks.
-function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof):{catalogue?:AssistantWorkspaceCatalogue;reason?:string}{
+function spaceCatalogue(expiresAt:number,paint:typeof createWorkspacePaintProof,clip:typeof applyWorkspaceExplicitClip):{catalogue?:AssistantWorkspaceCatalogue;reason?:string}{
   if(location.href!=="https://chatgpt.com/space"||Date.now()>=expiresAt||document.readyState==="loading")return {reason:"workspace-space-route"};
-  const {shown,clean,paintedLeaf,audit,activePopup}=paint(expiresAt);
+  const {shown,clean,paintedLeaf,audit,activePopup}=paint(expiresAt,clip);
   const rawMains=[...document.querySelectorAll('main[data-app-shell-main-surface]')];
   if(rawMains.length>8)return {reason:"workspace-space-owner-budget"};
   const mains=rawMains.filter(shown);
@@ -67,7 +67,7 @@ export async function readSpaceWorkspace(contents:WebContents,stillSelected:()=>
     if(!compatible()){await new Promise<void>(resolve=>setTimeout(resolve,120));continue;}
     const expiresAt=Math.min(deadline,Date.now()+1300);let timer:ReturnType<typeof setTimeout>|undefined;
     try{
-      const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1014,[{code:`(${spaceCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()})`}]),
+      const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1014,[{code:`(${spaceCatalogue.toString()})(${expiresAt},${createWorkspacePaintProof.toString()},${applyWorkspaceExplicitClip.toString()})`}]),
         new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expiresAt-Date.now()));})]) as {catalogue?:AssistantWorkspaceCatalogue;reason?:string}|null;
       const catalogue=result?.catalogue;if(result?.reason&&/^workspace-space-[a-z0-9-]{1,48}$/u.test(result.reason))lastReason=result.reason;
       if(!compatible())break;

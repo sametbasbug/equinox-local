@@ -1,4 +1,5 @@
 import type { WebContents } from "electron";
+import {applyWorkspaceExplicitClip} from "./assistant-workspace-paint.js";
 
 export type PluginsWorkspaceItem = {
   title: string;
@@ -42,7 +43,7 @@ type PageResult =
 // This isolated read projects only public-facing directory cards from the
 // exact observed provider /plugins page. It does not click, read private
 // application metadata, install anything, or return route IDs to the UI.
-function pagePluginsWorkspace(query: string, expiresAt: number): PageResult {
+function pagePluginsWorkspace(query: string, expiresAt: number, explicitClip:typeof applyWorkspaceExplicitClip): PageResult {
   const refuse = (reason: string): PageResult => ({ status: "refused", reason });
   const wait = (reason: string): PageResult => ({ status: "waiting", reason });
   const normalize = (text: string) => text.replace(/\s+/gu, " ").trim();
@@ -75,7 +76,7 @@ function pagePluginsWorkspace(query: string, expiresAt: number): PageResult {
       const style = getComputedStyle(ancestor);
       if (style.display === "none" || style.visibility !== "visible" || style.contentVisibility === "hidden") return no(4);
       if(Number(style.opacity)<=0)return no(5);
-      if(style.clipPath&&style.clipPath!=="none"||style.clip&&style.clip!=="auto")return no(6);
+      const clipCode=explicitClip(ancestor,style,bounds,expiresAt);if(clipCode)return no(clipCode);
       if(/opacity\(\s*0(?:\.0+)?%?\s*\)/iu.test(style.filter)||style.maskImage&&style.maskImage!=="none")return no(7);
       if (ancestor !== node && !noClipBox(ancestor,style) && (paintContains(style) || clips(style.overflowX) || clips(style.overflowY))) {
         const paint = paintContains(style), r = ancestor.getBoundingClientRect();
@@ -274,7 +275,7 @@ export async function readPluginsWorkspace(
     const expiresAt = Math.min(deadline, Date.now() + 1300);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const code = `(${pagePluginsWorkspace.toString()})(${JSON.stringify(query || "")},${expiresAt})`;
+      const code = `(${pagePluginsWorkspace.toString()})(${JSON.stringify(query || "")},${expiresAt},${applyWorkspaceExplicitClip.toString()})`;
       const result = await Promise.race([
         contents.executeJavaScriptInIsolatedWorld(1012, [{ code }]),
         new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), Math.max(1, expiresAt - Date.now())); })
