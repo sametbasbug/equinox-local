@@ -2367,7 +2367,7 @@ async function openAssistantWorkspace(kind, anchor) {
         return;
     }
     title.textContent = kind === "plugins" ? localizeUiText(catalogue.title) : catalogue.title;
-    note.textContent = localizeUiText(kind === "space" ? "Recommended Space items only. Documents cannot be opened or modified here." : kind === "images" ? "Verified image titles only. Thumbnails, generation, viewing and downloads are unavailable here." : catalogue.partial ? "Only verified visible entries are shown. Changes are unavailable in Assistant." : "Read-only provider catalogue. Changes are unavailable in Assistant.");
+    note.textContent = localizeUiText(kind === "space" ? "Selected Space items only. Documents cannot be opened or modified here." : kind === "images" ? "Verified image titles only. Thumbnails, generation, viewing and downloads are unavailable here." : catalogue.partial ? "Only verified visible entries are shown. Changes are unavailable in Assistant." : "Read-only provider catalogue. Changes are unavailable in Assistant.");
     const search = document.createElement("input");
     search.type = "search";
     search.placeholder = localizeUiText("Filter displayed entries");
@@ -2397,12 +2397,12 @@ async function openAssistantWorkspace(kind, anchor) {
             row.append(label);
             if (item.detail) {
                 const detail = document.createElement("span");
-                detail.textContent = kind === "scheduled" ? localizeUiText("Next run") + ": " + item.detail : item.detail;
+                detail.textContent = item.detail;
                 row.append(detail);
             }
             if (item.status) {
                 const status = document.createElement("small");
-                status.textContent = kind === "scheduled" ? localizeUiText("Schedule") + ": " + item.status : item.status;
+                status.textContent = item.status;
                 row.append(status);
             }
             body.append(row);

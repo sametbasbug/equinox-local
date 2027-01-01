@@ -23,16 +23,27 @@ function spaceCatalogue(expiresAt, paint, clip) {
         return { reason: "workspace-space-heading-" + [Math.min(999, candidates.length), Math.min(999, candidates.filter(shown).length), Math.min(999, candidates.filter(n => clean(n.textContent, 80) === "Space").length), candidates.length === 1 ? audit(candidates[0]) : 0].join("-") };
     }
     const tabs = [...main.querySelectorAll('[role="tablist"]')].filter(shown);
-    const selected = tabs.length === 1 ? [...tabs[0].querySelectorAll('[role="tab"][aria-selected="true"]')].filter(shown) : [];
-    if (selected.length !== 1 || !(selected[0] instanceof HTMLButtonElement) || selected[0].type !== "button" || selected[0].form)
-        return { reason: "workspace-space-tab" };
-    const recommendation = clean(selected[0].textContent, 80);
-    if (!["Önerilen", "Recommended"].includes(recommendation) || !headingName(selected[0], recommendation))
-        return { reason: "workspace-space-tab-label" };
-    const grids = [...main.querySelectorAll('[role="grid"]')].filter(shown), grid = grids[0];
-    const group = recommendation === "Önerilen" ? "Önerilen içerik" : "Recommended content";
-    if (grids.length !== 1 || !grid || grid.getAttribute('aria-label') !== group || grid.getAttribute('aria-multiselectable') !== "true" || grid.getAttribute('tabindex') !== "-1")
-        return { reason: "workspace-space-grid" };
+    const selected = tabs.length === 1 ? [...tabs[0].querySelectorAll('[role="tab"][aria-selected="true"]')] : [];
+    if (selected.length !== 1 || !(selected[0] instanceof HTMLButtonElement) || selected[0].type !== "button" || selected[0].form || !shown(selected[0]) || selected[0].closest('[role="tablist"]') !== tabs[0])
+        return { reason: "workspace-space-tab-" + [Math.min(999, tabs.length), Math.min(999, selected.length), selected[0] && shown(selected[0]) ? 1 : 0].join("-") };
+    const tab = selected[0], recommendation = clean(tab.innerText, 80), grids = [...main.querySelectorAll('[role="grid"]')].filter(shown), grid = grids[0];
+    const gridLabel = clean(grid?.getAttribute('aria-label'), 100);
+    if (grids.length !== 1 || !grid || !gridLabel || grid.hasAttribute('aria-labelledby') || grid.getAttribute('aria-multiselectable') !== "true" || grid.getAttribute('tabindex') !== "-1" || grid.closest('[role="tablist"]'))
+        return { reason: "workspace-space-grid-" + [Math.min(999, grids.length), gridLabel ? 1 : 0, grid?.getAttribute('aria-multiselectable') === "true" ? 1 : 0, grid?.getAttribute('tabindex') === "-1" ? 1 : 0].join("-") };
+    // If the selected tab supplies a reciprocal panel reference, it must
+    // own this exact grid. Older actual Space surfaces expose the unique
+    // grid directly under main without a tabpanel; neither path is clicked.
+    const controls = tab.getAttribute("aria-controls"), panel = grid.closest('[role="tabpanel"]');
+    if (controls !== null) {
+        const refs = controls && !/\s/u.test(controls) ? document.querySelectorAll('#' + CSS.escape(controls)) : [];
+        const owner = refs.length === 1 ? refs[0] : undefined;
+        if (!owner || !main.contains(owner) || owner !== grid && owner !== panel || owner !== grid && (!tab.id || owner.getAttribute('aria-labelledby') !== tab.id || document.querySelectorAll('#' + CSS.escape(tab.id)).length !== 1))
+            return { reason: "workspace-space-panel-owner" };
+    }
+    else if (panel && panel.getAttribute("aria-labelledby") && (!tab.id || panel.getAttribute("aria-labelledby") !== tab.id || document.querySelectorAll('#' + CSS.escape(tab.id)).length !== 1))
+        return { reason: "workspace-space-panel-owner" };
+    const knownTR = recommendation === "Önerilen" && gridLabel === "Önerilen içerik", knownEN = recommendation === "Recommended" && gridLabel === "Recommended content";
+    const group = knownTR || knownEN ? gridLabel : undefined;
     const rows = [...grid.querySelectorAll('[role="row"]')];
     if (!rows.length || rows.length > 160)
         return { reason: "workspace-space-rows" };
@@ -82,7 +93,7 @@ function spaceCatalogue(expiresAt, paint, clip) {
         if (path.startsWith('/space/page_')) {
             if (accessible !== label)
                 continue;
-            items.push({ title: label, group, status: recommendation === "Önerilen" ? "Sayfa" : "Page" });
+            items.push({ title: label, ...(group ? { group } : {}), status: knownTR ? "Sayfa" : "Page" });
         }
         else {
             if (!accessible.startsWith(label))
@@ -90,14 +101,14 @@ function spaceCatalogue(expiresAt, paint, clip) {
             const suffix = accessible.slice(label.length);
             if (!/^\.[a-z0-9]{1,8}$/iu.test(suffix))
                 continue;
-            items.push({ title: label, group, status: (recommendation === "Önerilen" ? "Dosya" : "File") + " · " + suffix });
+            items.push({ title: label, ...(group ? { group } : {}), status: (knownTR ? "Dosya" : "File") + " · " + suffix });
         }
         if (items.length >= 100)
             break;
     }
     if (!items.length || Date.now() >= expiresAt)
         return { reason: "workspace-space-item-proof-" + [rows.length, rowOK, columnsOK, linkOK, pathOK, labelOK].join("-") };
-    // Recommended content is intrinsically a partial library view; no claim
+    // The visible Space catalogue is intrinsically a partial library view; no claim
     // that all Space documents are loaded, visible or accessible.
     return { catalogue: { kind: "space", title: "Space", items, partial: true } };
 }

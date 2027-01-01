@@ -27,16 +27,21 @@ function scheduledCatalogue(expiresAt, paint, clip) {
     if (tables.length !== 1)
         return { reason: "workspace-scheduled-table" };
     const table = tables[0];
-    if (table.getAttribute('aria-label') !== (turkish ? "Zamanlanmış görevler" : "Scheduled tasks"))
+    if (!["Zamanlanmış görevler", "Scheduled tasks"].includes(table.getAttribute('aria-label') ?? ""))
         return { reason: "workspace-scheduled-table-label" };
     const headers = [...table.querySelectorAll('[role="columnheader"]')];
-    const headText = headers.map(e => clean(e.textContent, 100));
-    if (headers.length !== 3 || headText[0] !== (turkish ? "Görev" : "Task") || headText[1] !== (turkish ? "Sonraki çalıştırma" : "Next run") || headText[2] !== (turkish ? "Zamanlananlar" : "Schedule") ||
-        new Set(headers.map(e => e.closest('[role="row"]'))).size !== 1)
-        return { reason: "workspace-scheduled-columns" };
-    const header = headers[0].closest('[role="row"]');
-    if (!header || header.closest('[role="table"]') !== table)
-        return { reason: "workspace-scheduled-header-row" };
+    // This is a read-only catalogue. Exact table identity, three distinct
+    // owned visible headers and the already verified row shape establish
+    // columns without coupling the projection to mutable locale wording.
+    const headerRows = new Set(headers.map(e => e.closest('[role="row"]')));
+    const header = headers[0]?.closest('[role="row"]');
+    const names = headers.map(e => e instanceof HTMLElement ? clean(e.innerText, 100) : "");
+    const declared = headers.map(e => clean(e.getAttribute("aria-label"), 100));
+    const distinct = names.length === 3 && names.every(Boolean) && new Set(names).size === 3;
+    if (headers.length !== 3 || headerRows.size !== 1 || !header || header.closest('[role="table"]') !== table ||
+        headers.some(e => e.closest('[role="table"]') !== table || !shown(e) || e.querySelector('[role="columnheader"],[role="row"],[role="table"]')) ||
+        !distinct || declared.some((v, i) => v && v !== names[i]))
+        return { reason: "workspace-scheduled-columns-" + [Math.min(999, headers.length), Math.min(999, headers.filter(shown).length), Math.min(999, headerRows.size), names.every(Boolean) ? 1 : 0, distinct ? 1 : 0, header?.closest('[role="table"]') === table ? 1 : 0].join("-") };
     const allRows = [...table.querySelectorAll('[role="row"]')].filter(e => e !== header);
     if (allRows.length > 1000)
         return { reason: "workspace-scheduled-rows-budget" };

@@ -1856,7 +1856,7 @@ async function openAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"],anc
     }
     return;
   }
-  title.textContent=kind==="plugins"?localizeUiText(catalogue.title):catalogue.title;note.textContent=localizeUiText(kind==="space"?"Recommended Space items only. Documents cannot be opened or modified here.":kind==="images"?"Verified image titles only. Thumbnails, generation, viewing and downloads are unavailable here.":catalogue.partial?"Only verified visible entries are shown. Changes are unavailable in Assistant.":"Read-only provider catalogue. Changes are unavailable in Assistant.");
+  title.textContent=kind==="plugins"?localizeUiText(catalogue.title):catalogue.title;note.textContent=localizeUiText(kind==="space"?"Selected Space items only. Documents cannot be opened or modified here.":kind==="images"?"Verified image titles only. Thumbnails, generation, viewing and downloads are unavailable here.":catalogue.partial?"Only verified visible entries are shown. Changes are unavailable in Assistant.":"Read-only provider catalogue. Changes are unavailable in Assistant.");
   const search=document.createElement("input");search.type="search";search.placeholder=localizeUiText("Filter displayed entries");search.setAttribute("aria-label",search.placeholder);search.className="assistant-workspace-catalogue-search";dialog.insertBefore(search,body);
   function renderCatalogue(){
     body.replaceChildren();const query=search.value.trim().toLocaleLowerCase(state.language==="tr"?"tr-TR":"en-US");
@@ -1865,8 +1865,8 @@ async function openAssistantWorkspace(kind:AssistantWorkspaceRequest["kind"],anc
     let lastGroup="";
     for(const item of items){if(item.group&&item.group!==lastGroup){const heading=document.createElement("h3");heading.textContent=item.group;body.append(heading);lastGroup=item.group;}
       const row=document.createElement("article"),label=document.createElement("strong");label.textContent=item.title;row.append(label);
-      if(item.detail){const detail=document.createElement("span");detail.textContent=kind==="scheduled"?localizeUiText("Next run")+": "+item.detail:item.detail;row.append(detail);}
-      if(item.status){const status=document.createElement("small");status.textContent=kind==="scheduled"?localizeUiText("Schedule")+": "+item.status:item.status;row.append(status);}body.append(row);}
+      if(item.detail){const detail=document.createElement("span");detail.textContent=item.detail;row.append(detail);}
+      if(item.status){const status=document.createElement("small");status.textContent=item.status;row.append(status);}body.append(row);}
   }
   search.addEventListener("input",renderCatalogue);renderCatalogue();
 }

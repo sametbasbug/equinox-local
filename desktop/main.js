@@ -1854,7 +1854,13 @@ ipcMain.handle("equinox-shell:assistant-project-menu", async (event, value) => {
                         return { outcome: "refused", reason: "project-settings-host-stale", pending: true };
                     isolated.host.close();
                     delete tab.projectSettingsHost;
-                    return view.assistantProvider.sidebarProjectMenu(route, projectId, "close", isolated.primaryToken, undefined, compatible);
+                    const closed = await view.assistantProvider.sidebarProjectMenu(route, projectId, "close", isolated.primaryToken, undefined, compatible);
+                    // A confirmed, idle primary document whose exact closed menu is
+                    // retained by the detached compositor needs a fresh native page,
+                    // not a globally weakened popup guard or an unverified reload.
+                    if (closed.outcome === "confirmed" && closed.menuClosed === true && closed.retainedIdleMenu === true && compatible() && routeMatches() && !view.contents.isDestroyed() && !view.contents.isLoadingMainFrame())
+                        view.contents.reload();
+                    return closed;
                 }
                 const receipt = await isolated.host.adapter.sidebarProjectMenu("https://chatgpt.com/", projectId, operation, typeof token === "string" ? token : undefined, undefined, selected);
                 if (receipt.outcome === "confirmed" && receipt.settings && selected())

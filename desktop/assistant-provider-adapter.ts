@@ -47,7 +47,7 @@ export type AssistantProviderAction =
 export type AssistantProjectCreateReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;editor?:{token:string;label:"Project name";value:string;maxLength:number;memory:"Default memory"};pending?:boolean;menuClosed?:boolean;project?:{id:string;route:string}};
 export type AssistantProjectMenuItem={id:"settings"|"pin"|"unpin"|"share"|"rename"|"home"|"delete";label:string;disabled:boolean};
 export type AssistantProjectSettingsData={title:"Project settings";fields:Array<{id:"name"|"instructions";label:string;value?:string;readOnly:true;unavailableReason?:string;disclosureAvailable?:true}>;preferences:Array<{id:"memory"|"space-access"|"icon-color"|"sources"|"delete";label:string;detail?:string;selected?:boolean;disabled:true}>};
-export type AssistantProjectMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantProjectMenuItem[]};editor?:{token:string;label:string;value:string;maxLength:number};settings?:AssistantProjectSettingsData&{token:string};pending?:boolean;menuClosed?:boolean};
+export type AssistantProjectMenuReceipt={outcome:"confirmed"|"refused"|"uncertain";reason?:string;menu?:{token:string;items:AssistantProjectMenuItem[]};editor?:{token:string;label:string;value:string;maxLength:number};settings?:AssistantProjectSettingsData&{token:string};pending?:boolean;menuClosed?:boolean;retainedIdleMenu?:true};
 export type AssistantProviderReceipt = {
   outcome: "confirmed" | "refused" | "uncertain";
   reason?: string;
@@ -94,7 +94,7 @@ type NativeSidebarHistoryInput={operation:"scroll"|"verify"|"notify";document:st
 type NativeSidebarHistoryProbe={status:"dispatched"|"confirmed"|"waiting"|"at-end"|"refused";notifyAvailable?:boolean;diagnostic?:string;frameUnavailable?:boolean};
 type NativeSidebarHistoryAction={route:string;document:string;owner:NativeSidebarHistoryOwner;started:number;events:number;trusted:number;observer:number;hit:boolean;frame:boolean;notified:boolean;cleanup:()=>void};
 type NativeSidebarProjectInput={id:string;document:string;operation:"toggle"|"verify-toggle"|"select-tab"|"verify-tab"|"open-menu"|"read-menu"|"read-menu-owner"|"choose-home"|"choose-settings"|"read-settings"|"settings-show-instructions"|"settings-close"|"verify-settings-close"|"choose-rename"|"choose-pin"|"choose-unpin"|"read-rename"|"rename-save"|"rename-cancel"|"verify-rename"|"verify-transfer"|"close-menu"|"verify-close";expanded?:boolean;menuOnly?:boolean;text?:string};
-type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string;items?:AssistantProjectMenuItem[];settings?:AssistantProjectSettingsData};
+type NativeSidebarProjectProbe={status:"confirmed"|"dispatched"|"waiting"|"refused";title?:string;reason?:string;diagnostic?:string;items?:AssistantProjectMenuItem[];settings?:AssistantProjectSettingsData;retainedIdleMenu?:true};
 type NativeSidebarProjectAction={route:string;document:string;id:string;owner:NativeSidebarProjectOwner;settingsIdle?:NativeProjectCreateIdle;expanded?:boolean;menu?:HTMLElement;menuItems?:Array<{node:HTMLElement;item:AssistantProjectMenuItem}>;homeDispatched?:boolean;closed?:boolean;transfer?:"pinned"|"projects";settings?:{dialog?:HTMLElement;form?:HTMLFormElement;name?:HTMLInputElement;instructions?:HTMLTextAreaElement;space?:HTMLButtonElement;memory?:HTMLButtonElement;close?:HTMLButtonElement;files?:HTMLInputElement[];disclosure?:{details:HTMLDetailsElement;summary:HTMLElement;initiallyOpen:boolean;requested?:true;observed?:true;rawBaseline?:string};baseline?:{name:string;instructions?:string;space:boolean;memory:string};closed?:boolean};rename?:{dialog?:HTMLElement;form?:HTMLFormElement;field?:HTMLInputElement;save?:HTMLButtonElement;cancel?:HTMLButtonElement;expected?:string;dispatched?:boolean;cancelled?:boolean}};
 type ProjectComposerOwner={document:string;route:string;projectId:string;title:string;main:Element;row:Element;form:HTMLFormElement;composer:HTMLElement};
 type ProjectComposerInsertion={owner:ProjectComposerOwner;text:string};
@@ -2246,7 +2246,17 @@ function providerOperation(input:ProbeInput):ProbeResult {
         (!overflow.getAttribute("aria-controls")||overflow.getAttribute("aria-controls")===action.menu.id));
       const foreignOpen=all(document,'[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"],[role="listbox"][data-state="open"]').some(n=>n!==action.menu);
       const closed=collapsed&&!foreignOpen&&menus.every(n=>n===action.menu&&exiting)&&(!action.menu?.isConnected||exiting);
-      return closed?result("confirmed"):result("waiting",undefined,"project-menu-close-gate:"+[collapsed,exiting,foreignOpen,menus.length>0,Boolean(action.menu?.isConnected)].map(bit=>bit?1:0).join(""));
+      if(closed){
+        const receipt=result("confirmed");
+        // The detached renderer can keep a positively closed, still
+        // geometrically present Radix menu forever. Do not infer a safe
+        // document reload from that alone: reprove the exact original
+        // idle transcript/composer, no drafts, controls or foreign popup.
+        if(exiting&&action.closed&&action.settingsIdle&&action.menu&&createIdleStill(action.settingsIdle,null,action.menu))
+          receipt.sidebarProject!.retainedIdleMenu=true;
+        return receipt;
+      }
+      return result("waiting",undefined,"project-menu-close-gate:"+[collapsed,exiting,foreignOpen,menus.length>0,Boolean(action.menu?.isConnected)].map(bit=>bit?1:0).join(""));
     }
     if(!menus.length)return result("waiting",undefined,"sidebar-project-menu-not-open");
     if(menus.length!==1||!menus[0]!.matches('[role="menu"]')||!(menus[0] instanceof HTMLElement))return result("refused",undefined,"sidebar-project-menu-conflict");
@@ -4643,8 +4653,11 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       if(projectMenuSession===session)projectMenuSession=null;
       return{outcome:"confirmed",pending:false,menuClosed:true};
     };
+    let retainedIdleMenu=false;
     const observedClosed=async()=>{
-      if((await probe("verify-close"))?.status!=="confirmed")return false;
+      const check=await probe("verify-close");
+      if(check?.status!=="confirmed")return false;
+      retainedIdleMenu=check.retainedIdleMenu===true;
       projectMenuSession=null;return true;
     };
     const ownerOnly=async(reason:string):Promise<AssistantProjectMenuReceipt|null>=>{
@@ -4659,7 +4672,7 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       if(await observedClosed())return true;
       const dispatched=await probe("close-menu");
       if(dispatched?.status!=="dispatched")return false;
-      while(same()&&Date.now()<deadline){const check=await probe("verify-close");if(check?.status==="confirmed"){projectMenuSession=null;return true;}if(check?.reason)closeReason=check.reason;await delay(100);}
+      while(same()&&Date.now()<deadline){const check=await probe("verify-close");if(check?.status==="confirmed"){retainedIdleMenu=check.retainedIdleMenu===true;projectMenuSession=null;return true;}if(check?.reason)closeReason=check.reason;await delay(100);}
       return false;
     };
     try{
@@ -4770,7 +4783,10 @@ export function createAssistantProviderAdapter(contents:WebContents) {
       }
       if(operation==="close"){
         if(session!.phase==="acting"||session!.pendingChoice||["rename-opening","editing","settings-opening","settings"].includes(session!.phase))return uncertain("project-menu-action-pending");
-        if(await close())return finish();
+        if(await close()){
+          const terminal=finish();
+          return terminal.outcome==="confirmed"&&retainedIdleMenu?{...terminal,retainedIdleMenu:true}:terminal;
+        }
         session!.phase="uncertain";return uncertain(closeReason);
       }
       if(operation==="open"){

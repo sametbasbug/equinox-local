@@ -51,12 +51,17 @@ function pageImagesWorkspace(open:boolean,expiresAt:number,explicitClip:typeof a
   if(mains.length!==1){let code=0;if(rawMains.length===1){const b=bounds(rawMains[0]!,v=>{code=v;});if(b)code=9;}return wait("images-workspace-owner-"+[rawMains.length,mains.length,code].join("-"));}const main=mains[0]!;
   const headings=[...main.querySelectorAll('h1')].filter(shown),title=headings.length===1?painted(headings[0]!,100):"",tr=title==="Görselleştirme";
   if(!tr&&title!=="Images"){const first=headings.length===1?headings[0]:undefined;return wait("images-workspace-heading-"+[Math.min(9,headings.length),first&&["Görselleştirme","Images"].includes(clean(first.textContent,100))?1:0,first instanceof HTMLElement&&["Görselleştirme","Images"].includes(clean(first.innerText,100))?1:0].join("-"));}
-  const groups=[...main.querySelectorAll('[role="tablist"]')].filter(shown);
-  if(groups.length!==1||groups[0]!.getAttribute("aria-label")!==(tr?"Görsel prompt kategorileri":"Image prompt categories"))return wait("images-workspace-tabs");
+  const rawGroups=[...main.querySelectorAll('[role="tablist"]')],groups=rawGroups.filter(shown);
+  if(rawGroups.length!==1||groups.length!==1)return wait("images-workspace-tabs-"+[Math.min(999,rawGroups.length),Math.min(999,groups.length)].join("-"));
   const tablist=groups[0]!,tabs=[...tablist.querySelectorAll('[role="tab"]')];
-  if(tabs.length!==2||tabs.some(t=>!(t instanceof HTMLButtonElement)||t.type!=="button"||t.form||t.disabled||t.getAttribute("aria-disabled")==="true"||!shown(t)||t.querySelector('a,button,input,select,textarea,[role="button"],[href],[contenteditable],[tabindex]')||t.getAttribute('aria-label')||t.getAttribute('aria-labelledby')))return refuse("images-workspace-tab-proof");
-  const explore= tabs.find(t=>painted(t,60)===(tr?"Keşfet":"Explore")), yours=tabs.find(t=>painted(t,60)===(tr?"Görsellerin":"Your images"));
-  if(!explore||!yours||explore===yours)return wait("images-workspace-tab-label");
+  if(tabs.length!==2||tabs.some(t=>!(t instanceof HTMLButtonElement)||t.type!=="button"||t.form||t.disabled||t.getAttribute("aria-disabled")==="true"||!shown(t)||t.closest('[role="tablist"]')!==tablist||t.querySelector('a,button,input,select,textarea,[role="button"],[href],[contenteditable],[tabindex]')||t.getAttribute('aria-labelledby')))return refuse("images-workspace-tab-proof-"+[Math.min(999,tabs.length),Math.min(999,tabs.filter(shown).length)].join("-"));
+  const exactTab=(t:Element,names:string[])=>{const name=painted(t,60),aria=t.getAttribute("aria-label"),title=t.getAttribute("title");return names.includes(name)&&(!aria||clean(aria,60)===name)&&(!title||clean(title,60)===name);};
+  // Independent bilingual labels, not guessed locale from the heading or
+  // an unrelated tablist aria-label. Physical reciprocal panel proof
+  // below remains mandatory before the single personal-gallery click.
+  const explores=tabs.filter(t=>exactTab(t,["Keşfet","Explore"])),personal=tabs.filter(t=>exactTab(t,["Görsellerin","Your images"]));
+  const explore=explores[0],yours=personal[0];
+  if(explores.length!==1||personal.length!==1||!explore||!yours||explore===yours)return wait("images-workspace-tab-label-"+[explores.length,personal.length].join("-"));
   const panelNodes=[...main.querySelectorAll('[role="tabpanel"]')].filter(shown),panel=panelNodes[0];
   const owns=(tab:Element)=>panelNodes.length===1&&panel&&tab.id&&document.querySelectorAll('[id]').length<=5000&&[...document.querySelectorAll('[id]')].filter(e=>e.id===tab.id).length===1&&panel.getAttribute('aria-labelledby')===tab.id&&tab.getAttribute('aria-controls')===panel.id&&panel.id&&[...document.querySelectorAll('[id]')].filter(e=>e.id===panel.id).length===1;
   if(explore.getAttribute('aria-selected')==='true'&&yours.getAttribute('aria-selected')==='false'){
@@ -86,7 +91,7 @@ function pageImagesWorkspace(open:boolean,expiresAt:number,explicitClip:typeof a
   if(activePopup()||location.href!=="https://chatgpt.com/images/"||Date.now()>=expiresAt)return refuse("images-workspace-owner-changed");
   if(!items.length)return wait("images-workspace-image-proof");
   // Pagination is unverified; report only loaded visible tiles.
-  return{status:"ready",title:tr?"Görsellerin":"Your images",items,partial:true};
+  return{status:"ready",title:painted(yours,60),items,partial:true};
 }
 export async function readImagesWorkspace(contents:WebContents,stillSelected:()=>boolean):Promise<ImagesWorkspaceReceipt>{
   const deadline=Date.now()+6000;let dispatched=false,previous="",stable=0,lastReason="images-workspace-loading";
