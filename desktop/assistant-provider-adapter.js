@@ -2920,7 +2920,17 @@ function providerOperation(input) {
                 (!overflow.getAttribute("aria-controls") || overflow.getAttribute("aria-controls") === action.menu.id));
             const foreignOpen = all(document, '[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"],[role="listbox"][data-state="open"]').some(n => n !== action.menu);
             const closed = collapsed && !foreignOpen && menus.every(n => n === action.menu && exiting) && (!action.menu?.isConnected || exiting);
-            return closed ? result("confirmed") : result("waiting", undefined, "project-menu-close-gate:" + [collapsed, exiting, foreignOpen, menus.length > 0, Boolean(action.menu?.isConnected)].map(bit => bit ? 1 : 0).join(""));
+            if (closed) {
+                const receipt = result("confirmed");
+                // The detached renderer can keep a positively closed, still
+                // geometrically present Radix menu forever. Do not infer a safe
+                // document reload from that alone: reprove the exact original
+                // idle transcript/composer, no drafts, controls or foreign popup.
+                if (exiting && action.closed && action.settingsIdle && action.menu && createIdleStill(action.settingsIdle, null, action.menu))
+                    receipt.sidebarProject.retainedIdleMenu = true;
+                return receipt;
+            }
+            return result("waiting", undefined, "project-menu-close-gate:" + [collapsed, exiting, foreignOpen, menus.length > 0, Boolean(action.menu?.isConnected)].map(bit => bit ? 1 : 0).join(""));
         }
         if (!menus.length)
             return result("waiting", undefined, "sidebar-project-menu-not-open");
@@ -6029,9 +6039,12 @@ export function createAssistantProviderAdapter(contents) {
                 projectMenuSession = null;
             return { outcome: "confirmed", pending: false, menuClosed: true };
         };
+        let retainedIdleMenu = false;
         const observedClosed = async () => {
-            if ((await probe("verify-close"))?.status !== "confirmed")
+            const check = await probe("verify-close");
+            if (check?.status !== "confirmed")
                 return false;
+            retainedIdleMenu = check.retainedIdleMenu === true;
             projectMenuSession = null;
             return true;
         };
@@ -6056,6 +6069,7 @@ export function createAssistantProviderAdapter(contents) {
             while (same() && Date.now() < deadline) {
                 const check = await probe("verify-close");
                 if (check?.status === "confirmed") {
+                    retainedIdleMenu = check.retainedIdleMenu === true;
                     projectMenuSession = null;
                     return true;
                 }
@@ -6208,8 +6222,10 @@ export function createAssistantProviderAdapter(contents) {
             if (operation === "close") {
                 if (session.phase === "acting" || session.pendingChoice || ["rename-opening", "editing", "settings-opening", "settings"].includes(session.phase))
                     return uncertain("project-menu-action-pending");
-                if (await close())
-                    return finish();
+                if (await close()) {
+                    const terminal = finish();
+                    return terminal.outcome === "confirmed" && retainedIdleMenu ? { ...terminal, retainedIdleMenu: true } : terminal;
+                }
                 session.phase = "uncertain";
                 return uncertain(closeReason);
             }

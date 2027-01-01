@@ -24,18 +24,40 @@ export function temporaryHomePrivacyEvidence(scope, visible) {
     const off = Array.from(buttons).filter(n => visible(n) && ["Geçici sohbeti kapat", "Turn off temporary chat"].includes(n.getAttribute("aria-label") ?? ""));
     if (buttons.length > 16 || off.length !== 1 || !(off[0] instanceof HTMLButtonElement) || off[0].type !== "button" || off[0].form || off[0].disabled || off[0].getAttribute("aria-disabled") === "true")
         return "toggle";
-    const notices = ["Bu sohbet belleğe, eklentilere ve özel talimatlara başvurabilir ancak geçmişinde görünmez.", "This chat can reference memory, plugins, and custom instructions, but won’t appear in your history."];
-    const retention = ["Güvenlik nedeniyle bu sohbetin bir kopyasını 30 güne kadar saklayabiliriz.", "For safety purposes, we may keep a copy of this chat for up to 30 days."];
+    // Provider privacy copy may be extended with additional clauses, UI
+    // links or inline presentation. Only exact positive privacy statements
+    // in the visible blank-surface copy count; never infer from a heading.
+    const canonical = (text) => normalize(text).replace(/[’‘]/gu, "'").toLocaleLowerCase("en");
+    const notice = (text) => {
+        const value = canonical(text);
+        // Conditional or contradictory disclosure is never positive evidence.
+        if (/\b(?:unless|until|except|after|may appear|will appear|can appear|not private)\b/u.test(value) || /(?:hariç|dışında|sonrasında|görünebilir|görünecek|gizli değil)/u.test(value))
+            return false;
+        return /(?:^|[.!?]\s+|,?\s+but\s+)(?:this (?:temporary )?chat|temporary chats?)?\s*(?:won't|will not|does not|do not|don't|doesn't)\s+(?:appear|show up)\s+in\s+(?:your\s+|the\s+)?(?:chat\s+|conversation\s+)?history(?:[.,;!?]|\s+(?:and|or|nor)\b|$)/u.test(value) ||
+            /(?:^|[.!?]\s+|,?\s+ancak\s+|,?\s+ama\s+)(?:bu (?:geçici )?sohbet(?:ler)?\s+)?(?:sohbet |konuşma )?geçmişin(?:de|izde|deki sohbetlerde)\s+(?:görünmez|yer almaz|gösterilmez)(?:[.,;!?]|\s+ve\b|$)/u.test(value);
+    };
+    const retention = (text) => {
+        const value = canonical(text);
+        return /(?:^|[.!?]\s+)for safety purposes,?\s+(?:we may|we might)\s+(?:keep|retain)\s+a copy of this chat\s+for up to 30 days(?:[.!?]|$)/u.test(value) ||
+            /(?:^|[.!?]\s+)güvenlik (?:nedeniyle|amacıyla|amaçlı olarak),?\s+bu sohbetin bir kopyasını\s+30 güne kadar\s+saklayabiliriz(?:[.!?]|$)/u.test(value);
+    };
     const candidates = scope.querySelectorAll('p,div,span');
     if (candidates.length > 4096)
         return "notice";
-    const exact = (texts) => {
-        const matches = Array.from(candidates).filter(n => n instanceof HTMLElement && texts.includes(normalize(n.textContent ?? "")) && visible(n) && normalize(n.innerText) === normalize(n.textContent ?? "") &&
-            !n.querySelector('a,button,input,textarea,select,[role="button"],[contenteditable],iframe') && Array.from(n.querySelectorAll('*')).every(visible));
-        // Select the minimal displayed text owner, not ancestor wrappers.
+    const exact = (match) => {
+        const matches = Array.from(candidates).filter(n => {
+            // Only actual rendered blank-surface static copy. A link or icon
+            // alongside a sentence is not authority to click it, and hidden
+            // text cannot establish either privacy statement.
+            if (!(n instanceof HTMLElement) || !visible(n) || n.closest('header,form,[data-message-author-role],[data-turn-transcript]') ||
+                n.querySelector('button,input,textarea,select,[role="button"],[contenteditable],iframe,script,style,template'))
+                return false;
+            const text = normalize(n.innerText);
+            return text.length <= 500 && text === normalize(n.textContent ?? "") && match(text);
+        });
         return matches.filter(n => !matches.some(m => m !== n && n.contains(m))).length === 1;
     };
-    if (!exact(notices))
+    if (!exact(notice))
         return "notice";
     if (!exact(retention))
         return "retention";
