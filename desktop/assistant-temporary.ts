@@ -7,7 +7,30 @@ export function hasTemporaryMarker(value:unknown):boolean{
 // Strictly local ephemeral classification. Never use this as an ordinary
 // conversation, worker/task identity, recoverable URL or persisted tab URL.
 export function exactTemporaryHome(value:unknown){return value===TEMPORARY_HOME;}
-function temporaryPage(operation:"open"|"blank",expires:number):{ok:boolean;stage:string}{
+// Privacy is the exact private route, reciprocal off control and both
+// actual visible disclosures, not the presentational heading's markup or
+// wording. Keep the evidence independent of the editor and ordinary UI.
+export function temporaryHomePrivacyEvidence(scope:Element,visible:(n:Element)=>boolean):"blank"|"toggle"|"notice"|"retention"{
+  if(location.href!=="https://chatgpt.com/?temporary-chat=true")return "toggle";
+  const normalize=(s:string)=>s.replace(/\s+/gu," ").trim();
+  const buttons=scope.querySelectorAll('[data-testid="app-shell-header-context-menu-surface"] button');
+  const off=Array.from(buttons).filter(n=>visible(n)&&["Geçici sohbeti kapat","Turn off temporary chat"].includes(n.getAttribute("aria-label")??""));
+  if(buttons.length>16||off.length!==1||!(off[0] instanceof HTMLButtonElement)||off[0].type!=="button"||off[0].form||off[0].disabled||off[0].getAttribute("aria-disabled")==="true")return "toggle";
+  const notices=["Bu sohbet belleğe, eklentilere ve özel talimatlara başvurabilir ancak geçmişinde görünmez.","This chat can reference memory, plugins, and custom instructions, but won’t appear in your history."];
+  const retention=["Güvenlik nedeniyle bu sohbetin bir kopyasını 30 güne kadar saklayabiliriz.","For safety purposes, we may keep a copy of this chat for up to 30 days."];
+  const candidates=scope.querySelectorAll('p,div,span');
+  if(candidates.length>4096)return "notice";
+  const exact=(texts:string[])=>{
+    const matches=Array.from(candidates).filter(n=>n instanceof HTMLElement&&texts.includes(normalize(n.textContent??""))&&visible(n)&&normalize(n.innerText)===normalize(n.textContent??"")&&
+      !n.querySelector('a,button,input,textarea,select,[role="button"],[contenteditable],iframe')&&Array.from(n.querySelectorAll('*')).every(visible));
+    // Select the minimal displayed text owner, not ancestor wrappers.
+    return matches.filter(n=>!matches.some(m=>m!==n&&n.contains(m))).length===1;
+  };
+  if(!exact(notices))return "notice";
+  if(!exact(retention))return "retention";
+  return "blank";
+}
+function temporaryPage(operation:"open"|"blank",expires:number,privacyEvidence:typeof temporaryHomePrivacyEvidence):{ok:boolean;stage:string}{
   const no=(stage:string)=>({ok:false,stage});const yes=(stage:string)=>({ok:true,stage});
   const url=operation==="open"?"https://chatgpt.com/":"https://chatgpt.com/?temporary-chat=true";
   if(location.href!==url||Date.now()>=expires)return no("route");
@@ -52,11 +75,8 @@ function temporaryPage(operation:"open"|"blank",expires:number):{ok:boolean;stag
     Array.from(form.querySelectorAll('button,[role="button"],[role="switch"]')).some(n=>["aria-pressed","aria-selected","aria-checked"].some(attr=>n.getAttribute(attr)==="true")))return no("composer-controls");
   if(document.querySelector('[data-message-author-role],[data-accepted-prompt-id]'))return no("composer-history");
   if(operation==="blank"){
-    const notices=["Bu sohbet belleğe, eklentilere ve özel talimatlara başvurabilir ancak geçmişinde görünmez.","This chat can reference memory, plugins, and custom instructions, but won’t appear in your history."];
-    const retention=["Güvenlik nedeniyle bu sohbetin bir kopyasını 30 güne kadar saklayabiliriz.","For safety purposes, we may keep a copy of this chat for up to 30 days."];
-    const leaf=(texts:string[])=>Array.from(main[0]!.querySelectorAll('p,div,span')).filter(n=>!n.children.length&&visible(n)&&texts.includes(clean(n.textContent??""))).length===1;
-    const headings=Array.from(main[0]!.querySelectorAll('h1')).filter(n=>["Geçici sohbet","Temporary chat"].includes(clean(n.textContent??"")));
-    return headings.length!==1?no("heading"):!leaf(notices)?no("notice"):!leaf(retention)?no("retention"):yes("blank");
+    const privacy=privacyEvidence(main[0]!,visible);
+    return privacy==="blank"?yes("blank"):no(privacy);
   }
   if(Date.now()>=expires||location.href!==url)return no("route");
   button.click();return yes("dispatched");
@@ -64,7 +84,7 @@ function temporaryPage(operation:"open"|"blank",expires:number):{ok:boolean;stag
 export async function temporaryProbe(contents:WebContents,operation:"open"|"blank",stillSelected:()=>boolean,diagnose:(stage:string)=>void=()=>{}):Promise<boolean>{
   if(contents.isDestroyed()||contents.isLoadingMainFrame()||!stillSelected()||contents.getURL()!==(operation==="open"?"https://chatgpt.com/":TEMPORARY_HOME)){diagnose("admission");return false;}
   const expires=Date.now()+1500;let timer:ReturnType<typeof setTimeout>|undefined;
-  try{const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1021,[{code:`(${temporaryPage.toString()})(${JSON.stringify(operation)},${expires})`}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expires-Date.now()));})]) as {ok:boolean;stage:string}|null;
+  try{const result=await Promise.race([contents.executeJavaScriptInIsolatedWorld(1021,[{code:`(${temporaryPage.toString()})(${JSON.stringify(operation)},${expires},(${temporaryHomePrivacyEvidence.toString()}))`}]),new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,expires-Date.now()));})]) as {ok:boolean;stage:string}|null;
     const stages=["route","header","toggle","composer","heading","notice","retention","blank","dispatched"];
     const current=!contents.isDestroyed()&&stillSelected();
     diagnose(current&&result&&(stages.includes(result.stage)||/^composer-(?:shape-[0-9]-[0-9]|owner|name|paint|draft|files|controls|history)$/u.test(result.stage))?result.stage:current?"receipt":"selection");
