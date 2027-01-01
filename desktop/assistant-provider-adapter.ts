@@ -2421,7 +2421,32 @@ function providerOperation(input:ProbeInput):ProbeResult {
         if(selected.length!==1||action.rename||action.transfer||action.settings)return result("refused",undefined,"project-menu-choice");
         const node=selected[0]!.node;
         if(node.closest('a,area,[href],[role="link"],form')||node.querySelector('a[href],button,input,select,textarea,form')||node instanceof HTMLButtonElement&&!safeSidebarButton(node))return result("refused",undefined,"project-menu-choice");
-        if(choice==="settings"){if(!action.settingsIdle||!createIdleStill(action.settingsIdle,menu))return result("refused",undefined,"project-settings-idle");action.settings={};}else if(choice==="rename")action.rename={};else action.transfer=choice==="pin"?"pinned":"projects";
+        if(choice==="settings"){
+          if(!action.settingsIdle||!createIdleStill(action.settingsIdle,menu))return result("refused",undefined,"project-settings-idle");
+          // The exact Radix item closed the old menu in the detached live
+          // view, but no settings dialog appeared. Unlike a raw click on an
+          // unfocused menu item, keyboard activation must target its actual
+          // focused collection item. Focus once and re-prove the same owner,
+          // exact label, idle controls and physical node before dispatch.
+          if(!node.matches('[role="menuitem"][data-radix-collection-item]')||node.tabIndex!==-1&&node.tabIndex!==0)return result("refused",undefined,"project-settings-focus-shape");
+          node.focus({preventScroll:true});
+          if(document.activeElement!==node||!node.isConnected||node.closest('[role="menu"]')!==menu||action.menu!==menu||
+            !menu.matches('[role="menu"][data-radix-menu-content][data-state="open"]')||overflow.getAttribute("aria-expanded")!=="true"||
+            overflow.getAttribute("aria-controls")!==menu.id||menu.getAttribute("aria-labelledby")!==overflow.id||!overflow.isConnected||!overflow.id||!menu.id||
+            document.querySelectorAll('#'+CSS.escape(overflow.id)).length!==1||document.querySelectorAll('#'+CSS.escape(menu.id)).length!==1||
+            all(document,'[role="menu"][data-state="open"],[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"],[role="listbox"][data-state="open"],[aria-modal="true"]').some(n=>n!==menu)||
+            !exactMenuLabel(node,/^(?:Project settings|Proje ayarları)$/iu)||!menuControlShown(node)||
+            node.getAttribute("aria-disabled")==="true"||node.hasAttribute("data-disabled")||node.matches(":disabled")||
+            node.closest('a,area,[href],[role="link"],form')||node.querySelector('a[href],button,input,select,textarea,form')||node instanceof HTMLButtonElement&&!safeSidebarButton(node)||
+            navigationRouteOf(location.href)!==originRoute||world.__equinoxAssistantAdapterDocument!==docNonce||Date.now()>=input.expiresAt||
+            !createIdleStill(action.settingsIdle,menu))return result("refused",undefined,"project-settings-focus-changed");
+          action.settings={};
+          // A single Enter keydown is the native ARIA menuitem selection
+          // path. Radix handles the event; never follow it with click or
+          // another key if the dialog fails to appear.
+          node.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",code:"Enter",bubbles:true,cancelable:true}));
+          return result("dispatched",action.owner.item.title);
+        }else if(choice==="rename")action.rename={};else action.transfer=choice==="pin"?"pinned":"projects";
         node.click();return result("dispatched",action.owner.item.title);
       }
       if(!catalogue.some(row=>row.node===home[0]&&row.item.id==="home"&&!row.item.disabled))return result("refused",undefined,"sidebar-project-home-unavailable");

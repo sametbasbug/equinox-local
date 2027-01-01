@@ -1063,7 +1063,7 @@ function sidebarSafeWorkspaceDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=260&&/^workspace-gate sidebar=\d{1,3}\/[01] roots=\d{1,3}(?:\/\d{1,3}){3} primary=\d{1,3}(?:\/\d{1,3}){4} dest=\d{1,3}(?:\/\d{1,3}){3} project=\d{1,3}\/\d{1,3}\/[01] header=\d{1,3}\/\d{1,3}\/[01]\/[01]\/\d{1,3} admitted=[01](?:\/[01]){9}$/u.test(value)?value:"";
 }
 function sidebarSafeHistoryWake(value:unknown){
-  return typeof value==="string"&&value.length<=200&&/^(?:history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)(?: )?)?(?:fallback=(?:primary-(?:selection|readiness|prefix)|post-(?:selection|primary|rows)|admission|window|load|selection|exception|unreported|adapter-(?:admission|selection|route|sidebar|idle|owner|rows|hydration|prefix|loaded|at-end|limit|scroll|verify|final|timeout))(?: paints=\d{1,3})?)?$/u.test(value)&&value.length>0?value:"";
+  return typeof value==="string"&&value.length<=200&&/^(?:history-wake events=\d{1,3}\/\d{1,3} notify=[01] frame=[01] observer=\d{1,3}\/[01] visibility=(?:visible|hidden|other)(?: )?)?(?:fallback=(?:primary-(?:selection|readiness|prefix|uncertain|not-render)|post-(?:selection|primary|rows)|admission|window|load|selection|exception|unreported|adapter-(?:admission|selection|route|sidebar|idle|owner|rows|hydration|prefix|loaded|at-end|limit|scroll|verify|final|timeout))(?: paints=\d{1,3})?)?$/u.test(value)&&value.length>0?value:"";
 }
 function sidebarSafeHistoryDiagnostic(value:unknown){
   return typeof value==="string"&&value.length<=220&&/^history-gate group=[01]\/[01]\/[01] scroll=\d{1,3}\/\d{1,3}\/[01] section=\d{1,3}(?:\/[01]){4} metrics=\d{1,6}(?:\/\d{1,6}){5}\/[01] rows=\d{1,3}\/\d{1,3}\/\d{1,3}\/[01]\/[01] overflow=(?:auto|scroll|other) state=(?:available|at-end|limit|unavailable)$/u.test(value)?value:"";
@@ -1794,7 +1794,8 @@ function reconcileAssistantHistory(result:{tabId:string;snapshot:AssistantProvid
   // Retain the prior projection during refresh. No stale ID gains a mutation
   // token: action buttons still require the separate exact current snapshot.
   if(!ids||ids.length<pending.ids.length||pending.ids.some((id,index)=>ids[index]!==id)){
-    assistantHistoryNotice={tabId:pending.tabId,route:pending.route,text:"Additional conversations could not be verified. No request was repeated."};
+    const diagnostic=assistantHistoryNotice?.tabId===pending.tabId&&assistantHistoryNotice.route===pending.route?sidebarSafeHistoryWake(assistantHistoryNotice.diagnostic):"";
+    assistantHistoryNotice={tabId:pending.tabId,route:pending.route,...(diagnostic?{diagnostic}:{}),text:"Additional conversations could not be verified. No request was repeated."};
     if(pending.projectId)assistantHistoryLoad=null;
     return;
   }

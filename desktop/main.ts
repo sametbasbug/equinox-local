@@ -1597,13 +1597,15 @@ ipcMain.handle("equinox-shell:assistant-sidebar-load-more",async(event,value:unk
     // can truthfully project newly loaded rows, but no scroll is replayed.
     if(typeof projectId==="string"){clearAssistantHistoryCatalogue();return view.assistantProvider.sidebarLoadMore(route,token,compatible,projectId).catch(():AssistantProviderReceipt=>({outcome:"uncertain",reason:"sidebar-history-unconfirmed"}));}
     let primary:AssistantProviderReceipt={outcome:"refused",reason:"sidebar-history-render-unavailable"};
+    const historyFallback=(stage:string):AssistantProviderReceipt=>({...primary,diagnostic:(primary.diagnostic?primary.diagnostic+" ":"")+"fallback="+stage});
     if(!existing){
       primary=await view.assistantProvider.sidebarLoadMore(route,token,compatible).catch(():AssistantProviderReceipt=>({outcome:"uncertain",reason:"sidebar-history-unconfirmed"}));
-      if(primary.outcome!=="refused"||primary.reason!=="sidebar-history-render-unavailable"||!compatible())return primary;
+      if(primary.outcome==="confirmed")return primary;
+      if(!compatible())return historyFallback("primary-selection");
+      if(primary.outcome!=="refused"||primary.reason!=="sidebar-history-render-unavailable")return historyFallback(primary.outcome==="uncertain"?"primary-uncertain":"primary-not-render");
     }
     // Re-observe primary after its read-only attempt. Do not cross an auth,
     // approval, draft or account/history change even in the same partition.
-    const historyFallback=(stage:string):AssistantProviderReceipt=>({...primary,diagnostic:(primary.diagnostic?primary.diagnostic+" ":"")+"fallback="+stage});
     const fresh=await view.assistantProvider.snapshot();
     const prefix=exactRecentRows(fresh);
     if(!compatible())return historyFallback("primary-selection");
