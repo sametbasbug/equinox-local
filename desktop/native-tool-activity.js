@@ -1,3 +1,10 @@
+/**
+ * Presentation-only isolated-world bridge. Every row is anchored to the
+ * original host-created invocation frame and response-body, never a runtime
+ * log, inferred conversation, or reconstructed tool call. Verified history
+ * may restore exact slots or an exact neighboring public prose anchor. No privileged IPC,
+ * arbitrary script, network request or tool execution.
+ */
 export function decorateNativeToolActivity(update, generation) {
     const world = window;
     if (world.__equinoxRunTimeline && world.__equinoxRunTimeline.generation > generation)
@@ -903,170 +910,6 @@ export function decorateNativeToolActivity(update, generation) {
         reconcileRetained();
         reconcileGroups();
     }
-    // Read-only projection for the first-party Assistant. A row must still
-    // be mounted in its exact verified provider turn. Never read arbitrary
-    // DOM text, another conversation, pending invocations or detached history.
-    // The first-party transcript can only represent commands before or after
-    // its whole assistant message; genuinely interleaved rows remain in the
-    // provider view rather than being placed beside the wrong prose.
-    function project(expectedPath) {
-        if (disposed || !sameRoute() || typeof expectedPath !== "string" ||
-            !/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9_-]{8,160}\/?$/u.test(expectedPath) ||
-            normalizePath(expectedPath) !== normalizePath(location.pathname))
-            return [];
-        const painted = (node) => {
-            const rect = node.getBoundingClientRect();
-            if (!node.isConnected || !visibleProse(node) || rect.width <= 0 || rect.height <= 0 ||
-                node.closest("[data-equinox-run-collapsed]"))
-                return false;
-            for (let parent = node; parent; parent = parent.parentElement)
-                if (getComputedStyle(parent).opacity === "0")
-                    return false;
-            return true;
-        };
-        const precedes = (a, b) => a !== b && !a.contains(b) && !b.contains(a) &&
-            Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-        const safeId = (value) => typeof value === "string" && value.length > 0 && value.length <= 200 &&
-            !/[\x00-\x1f\x7f]/u.test(value);
-        const candidates = [...entries.values(), ...retained.values()].filter(e => {
-            if (!e.owner || !e.signature || !e.placement?.observed || !Number.isSafeInteger(e.placement.order) ||
-                e.placement.order <= 0 || !e.host || !e.row || e.row.parentElement !== e.host ||
-                e.host.parentElement !== displayBody(e) || !painted(e.host) || !painted(e.row) ||
-                ownerOf(e.host) !== e.owner || (e.fromDisk && !recording))
-                return false;
-            return !("frame" in e) || valid(e);
-        });
-        const counts = new Map();
-        for (const e of candidates) {
-            const key = keyOf(e);
-            counts.set(key, (counts.get(key) ?? 0) + 1);
-        }
-        const ordered = candidates.filter(e => counts.get(keyOf(e)) === 1)
-            .sort((a, b) => precedes(a.host, b.host) ? -1 : precedes(b.host, a.host) ? 1 : 0);
-        // A real provider response body can contain a structured sibling not
-        // recognized by the Markdown mapper. Treat its geometry as an ordering
-        // boundary too, without reading that unknown content. Only exact,
-        // verified tool-only slots may be excluded.
-        const toolOnlyBodies = new Set();
-        for (const e of candidates) {
-            for (const body of new Set([displayBody(e), e.body])) {
-                if ([...body.childNodes].every(node => node === e.host || ("portal" in e && node === e.portal) ||
-                    (node.nodeType === Node.TEXT_NODE && !node.textContent?.trim())))
-                    toolOnlyBodies.add(body);
-            }
-        }
-        const proseCache = new Map();
-        function wholeTurnProse(turn, user, owner) {
-            if (proseCache.has(turn))
-                return proseCache.get(turn);
-            // Recognize the same additional genuine Markdown wrappers as the
-            // first-party transcript as well as the exact activity prose anchors.
-            const contentSelector = proseSelector + ',.markdown,[data-response-body] [class*="MarkdownRoot"]';
-            const nodes = [...turn.querySelectorAll(contentSelector)].filter(node => !node.parentElement?.closest(contentSelector) &&
-                !node.closest('[data-equinox-activity-ui],[data-mcp-app-portal-target],[class~="group/activity-header"],[role="status"],[role="progressbar"]') &&
-                afterUser(node, user) && visibleProse(node) && Boolean(node.textContent?.trim()));
-            const keys = JSON.parse(owner);
-            const validNodes = nodes.length <= 120 && nodes.every(node => {
-                const actual = ownerOf(node);
-                if (!actual)
-                    return false;
-                const tuple = JSON.parse(actual);
-                return tuple[0] === keys[0] && tuple[1] === keys[1] && tuple[3] === keys[3];
-            });
-            const boundaries = [...turn.querySelectorAll("[data-response-body]")].filter(body => afterUser(body, user) && visibleProse(body) && !toolOnlyBodies.has(body) &&
-                !body.closest("[data-equinox-activity-ui],[data-mcp-app-portal-target]"));
-            const result = validNodes && boundaries.length <= 120 ? { prose: nodes, boundaries } : null;
-            proseCache.set(turn, result);
-            return result;
-        }
-        const rows = [];
-        const byteLength = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
-        let remaining = 24 * 1024 - 2;
-        const fields = ["stdout", "stderr", "result", "error"];
-        const prefix = (value, length) => {
-            // Do not split a pair in an output prefix.
-            if (length > 0 && length < value.length && /[\uD800-\uDBFF]/u.test(value.charAt(length - 1)) && /[\uDC00-\uDFFF]/u.test(value.charAt(length)))
-                length--;
-            return value.slice(0, length);
-        };
-        // Prefer recent exact rows when a long conversation exceeds the budget.
-        for (let index = ordered.length - 1; index >= 0 && rows.length < 24; index--) {
-            const e = ordered[index], host = e.host, scope = host.closest("[data-content-search-turn-key]"), turn = host.closest("[data-turn-key]"), user = userOf(host);
-            if (!scope || !turn || !user || !afterUser(host, user) || !safeId(e.id))
-                continue;
-            const position = e.placement;
-            try {
-                const owner = JSON.parse(e.owner);
-                if (!Array.isArray(owner) || owner.length !== 4 || !owner.every(safeId) ||
-                    owner[1] !== turn.getAttribute("data-turn-key") || owner[2] !== scope.getAttribute("data-content-search-turn-key") || owner[1] !== owner[3])
-                    continue;
-                const content = wholeTurnProse(turn, user, e.owner);
-                if (!content)
-                    continue;
-                const { prose, boundaries } = content;
-                // Require both the recorded semantic anchor and actual DOM side.
-                // In particular, a disappeared former following anchor is not
-                // proof that an interleaved call belongs at the end of the answer.
-                let placement = null;
-                const ownedProse = proseOf(scope, e.owner, user);
-                if (position.after === null && [...prose, ...boundaries].every(node => precedes(host, node))) {
-                    const next = position.before ? resolveProse(ownedProse, anchorKeys(position.before, position.beforeAliases)) : null;
-                    if (!position.before || next && next === prose[0])
-                        placement = "before";
-                }
-                else if (position.after !== null && !position.before && prose.length && [...prose, ...boundaries].every(node => precedes(node, host))) {
-                    const prior = resolveProse(ownedProse, anchorKeys(position.after, position.afterAliases));
-                    if (prior === prose.at(-1))
-                        placement = "after";
-                }
-                if (!placement)
-                    continue;
-                const data = JSON.parse(e.signature);
-                if (!/^[a-z][a-z0-9_]{0,159}$/u.test(data.operation) ||
-                    !["running", "success", "complete", "failed", "cancelled", "background"].includes(data.state) ||
-                    data.operation !== e.operation || data.state !== e.status ||
-                    typeof data.command !== "string" || data.command.length > 4096 || (data.operation === "terminal_exec" && !data.command) ||
-                    !fields.every(field => typeof data[field] === "string" && data[field].length <= 24000) ||
-                    typeof data.truncated !== "boolean" ||
-                    !(data.exit === null || Number.isSafeInteger(data.exit)) ||
-                    !(data.duration === null || typeof data.duration === "number" && Number.isFinite(data.duration) && data.duration >= 0))
-                    continue;
-                const row = { id: e.id, turnId: owner[1], scopeId: owner[2],
-                    state: data.state, operation: data.operation, command: data.command, stdout: "", stderr: "", result: "", error: "",
-                    exit: data.exit, duration: data.duration, truncated: data.truncated, order: index + 1, placement };
-                // The actual command is never shortened into a misleading copy. If
-                // even metadata exceeds the budget this exact row stays provider-only.
-                const base = byteLength({ ...row, truncated: true }) + 1;
-                if (base > remaining)
-                    continue;
-                let available = Math.min(6000, remaining - base);
-                for (const field of fields) {
-                    const value = data[field];
-                    let low = 0, high = Math.min(value.length, 2000);
-                    // Count serialized bytes rather than JS characters: escapes and
-                    // non-ASCII output still count toward the fixed IPC budget.
-                    while (low < high) {
-                        const middle = Math.ceil((low + high) / 2);
-                        if (byteLength(prefix(value, middle)) - 2 <= available)
-                            low = middle;
-                        else
-                            high = middle - 1;
-                    }
-                    row[field] = prefix(value, low);
-                    available -= byteLength(row[field]) - 2;
-                    if (row[field] !== value)
-                        row.truncated = true;
-                }
-                const size = byteLength(row) + 1;
-                if (size > remaining)
-                    continue;
-                remaining -= size;
-                rows.unshift(row);
-            }
-            catch { /* invalid or ambiguous row stays in the genuine provider pane */ }
-        }
-        return sameRoute() ? rows : [];
-    }
     function scan() {
         if (scheduled)
             cancelAnimationFrame(scheduled);
@@ -1177,7 +1020,7 @@ export function decorateNativeToolActivity(update, generation) {
         manualDisclosures.clear();
         completedProcesses.clear();
     }
-    world.__equinoxRunTimeline = { generation, dispose, restore, updateProcessStatus, project, discardPending(clearRestored = false) {
+    world.__equinoxRunTimeline = { generation, dispose, restore, updateProcessStatus, discardPending(clearRestored = false) {
             pending.clear();
             if (clearRestored) {
                 for (const [key, e] of retained)

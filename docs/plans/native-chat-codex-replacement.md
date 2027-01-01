@@ -4,15 +4,6 @@
 
 **State:** Maintainer decisions confirmed on 2026-11-24. Implement the phases below in order. This file is the permanent task authority. Read it at the start of every continuation and record actual completed code, review evidence, and next step here. Never replace the fixed requirements with a rewritten checkpoint summary.
 
-## Superseding Assistant architecture decision (2026-12-31)
-
-The maintainer approved an app-owned Assistant interface over the existing isolated ChatGPT WebContents, rather than relying on cosmetic changes to the provider's DOM. This supersedes the prior **CSS-only** presentation decision, not the provider-control, session, security, task identity, or feature-access requirements below.
-
-- Keep the existing isolated provider session and one independent WebContents per tab. Use one fixed, bounded adapter for recognized rendered public message content and explicitly initiated composer/navigation controls. No undocumented provider endpoint, session credential transfer, transcript persistence or revived Chrome Browser Bridge.
-- Use a persistent Equinox-owned conversation area, navigation, composer and ordinary menus. Project verified provider menu choices without switching to a full provider document; handle unsupported layout honestly inside the local workspace. Keep authentication and necessary security review genuine and explicitly scoped. Never replace a genuine control with a guessed or falsely successful control.
-- Preserve native Task Capsule, Worker/Reviewer, Brain, terminal-dock and exact turn-budget integration. Local unsent drafts stay in memory, scoped to their tab and route, and prevent competing automatic continuation. A dispatched but uncertain action is never replayed; human reconciliation requires the actual corresponding provider view.
-- Do not expose a generic return to the default provider interface; preserve narrow functional authentication, exact provider-backed model choices and verified activity controls. Do not claim complete provider parity or remove a genuinely needed capability solely on the basis of a synthetic fixture. Numbered releases and production signing remain separately authorized.
-
 ## Owner-confirmed design decisions (2026-11-25)
 
 These choices settle the two remaining questions from the Selene/Nyx design review. They do not authorize UI implementation or a public 7.1.1 release.

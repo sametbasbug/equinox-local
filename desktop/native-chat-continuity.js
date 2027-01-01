@@ -70,8 +70,6 @@ function providerProbe(action, expected) {
     const result = { canonicalUrl, conversationId: canonicalUrl ? route?.[2] ?? null : null, home,
         title: (document.title || "ChatGPT").trim().slice(0, 200), userEpoch, assistantTurnKey, generationActive,
         composerReady: Boolean(composer), composerEmpty: Boolean(composer && !draft.trim() && !attachments), lastUserMatches: matches, performed: false };
-    if (document.querySelector('[contenteditable][aria-label="ChatGPT ile çalış"],[contenteditable][aria-label="Work with ChatGPT"]') || home === "root" && Array.from(document.querySelectorAll('[role="group"][aria-label="Oluşturucu modu"] button,[role="group"][aria-label="Composer mode"] button')).some(b => ["Çalışma", "Work"].includes(b.innerText.trim()) && b.getAttribute("aria-pressed") === "true"))
-        return { ...result, home: null, canonicalUrl: null, conversationId: null, composerReady: false, composerEmpty: false };
     if (action === "workerResult") {
         if (!expected?.worker || Date.now() >= expected.expiresAt || canonicalUrl !== expected.canonicalUrl ||
             generationActive || !userEpoch || !assistantTurnKey)
@@ -101,7 +99,43 @@ function providerProbe(action, expected) {
         || (expected.home ? home !== expected.home || canonicalUrl !== null : canonicalUrl !== expected.canonicalUrl)
         || userEpoch !== expected.userEpoch || assistantTurnKey !== expected.assistantTurnKey)
         return result;
-    if (action === "return" && result.composerEmpty && expected.returnUrl) {
+    if (action === "brainCapture" || action === "brainAppend") {
+        // The exact draft stays in this isolated world only. Never return its
+        // contents to the local renderer, runtime or an agent.
+        const scope = window;
+        if (!expected.reviewId || composer.closest('form')?.hasAttribute('data-logged-out'))
+            return result;
+        if (action === "brainCapture") {
+            if (composer.innerHTML.length > 64000)
+                return result;
+            const captured = { id: expected.reviewId, html: composer.innerHTML, expiresAt: expected.expiresAt };
+            scope.__equinoxBrainReview = captured;
+            setTimeout(() => { if (scope.__equinoxBrainReview === captured)
+                delete scope.__equinoxBrainReview; }, Math.max(0, captured.expiresAt - Date.now()));
+            result.performed = true;
+            return result;
+        }
+        const captured = scope.__equinoxBrainReview;
+        delete scope.__equinoxBrainReview;
+        if (!captured || captured.id !== expected.reviewId || Date.now() >= captured.expiresAt || captured.html !== composer.innerHTML || !expected.appendText || expected.appendText.length > 12000)
+            return result;
+        // Synchronous compare-and-insert in the same DOM operation; never submit.
+        const before = composer.innerText;
+        composer.focus();
+        const selection = getSelection();
+        if (!selection || document.activeElement !== composer || captured.html !== composer.innerHTML)
+            return result;
+        const range = document.createRange();
+        range.selectNodeContents(composer);
+        range.collapse(false);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const suffix = (before.trim() ? "\n\n" : "") + expected.appendText;
+        const accepted = document.execCommand("insertText", false, suffix);
+        const normalized = (value) => value.replace(/\s+/gu, " ").trim();
+        result.performed = accepted && normalized(composer.innerText) === normalized(before + suffix);
+    }
+    else if (action === "return" && result.composerEmpty && expected.returnUrl) {
         const destination = new URL(expected.returnUrl);
         if (destination.origin === url.origin && !destination.username && !destination.password && !destination.search && !destination.hash &&
             /^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9-]{8,160}\/?$/u.test(destination.pathname)) {
@@ -174,31 +208,17 @@ function routeIdentity(value) {
     }
 }
 /** Bound to a single owned WebContents, with one outstanding exchange. */
-export function createNativeChatContinuity(win, contents, isVisible, onBudget = () => { }, worker = false, savedIdentity, onTabState, reviewer = false, isProviderVisible = isVisible, hasNativeDraft = () => false, isEphemeral = () => false, isModeRestricted = () => false) {
+export function createNativeChatContinuity(win, contents, isVisible, onBudget = () => { }, worker = false, savedIdentity, onTabState, reviewer = false) {
     const instanceId = savedIdentity ? savedIdentity.instanceId : "native-" + randomUUID();
     const tabId = savedIdentity ? savedIdentity.tabId : contents.id;
     let stopped = false;
-    // One composer/navigation mutation at a time for this exact view only.
-    // A human action in the app-owned workspace must not race a continuation.
-    let providerMutation = false;
-    async function withProviderMutation(operation, refused, allowModeSwitch = false) {
-        if (stopped || providerMutation || !allowModeSwitch && isModeRestricted())
-            return refused;
-        providerMutation = true;
-        try {
-            return await operation();
-        }
-        finally {
-            providerMutation = false;
-        }
-    }
     let timer = null;
     let generation = null;
     let reply;
     let lastPromotedDelivery = null;
     const alive = () => !stopped && !win.isDestroyed() && !contents.isDestroyed();
     const aliveVisible = () => alive() && isVisible() && win.isVisible() && !win.isMinimized();
-    const inspectable = () => alive() && !isEphemeral() && !contents.isLoadingMainFrame()
+    const inspectable = () => alive() && !contents.isLoadingMainFrame()
         && (() => { try {
             return new URL(contents.getURL()).origin === ORIGIN;
         }
@@ -266,7 +286,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
         const fail = { id: request.id, confirmed: false };
         const args = request.args;
         const source = routeIdentity(contents.getURL());
-        if (hasNativeDraft() || !inspectable() || request.instanceId !== instanceId || !/^[a-f0-9-]{36}$/u.test(request.id) || !Number.isSafeInteger(request.expiresAt)
+        if (!inspectable() || request.instanceId !== instanceId || !/^[a-f0-9-]{36}$/u.test(request.id) || !Number.isSafeInteger(request.expiresAt)
             || request.expiresAt <= Date.now() || request.expiresAt > Date.now() + 40_000 || !args || args.tabId !== tabId || !source || source.canonicalUrl !== args.canonicalUrl || source.conversationId !== args.conversationId
             || !args.userEpoch || !args.assistantTurnKey || typeof args.prompt !== "string" || args.prompt.length > 2000
             || !/^Continue task task-[a-z0-9-]{6,80} from checkpoint [1-9][0-9]*(?: in this fresh chat)?\./u.test(args.prompt)
@@ -279,7 +299,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             || initial.generationActive || !initial.composerReady || !initial.composerEmpty)
             return fail;
         if (fresh) {
-            if (hasNativeDraft() || !source.freshUrl || Date.now() >= request.expiresAt || !inspectable())
+            if (!source.freshUrl || Date.now() >= request.expiresAt || !inspectable())
                 return fail;
             // Same owned view and provider account; preserve the source conversation
             // in provider history. A failed transition is ambiguous and never retried.
@@ -302,15 +322,14 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             if (!ready)
                 return fail;
         }
-        if (hasNativeDraft() || Date.now() >= request.expiresAt || !inspectable())
+        if (Date.now() >= request.expiresAt || !inspectable())
             return fail;
         // No OS focus or selected-tab dependency. An exact empty composer is
         // rechecked inside the owned provider document before sending.
-        if (usable() && isProviderVisible()) {
-            // Preserve the previously working foreground delivery path. Only a
-            // physically presented provider may receive WebContents keyboard input.
+        if (usable()) {
+            // Preserve the previously working foreground delivery path.
             const focused = await probe("focus", expected);
-            if (!focused?.performed || hasNativeDraft() || !usable() || !isProviderVisible() || Date.now() >= request.expiresAt)
+            if (!focused?.performed || !usable() || Date.now() >= request.expiresAt)
                 return fail;
             await contents.insertText(args.prompt);
         }
@@ -319,7 +338,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             if (!inserted?.performed)
                 return fail;
         }
-        if (await submitInserted(expected, async () => !hasNativeDraft()) !== "submitted")
+        if (await submitInserted(expected) !== "submitted")
             return fail;
         const deadline = Math.min(request.expiresAt - 200, Date.now() + (fresh ? 15_000 : 5_000));
         // After submission, confirm the receipt even if the local view is hidden.
@@ -401,7 +420,7 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             if (alive() && result.request) {
                 const request = result.request;
                 try {
-                    reply = await withProviderMutation(() => deliver(request), { id: request.id, confirmed: false });
+                    reply = await deliver(request);
                 }
                 catch {
                     reply = { id: request.id, confirmed: false };
@@ -422,7 +441,6 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
     contents.once("destroyed", dispose);
     void tick();
     return {
-        withProviderMutation,
         async sendWorkerText(text, expiresAt, start, savedUrl, verifyBeforeSubmit) {
             const refused = { outcome: "not_started" };
             const ambiguous = { outcome: "ambiguous" };
@@ -512,49 +530,40 @@ export function createNativeChatContinuity(win, contents, isVisible, onBudget = 
             return route ? { browserContext: "native", browserInstanceId: instanceId, tabId: tabId,
                 conversationId: route.conversationId, canonicalUrl: route.canonicalUrl } : null;
         },
-        // The trusted renderer owns the human draft. Reserve only an observed
-        // empty provider composer and exact public turn identity; no provider
-        // draft markup is captured, and revalidation performs no DOM mutation.
-        async captureNativeDraftReview() {
+        async captureBrainReview(reviewId) {
             if (!usable())
                 return null;
             const current = await probe();
-            if (!current || !usable() || current.generationActive || !current.composerReady || !current.composerEmpty || (!current.canonicalUrl && !current.home))
+            if (!current || current.generationActive || !current.composerReady || (!current.canonicalUrl && !current.home))
                 return null;
-            return { ...(current.canonicalUrl ? { canonicalUrl: current.canonicalUrl } : { home: current.home }), userEpoch: current.userEpoch, assistantTurnKey: current.assistantTurnKey, prompt: "", expiresAt: Date.now() + 180000 };
+            const expected = { ...(current.canonicalUrl ? { canonicalUrl: current.canonicalUrl } : { home: current.home }), userEpoch: current.userEpoch, assistantTurnKey: current.assistantTurnKey, prompt: "", expiresAt: Date.now() + 180000, reviewId };
+            return (await probe("brainCapture", expected))?.performed ? expected : null;
         },
-        async verifyNativeDraftReview(expected) {
-            if (!usable() || Date.now() >= expected.expiresAt)
+        async appendBrainReview(expected, text) {
+            if (!usable() || !expected.reviewId || Date.now() >= expected.expiresAt)
                 return false;
-            const current = await probe();
-            return Boolean(current && usable() && Date.now() < expected.expiresAt && current.composerReady && current.composerEmpty && !current.generationActive &&
-                (expected.home ? current.home === expected.home && current.canonicalUrl === null : current.canonicalUrl === expected.canonicalUrl) &&
-                current.userEpoch === expected.userEpoch && current.assistantTurnKey === expected.assistantTurnKey);
+            return (await probe("brainAppend", { ...expected, appendText: text }))?.performed === true;
         },
         async returnToConversation(canonicalUrl, conversationId) {
-            return withProviderMutation(async () => {
-                if (hasNativeDraft())
-                    return false;
-                const destination = routeIdentity(canonicalUrl);
-                if (!destination || destination.conversationId !== conversationId || !inspectable())
-                    return false;
-                if (routeIdentity(contents.getURL())?.canonicalUrl === destination.canonicalUrl)
-                    return true;
-                const current = await probe();
-                if (hasNativeDraft() || !current || current.generationActive || !current.composerReady || !current.composerEmpty ||
-                    (!current.canonicalUrl && !current.home))
-                    return false;
-                const result = await probe("return", { ...(current.canonicalUrl ? { canonicalUrl: current.canonicalUrl } : { home: current.home }),
-                    userEpoch: current.userEpoch, assistantTurnKey: current.assistantTurnKey, prompt: "", expiresAt: Date.now() + 5000, returnUrl: destination.canonicalUrl });
-                if (!result?.performed)
-                    return false;
-                for (let i = 0; i < 40 && alive(); i++) {
-                    if (!contents.isLoadingMainFrame() && routeIdentity(contents.getURL())?.canonicalUrl === destination.canonicalUrl)
-                        return true;
-                    await delay(250);
-                }
+            const destination = routeIdentity(canonicalUrl);
+            if (!destination || destination.conversationId !== conversationId || !inspectable())
                 return false;
-            }, false);
+            if (routeIdentity(contents.getURL())?.canonicalUrl === destination.canonicalUrl)
+                return true;
+            const current = await probe();
+            if (!current || current.generationActive || !current.composerReady || !current.composerEmpty ||
+                (!current.canonicalUrl && !current.home))
+                return false;
+            const result = await probe("return", { ...(current.canonicalUrl ? { canonicalUrl: current.canonicalUrl } : { home: current.home }),
+                userEpoch: current.userEpoch, assistantTurnKey: current.assistantTurnKey, prompt: "", expiresAt: Date.now() + 5000, returnUrl: destination.canonicalUrl });
+            if (!result?.performed)
+                return false;
+            for (let i = 0; i < 40 && alive(); i++) {
+                if (!contents.isLoadingMainFrame() && routeIdentity(contents.getURL())?.canonicalUrl === destination.canonicalUrl)
+                    return true;
+                await delay(250);
+            }
+            return false;
         },
         dispose
     };
