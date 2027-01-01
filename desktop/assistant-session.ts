@@ -17,7 +17,7 @@ export function restorableAssistantUrl(value:unknown):string|null{
   try{
     const url=new URL(value);
     if(url.origin!=="https://chatgpt.com"||url.username||url.password||
-      url.searchParams.has("temporary-chat"))return null;
+      url.searchParams.get("temporary-chat")==="true")return null;
     if(url.pathname==="/"||/^\/(?:g\/[A-Za-z0-9_-]{8,160}\/)?c\/[A-Za-z0-9-]{8,160}\/?$/u.test(url.pathname)||
       /^\/g\/[A-Za-z0-9_-]{8,160}(?:\/project)?\/?$/u.test(url.pathname))
       return url.origin+(url.pathname==="/"?"/":url.pathname.replace(/\/$/u,""));

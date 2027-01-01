@@ -1,9 +1,5 @@
 import electron = require("electron");
 const { contextBridge, ipcRenderer } = electron;
-type InstructionValues={instructions:string;nickname:string;occupation:string;about:string};
-type KeyboardChord={key:string;code:string;altKey:boolean;ctrlKey:boolean;metaKey:boolean;shiftKey:boolean};
-type AccountShortcutRequest={tabId:string;route:string;operation:"open"|"apply"|"cancel";token:string;id?:string;chord?:KeyboardChord};
-type AccountTextRequest={tabId:string;route:string;operation:"open"|"save"|"cancel";token:string;id?:string;text?:string|InstructionValues};
 const COMPANION_IDS = ["nyx", "hemera", "asteria", "selene"] as const;
 const isCompanionId = (value: unknown): value is typeof COMPANION_IDS[number] =>
   COMPANION_IDS.some(id => id === value);
@@ -74,76 +70,13 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
     },
     requestJson: (request: unknown) => ipcRenderer.invoke("equinox-shell:control-request", request),
     assistantTabs:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-tabs",value),
-    assistantPresentation:(active=true,readinessOnly=false)=>ipcRenderer.invoke("equinox-shell:assistant-presentation",active,readinessOnly),
-    assistantPresentationAct:(value:unknown)=>{
-      const action=value&&typeof value==="object"?(value as {action?:{kind?:unknown;projectId?:unknown}}).action:undefined;
-      if(action?.kind==="send"&&action.projectId!==undefined&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"project-send-user-gesture"});
-      return ipcRenderer.invoke("equinox-shell:assistant-presentation-act",value);
-    },
-    assistantNativeMenu:(value:unknown)=>{
-      const request=value&&typeof value==="object"?value as {kind?:unknown;operation?:unknown}:null;
-      // Native account choices include file pickers, preference writes and
-      // separate explicit commits. Never let a synthetic shell event admit them.
-      if(request?.kind==="account"&&request.operation==="select"&&!navigator.userActivation?.isActive)
-        return Promise.resolve({outcome:"refused",reason:"account-menu-user-activation-required"});
-      return ipcRenderer.invoke("equinox-shell:assistant-native-menu",value);
-    },
-    assistantSidebarAction:(value:unknown)=>{
-      const operation=value&&typeof value==="object"?(value as {operation?:unknown}).operation:undefined;
-      if(operation!=="recover"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"sidebar-user-gesture"});
-      return ipcRenderer.invoke("equinox-shell:assistant-sidebar-action",value);
-    },
-    assistantTemporarySend:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-temporary-send",value):Promise.resolve({outcome:"refused"}),
-    assistantModeSwitch:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-mode-switch",value):Promise.resolve({outcome:"refused"}),
-    assistantTemporaryOpen:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-temporary-open",value):Promise.resolve({outcome:"refused"}),
-    assistantProjectSources:(value:unknown)=>{
-      const operation=value&&typeof value==="object"?(value as {operation?:unknown}).operation:undefined;
-      if(operation!=="recover"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"project-source-user-gesture"});
-      return ipcRenderer.invoke("equinox-shell:assistant-project-sources",value);
-    },
-    assistantHistoryCatalogueOpen:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-history-catalogue-open",value):Promise.resolve({outcome:"refused",reason:"sidebar-history-user-gesture"}),
-    assistantSidebarLoadMore:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-sidebar-load-more",value):Promise.resolve({outcome:"refused",reason:"sidebar-history-user-gesture"}),
-    assistantWorkspace:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-workspace",value):Promise.resolve({outcome:"refused",reason:"workspace-user-gesture"}),
-    assistantWorkTest:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-work-test",value):Promise.resolve({outcome:"refused",reason:"work-test-user-gesture"}),
-    assistantProjectCreate:(value:unknown)=>{
-      const operation=value&&typeof value==="object"?(value as {operation?:unknown}).operation:undefined;
-      if(operation!=="recover"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"project-create-user-gesture"});
-      return ipcRenderer.invoke("equinox-shell:assistant-project-create",value);
-    },
-    assistantProjectMenu:(value:unknown)=>{
-      const operation=value&&typeof value==="object"?(value as {operation?:unknown}).operation:undefined;
-      if(operation!=="recover"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"project-menu-user-gesture"});
-      return ipcRenderer.invoke("equinox-shell:assistant-project-menu",value);
-    },
-    assistantSidebarProject:(value:unknown)=>navigator.userActivation?.isActive?ipcRenderer.invoke("equinox-shell:assistant-sidebar-project",value):Promise.resolve({outcome:"refused",reason:"sidebar-project-user-gesture"}),
-    assistantTranscriptActions:(value:unknown)=>{
-      if(!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"transcript-user-gesture"});
-      return ipcRenderer.invoke("equinox-shell:assistant-transcript-actions",value);
-    },
-    assistantAttachment:(value:unknown)=>{
-      // A file chooser/upload/removal/send must originate in a real local UI
-      // gesture; acknowledgement only retires an already confirmed receipt.
-      const operation=value&&typeof value==="object"?(value as {operation?:unknown}).operation:undefined;
-      if(operation!=="acknowledge"&&!navigator.userActivation?.isActive)return Promise.resolve({outcome:"refused",reason:"attachment-user-gesture"});
-      return ipcRenderer.invoke("equinox-shell:assistant-attachment",value);
-    },
-    assistantAccountShortcut:(value:AccountShortcutRequest)=>navigator.userActivation?.isActive?
-      ipcRenderer.invoke("equinox-shell:assistant-account-shortcut",value):Promise.resolve({outcome:"refused",reason:"account-shortcut-user-activation-required"}),
-    assistantAccountText:(value:AccountTextRequest)=>navigator.userActivation?.isActive?
-      ipcRenderer.invoke("equinox-shell:assistant-account-text",value):Promise.resolve({outcome:"refused",reason:"account-text-user-activation-required"}),
-    assistantAccountPluginTool:(value:unknown)=>navigator.userActivation?.isActive?
-      ipcRenderer.invoke("equinox-shell:assistant-account-plugin-tool",value):Promise.resolve({outcome:"refused",reason:"account-plugin-tool-user-activation-required"}),
-    assistantAccountPrivacy:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-account-privacy",value),
-    assistantSignIn:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-sign-in",value),
-    assistantDraftPresence:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-draft-presence",value),
-    assistantPresentationReconcile:(value:unknown)=>ipcRenderer.invoke("equinox-shell:assistant-presentation-reconcile",value),
     onAssistantTabs:(callback:unknown)=>{
       if(typeof callback!=="function")return ()=>{};
       const listener=(_event:unknown,value:unknown)=>callback(value);
       ipcRenderer.on("equinox-shell:assistant-tabs",listener);
       return ()=>ipcRenderer.removeListener("equinox-shell:assistant-tabs",listener);
     },
-    setEmbeddedChatBounds: (bounds: unknown,expectedTabId:unknown=null) => ipcRenderer.invoke("equinox-shell:embedded-chat-layout", bounds,expectedTabId),
+    setEmbeddedChatBounds: (bounds: unknown) => ipcRenderer.invoke("equinox-shell:embedded-chat-layout", bounds),
     retryEmbeddedChat: () => ipcRenderer.invoke("equinox-shell:embedded-chat-retry"),
     onEmbeddedChatStatus: (callback: unknown) => {
       if (typeof callback !== "function") return () => {};
@@ -155,7 +88,7 @@ if (process.isMainFrame && location.protocol === "equinox:" && location.hostname
     },
     onAssistantConversationChanged: (callback: unknown) => {
       if(typeof callback!=="function")return ()=>{};
-      const listener=(_event:unknown,value:unknown)=>callback(value);
+      const listener=()=>callback();
       ipcRenderer.on("equinox-shell:assistant-conversation-changed",listener);
       return ()=>ipcRenderer.removeListener("equinox-shell:assistant-conversation-changed",listener);
     },
